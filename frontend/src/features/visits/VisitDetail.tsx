@@ -6,6 +6,7 @@ import { useStore } from '../../store/useStore';
 import { Icon } from '../../components/icons';
 import { useModal } from '../../components/Modal';
 import { useReportModal } from '../reports/ReportModal';
+import { ReportPicker } from '../reports/ReportPicker';
 import { useMedModal } from '../meds/MedModal';
 import { TodoRow } from '../common/TodoRow';
 import type { FlatTodo } from '../../lib/todos';
@@ -57,7 +58,7 @@ export function VisitDetail({ id, onBack, onEdit, go }: Props) {
   const store = useStore();
   const { data } = store;
   const { setHead } = useHead();
-  const { closeModal } = useModal();
+  const { closeModal, openModal } = useModal();
   const reportModal = useReportModal();
   const medModal = useMedModal();
   const [visit, setVisit] = useState<Visit | null>(null);
@@ -140,23 +141,17 @@ export function VisitDetail({ id, onBack, onEdit, go }: Props) {
   const labCountOf = (reportId: string) => labs.filter((r) => r.reportId === reportId).length;
 
   const viewReport = () => { if (rep) reportModal({ mode: 'view', report: rep, onSaved: () => void store.reload(), onDeleted: () => void store.reload() }); };
+  // 从就诊详情存报告：预选这次就诊，由报告弹窗的「关联就诊」下拉负责挂上
+  // （老版 reportComposer.visitId；不再隐式把最后一份报告挂上来 —— 用户可以明确选「不关联」）
   const addReport = () =>
     reportModal({
       mode: 'edit',
-      onSaved: async () => {
-        await store.reload();
-        // 若该就诊尚无关联报告，把新建的这个挂上（old: 新图片第1份挂到这次就诊）
-        const fresh = (store.data?.reports || []);
-        const latest = fresh[fresh.length - 1];
-        if (!v.reportId && latest) {
-          try {
-            await api.updateVisit({ ...v, reportId: latest.id });
-            await store.reload();
-          } catch { /* 忽略 */ }
-        }
-      },
+      presetVisitId: v.id,
+      onSaved: () => void store.reload(),
     });
   const addMed = () => medModal({ mode: 'edit', presetVisitId: v.id, onSaved: () => void store.reload() });
+  // 关联已有报告：老版用 prompt 手填报告 id，这里开列表选择器（一次就诊只关联 1 份）
+  const openReportPicker = () => openModal(<ReportPicker visit={v} close={closeModal} />, 'wide');
   const del = async () => {
     if (!confirm('确定删除这条就诊记录？')) return;
     try {
@@ -213,7 +208,7 @@ export function VisitDetail({ id, onBack, onEdit, go }: Props) {
             </div>
             <div className="row-act">
               <button className="btn-plain" type="button" onClick={viewReport}>查看原件</button>
-              <button className="btn-plain" type="button" onClick={() => go?.('records')}>替换关联</button>
+              <button className="btn-plain" type="button" onClick={openReportPicker}>替换关联</button>
             </div>
           </div>
         ) : (
@@ -221,6 +216,7 @@ export function VisitDetail({ id, onBack, onEdit, go }: Props) {
             <p className="hint">未添加资料。</p>
             <div className="form-actions">
               <button className="btn btn-secondary" type="button" onClick={addReport}><Icon name="plus" />添加资料</button>
+              <button className="btn btn-ghost" type="button" onClick={openReportPicker}>关联已有报告</button>
             </div>
           </>
         )}

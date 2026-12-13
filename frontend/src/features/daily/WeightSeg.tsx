@@ -1,20 +1,24 @@
 // 日常健康 · 体重与饮食段（复刻旧 renderWeight / slImWeightHTML，js/app.views.body.js:331）。
-// 内层三 tab：体重 / 饮食 / 复盘。体重段含：最近记录摘要、体重趋势、身体围度、身体成分、记录明细、称重规则、当前计划、两套口径说明。
-import { useEffect, useState } from 'react';
+// 内层三 tab：体重 / 饮食 / 复盘。体重段含：最近记录摘要、体重趋势、身体围度、身体成分、
+// 记录明细（可编辑）、称重规则、当前计划（含减重进度）、两套口径说明。
+import { useEffect, useRef, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
 import { api } from '../../api/client';
 import { ARCHIVE } from '../../lib/archive';
-import type { Weight } from '../../api/types';
+import type { BodyMeasure, Weight } from '../../api/types';
 import { EChart, type EChartPoint } from '../../lib/EChart';
 import { DietSeg } from './DietSeg';
 import { WeekSeg } from './WeekSeg';
+import { BodySeg, bodyOf } from './BodySeg';
+import { CompSeg, WEIGHT_METRICS, metricVal, type WeightMetricKey } from './CompSeg';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const uid = () => 'w' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const num = (v: number | null | undefined, dec = 1) =>
   v === null || v === undefined || !Number.isFinite(v) ? '—' : v.toFixed(dec);
+const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 // 体重趋势的时间范围快捷选项（与睡眠段一致的交互），按「最近 N 天」裁剪数据点。
 type WeightRangeKey = '7' | '30' | '90' | 'all';
@@ -49,13 +53,54 @@ function morningSeries(ws: Weight[]) {
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
+/**
+ * 旧版腰围记在体重记录里（weights.waist）。围度表建立后腰围只认 body，
+ * 这里把残留值搬过去；id 用 'b-' + 体重 id，重复执行不会翻倍（老版 migrateWaistToBody）。
+ */
+function migrateWaistToBody(weights: Weight[], body: BodyMeasure[]): { body: BodyMeasure[]; moved: number } {
+  const out = body.slice();
+  let moved = 0;
+  for (const w of weights) {
+    if (!finite(w.waist) || !(w.waist > 0)) continue;
+    if (out.some((b) => b.id === 'b-' + w.id || (b.date === w.date && finite(b.waist)))) continue;
+    out.push({
+      id: 'b-' + w.id, date: w.date, chest: null, waist: w.waist, hip: null,
+      note: '由旧体重记录里的腰围迁移', createdAt: Date.now(),
+    });
+    moved++;
+  }
+  return { body: out, moved };
+}
+
+interface Draft {
+  date: string; kg: string; tag: string; waist: string; note: string;
+  bodyFat: string; muscle: string; bmi: string; visceralFat: string; bmr: string; bone: string;
+}
+const emptyDraft = (): Draft => ({
+  date: today(), kg: '', tag: 'morning', waist: '', note: '',
+  bodyFat: '', muscle: '', bmi: '', visceralFat: '', bmr: '', bone: '',
+});
+const draftOf = (w: Weight): Draft => ({
+  date: w.date, kg: finite(w.kg) ? String(w.kg) : '', tag: w.tag || 'morning',
+  waist: '', note: w.note || '',
+  bodyFat: finite(w.bodyFat) ? String(w.bodyFat) : '',
+  muscle: finite(w.muscle) ? String(w.muscle) : '',
+  bmi: finite(w.bmi) ? String(w.bmi) : '',
+  visceralFat: finite(w.visceralFat) ? String(w.visceralFat) : '',
+  bmr: finite(w.bmr) ? String(w.bmr) : '',
+  bone: finite(w.bone) ? String(w.bone) : '',
+});
+
 export function WeightSeg() {
   const { data, reload } = useStore();
   const { setHead } = useHead();
   const [inner, setInner] = useState<InnerSeg>('weight');
-  const [adding, setAdding] = useState(false);
-  const [draft, setDraft] = useState({ date: today(), kg: '', tag: 'morning', waist: '', note: '' });
+  // editingId：null=收起；''=新增；其它=编辑该条
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Draft>(emptyDraft);
+  const [msg, setMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const migrated = useRef(false);
 
   const ws = data?.weights ?? [];
   const list = weightList(ws);
@@ -71,7 +116,7 @@ export function WeightSeg() {
         <>
           {inner === 'weight' && (
             <>
-              <button className="btn btn-primary" type="button" onClick={() => setAdding(true)}>
+              <button className="btn btn-primary" type="button" onClick={() => { setEditingId(''); setDraft(emptyDraft()); setMsg(null); }}>
                 <Icon name="plus" />
                 记录体重
               </button>
@@ -99,29 +144,78 @@ export function WeightSeg() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inner]);
 
-  const saveWeights = async (next: Weight[]) => {
+  /**
+   * 写入体重。nextBody 传 undefined 表示本次不动围度表 ——
+   * 后端 replace_state 对 body 是「传了就整表替换」，传 [] 会清空围度。
+   */
+  const persist = async (nextWeights: Weight[], nextBody?: BodyMeasure[]) => {
     setSaving(true);
     try {
-      await api.putState({ weights: next, done: data?.done ?? {}, body: data?.body ?? [] });
+      await api.putState({ weights: nextWeights, done: data?.done ?? {}, body: nextBody });
       await reload();
+      return true;
+    } catch (e) {
+      setMsg('保存失败：' + (e instanceof Error ? e.message : String(e)));
+      return false;
     } finally {
       setSaving(false);
     }
   };
-  const addWeight = async () => {
+
+  // 启动时把旧体重记录里的腰围搬进围度表（幂等，只在真有残留时写一次）
+  useEffect(() => {
+    if (migrated.current || !data) return;
+    migrated.current = true;
+    const { body: nextBody, moved } = migrateWaistToBody(data.weights ?? [], data.body ?? []);
+    if (moved > 0) void persist(data.weights ?? [], nextBody);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+
+  const submit = async () => {
     const kg = parseFloat(draft.kg);
-    if (!Number.isFinite(kg)) return;
+    if (!Number.isFinite(kg)) { setMsg('请填体重（kg）'); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(draft.date)) { setMsg('请选择日期'); return; }
+
+    // 6 项体成分：空 / 非正数 → null，保持「可空」语义（老版 readWeightMetrics）
+    const metrics = {} as Record<WeightMetricKey, number | null>;
+    for (const m of WEIGHT_METRICS) {
+      const raw = draft[m.k].trim();
+      const n = raw === '' ? NaN : Number(raw);
+      metrics[m.k] = Number.isFinite(n) && n > 0 ? n : null;
+    }
+
     const rec: Weight = {
-      id: uid(), date: draft.date, kg, tag: draft.tag,
-      waist: draft.waist ? parseFloat(draft.waist) : null, note: draft.note,
-      bodyFat: null, muscle: null, bmi: null, visceralFat: null, bmr: null, bone: null,
+      id: editingId || uid(), date: draft.date, kg, tag: draft.tag,
+      waist: null, // 腰围只存 body.waist，不再往 weights 写
+      note: draft.note,
+      bodyFat: metrics.bodyFat, muscle: metrics.muscle, bmi: metrics.bmi,
+      visceralFat: metrics.visceralFat, bmr: metrics.bmr, bone: metrics.bone,
     };
-    await saveWeights([...ws, rec]);
-    setDraft({ date: today(), kg: '', tag: 'morning', waist: '', note: '' });
-    setAdding(false);
+    const nextWeights = editingId ? ws.map((w) => (w.id === editingId ? rec : w)) : [...ws, rec];
+
+    // 体重表单里填的腰围 → 补进当天那一组围度（老版 upsertBody 语义）
+    let nextBody: BodyMeasure[] | undefined;
+    const waistRaw = draft.waist.trim();
+    if (waistRaw !== '') {
+      const waist = Number(waistRaw);
+      if (!Number.isFinite(waist) || waist <= 1 || waist > 300) { setMsg('腰围请填 1–300 之间的厘米数'); return; }
+      const body = data?.body ?? [];
+      const same = bodyOf(body, draft.date);
+      nextBody = same
+        ? body.map((b) => (b.id === same.id ? { ...b, waist } : b))
+        : [...body, { id: uid().replace(/^w/, 'b'), date: draft.date, chest: null, waist, hip: null, note: '', createdAt: Date.now() } as BodyMeasure];
+    }
+
+    if (await persist(nextWeights, nextBody)) {
+      setEditingId(null);
+      setDraft(emptyDraft());
+      setMsg(null);
+    }
   };
+
   const delWeight = async (id: string) => {
-    await saveWeights(ws.filter((w) => w.id !== id));
+    if (!confirm('删除这条体重记录？')) return;
+    await persist(ws.filter((w) => w.id !== id));
   };
 
   return (
@@ -146,12 +240,14 @@ export function WeightSeg() {
           list={list}
           cur={cur}
           data={data}
-          adding={adding}
-          setAdding={setAdding}
+          editingId={editingId}
+          setEditingId={setEditingId}
           draft={draft}
           setDraft={setDraft}
+          msg={msg}
+          setMsg={setMsg}
           saving={saving}
-          addWeight={addWeight}
+          submit={submit}
           delWeight={delWeight}
         />
       )}
@@ -160,28 +256,42 @@ export function WeightSeg() {
 }
 
 function WeightBody({
-  list, cur, data, adding, setAdding, draft, setDraft, saving, addWeight, delWeight,
+  list, cur, data, editingId, setEditingId, draft, setDraft, msg, setMsg, saving, submit, delWeight,
 }: {
   list: Weight[];
   cur: Weight | null;
   data: NonNullable<ReturnType<typeof useStore>['data']> | null;
-  adding: boolean;
-  setAdding: (b: boolean) => void;
-  draft: { date: string; kg: string; tag: string; waist: string; note: string };
-  setDraft: (fn: (d: typeof draft) => typeof draft) => void;
+  editingId: string | null;
+  setEditingId: (v: string | null) => void;
+  draft: Draft;
+  setDraft: (u: Draft | ((d: Draft) => Draft)) => void;
+  msg: string | null;
+  setMsg: (v: string | null) => void;
   saving: boolean;
-  addWeight: () => Promise<void>;
+  submit: () => Promise<void>;
   delWeight: (id: string) => Promise<void>;
 }) {
+  const body = data?.body ?? [];
   const mSeries = morningSeries(data?.weights ?? []);
   const bl = mSeries.length >= 7
     ? { ok: true, kg: mSeries.slice(-7).reduce((s, x) => s + x.kg, 0) / 7, days: mSeries.length, need: 0 }
     : { ok: false, kg: null as number | null, days: mSeries.length, need: 7 - mSeries.length };
   const target = Number.isFinite(ARCHIVE.weight?.target as number) ? (ARCHIVE.weight!.target as number) : null;
+  const startKg = Number.isFinite(ARCHIVE.weight?.start as number) ? (ARCHIVE.weight!.start as number) : null;
   const prev = list.length > 1 ? list[list.length - 2] : null;
   const diff = cur && prev ? (cur.kg as number) - (prev.kg as number) : null;
   const since7 = list.filter((w) => Date.now() - Date.parse(w.date + 'T00:00:00') <= 7 * 864e5);
   const condLabel = (tag: string) => (tag === 'morning' ? '晨重' : tag === 'device' ? '设备测量' : tag === 'reported' ? '自报' : '其他时段');
+
+  // 减重进度：没记录 / 没设起点或目标 → 不计算（老版 progressPct，不拿 0% 或 NaN 冒充）
+  const pct = (() => {
+    if (!cur || !finite(cur.kg) || startKg === null || target === null || startKg === target) return null;
+    return Math.min(100, Math.max(0, ((startKg - cur.kg) / (startKg - target)) * 100));
+  })();
+  const progressText = !cur ? '还没有称重记录，暂不计算'
+    : target === null ? '档案里还没设长期目标，暂不计算'
+      : startKg === null ? '起点未定，暂不计算'
+        : `${Math.round(pct as number)} %　·　距目标 ${((cur.kg as number) - target).toFixed(1)} kg`;
 
   const [range, setRange] = useState<WeightRangeKey>('all');
   const [detailOpen, setDetailOpen] = useState(false);
@@ -218,32 +328,10 @@ function WeightBody({
         )}
       </section>
 
-      {/* 身体成分（体脂秤导入的最近一次有体成分的记录） */}
-      {(() => {
-        const bc = list.slice().reverse().find((w) => w.bodyFat != null || w.muscle != null || w.bmi != null || w.bmr != null || w.bone != null);
-        if (!bc) return null;
-        return (
-          <section className="card">
-            <div className="card-head">
-              <h2>身体成分</h2>
-              <span className="link">{bc.date}</span>
-            </div>
-            <div className="stats-bar">
-              <div className="stats-cell"><small>体脂率</small><b>{bc.bodyFat != null ? `${num(bc.bodyFat)} %` : '—'}</b></div>
-              <div className="stats-cell"><small>骨骼肌</small><b>{bc.muscle != null ? `${num(bc.muscle)} kg` : '—'}</b></div>
-              <div className="stats-cell"><small>BMI</small><b>{bc.bmi != null ? num(bc.bmi) : '—'}</b></div>
-              <div className="stats-cell"><small>基础代谢</small><b>{bc.bmr != null ? `${num(bc.bmr, 0)} kcal` : '—'}</b></div>
-              <div className="stats-cell"><small>骨量</small><b>{bc.bone != null ? `${num(bc.bone)} kg` : '—'}</b></div>
-            </div>
-            <p className="hint" style={{ margin: '8px 0 0' }}>来自小米体脂秤；仅有体成分的称重次数较少，此处显示最近一次含体成分的记录。</p>
-          </section>
-        );
-      })()}
-
-      {/* 记录体重表单 */}
-      {adding && (
+      {/* 记录体重 / 编辑体重表单 */}
+      {editingId !== null && (
         <section className="card">
-          <div className="card-head"><h2>记录体重</h2></div>
+          <div className="card-head"><h2>{editingId ? '编辑体重' : '记录体重'}</h2></div>
           <div className="form-grid">
             <label className="field"><span>日期 *</span><input type="date" value={draft.date} onChange={(e) => setDraft((d) => ({ ...d, date: e.target.value }))} /></label>
             <label className="field"><span>体重 (kg)</span><input type="number" step="0.1" value={draft.kg} placeholder="如 62.5" onChange={(e) => setDraft((d) => ({ ...d, kg: e.target.value }))} /></label>
@@ -252,12 +340,22 @@ function WeightBody({
                 <option value="morning">晨重</option><option value="device">设备测量</option><option value="reported">自报</option><option value="other">其他时段</option>
               </select>
             </label>
-            <label className="field"><span>腰围 (cm)</span><input type="number" step="0.1" value={draft.waist} onChange={(e) => setDraft((d) => ({ ...d, waist: e.target.value }))} /></label>
+            <label className="field"><span>腰围 (cm)</span><input type="number" step="0.1" value={draft.waist} placeholder="补进当天围度，可留空" onChange={(e) => setDraft((d) => ({ ...d, waist: e.target.value }))} /></label>
             <label className="field wide"><span>备注</span><input value={draft.note} onChange={(e) => setDraft((d) => ({ ...d, note: e.target.value }))} /></label>
           </div>
+          <p className="hint" style={{ margin: '12px 0 6px' }}>身体成分（体脂秤，可全部留空）：</p>
+          <div className="form-grid">
+            {WEIGHT_METRICS.map((m) => (
+              <label className="field" key={m.k}>
+                <span>{m.label}{m.unit ? ` (${m.unit})` : ''}</span>
+                <input type="number" step={m.step} min="0" inputMode="decimal" value={draft[m.k]} placeholder="可空" onChange={(e) => setDraft((d) => ({ ...d, [m.k]: e.target.value }))} />
+              </label>
+            ))}
+          </div>
+          {msg && <p className="hint" style={{ color: 'var(--st-danger-fg)', margin: '8px 0 0' }} role="alert">{msg}</p>}
           <div className="form-actions">
-            <button className="btn btn-primary" type="button" disabled={saving} onClick={() => void addWeight()}>{saving ? '保存中…' : '保存'}</button>
-            <button className="btn btn-secondary" type="button" onClick={() => setAdding(false)}>取消</button>
+            <button className="btn btn-primary" type="button" disabled={saving} onClick={() => void submit()}>{saving ? '保存中…' : editingId ? '保存修改' : '保存'}</button>
+            <button className="btn btn-secondary" type="button" onClick={() => { setEditingId(null); setMsg(null); }}>取消</button>
           </div>
         </section>
       )}
@@ -303,6 +401,12 @@ function WeightBody({
         </div>
       </section>
 
+      {/* 身体围度（独立记录，腰围只在这里） */}
+      <BodySeg />
+
+      {/* 身体成分（体脂秤 6 项 tab + 趋势） */}
+      <CompSeg weights={data?.weights ?? []} />
+
       {/* 记录明细 */}
       <details className="detail-fold" open={detailOpen} onToggle={(e) => setDetailOpen((e.currentTarget as HTMLDetailsElement).open)}>
         <summary className="df-sum">
@@ -316,20 +420,26 @@ function WeightBody({
               <table className="data">
                 <thead><tr><th className="col-date">日期</th><th className="num">体重</th><th className="num">体脂率</th><th className="num">骨骼肌</th><th className="num">BMI</th><th className="num">基础代谢</th><th>条件</th><th>腰围</th><th>备注</th><th /></tr></thead>
                 <tbody>
-                  {pageRows.map((w) => (
-                    <tr key={w.id}>
-                      <td className="date">{w.date}</td>
-                      <td className="num">{num(w.kg)}<span style={{ color: 'var(--ink-5)', fontSize: 9 }}> kg</span></td>
-                      <td className="num">{w.bodyFat != null ? `${num(w.bodyFat)}%` : '—'}</td>
-                      <td className="num">{w.muscle != null ? `${num(w.muscle)}` : '—'}</td>
-                      <td className="num">{w.bmi != null ? num(w.bmi) : '—'}</td>
-                      <td className="num">{w.bmr != null ? num(w.bmr, 0) : '—'}</td>
-                      <td><span className={'chip chip-sm ' + (w.tag === 'morning' ? 'green' : 'mute')}>{condLabel(w.tag)}</span></td>
-                      <td>{w.waist != null ? `${w.waist} cm` : '—'}</td>
-                      <td style={{ color: 'var(--ink-4)', fontSize: 10.5 }}>{w.note || '—'}</td>
-                      <td className="act"><button className="danger" type="button" onClick={() => void delWeight(w.id)}>删除</button></td>
-                    </tr>
-                  ))}
+                  {pageRows.map((w) => {
+                    const b = bodyOf(body, w.date);
+                    return (
+                      <tr key={w.id}>
+                        <td className="date">{w.date}</td>
+                        <td className="num">{num(w.kg)}<span style={{ color: 'var(--ink-5)', fontSize: 9 }}> kg</span></td>
+                        <td className="num">{metricVal(w, 'bodyFat') !== null ? `${num(w.bodyFat)}%` : '—'}</td>
+                        <td className="num">{metricVal(w, 'muscle') !== null ? `${num(w.muscle)}` : '—'}</td>
+                        <td className="num">{metricVal(w, 'bmi') !== null ? num(w.bmi) : '—'}</td>
+                        <td className="num">{metricVal(w, 'bmr') !== null ? num(w.bmr, 0) : '—'}</td>
+                        <td><span className={'chip chip-sm ' + (w.tag === 'morning' ? 'green' : 'mute')}>{condLabel(w.tag)}</span></td>
+                        <td>{b && finite(b.waist) ? `${b.waist} cm` : '—'}</td>
+                        <td style={{ color: 'var(--ink-4)', fontSize: 10.5 }}>{w.note || '—'}</td>
+                        <td className="act">
+                          <button type="button" onClick={() => { setEditingId(w.id); setDraft(draftOf(w)); setMsg(null); }}>编辑</button>
+                          <button className="danger" type="button" onClick={() => void delWeight(w.id)}>删除</button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
               {totalPages > 1 && (
@@ -357,6 +467,7 @@ function WeightBody({
           <div className="tl-row"><time>摄入</time><p>{ARCHIVE.weight?.kcal || '未记录'}</p></div>
           <div className="tl-row"><time>阶段目标</time><p>{ARCHIVE.weight?.stageTarget || '未设'}</p></div>
           <div className="tl-row"><time>长期目标</time><p>{target === null ? '档案里还没设长期目标' : target.toFixed(1) + ' kg'}</p></div>
+          <div className="tl-row"><time>减重进度</time><p>{progressText}</p></div>
           <p className="hint" style={{ marginTop: 10 }}>以上为自行复盘计划，未设置提醒；体重变化需结合实际记录与身体反应调整。</p>
         </section>
       </div>

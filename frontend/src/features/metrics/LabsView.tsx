@@ -8,6 +8,7 @@ import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
 import { EChart } from '../../lib/EChart';
 import { useReportModal } from '../reports/ReportModal';
+import { useImportModal } from './ImportModal';
 import { collectLabsStd, rawUnitSummary, type StdGroup } from './labsStd';
 import type { Lab, Report } from '../../api/types';
 
@@ -33,6 +34,7 @@ export function LabsView({ go }: { go: (to: string) => void }) {
   const { data } = useStore();
   const { setHead } = useHead();
   const reportModal = useReportModal();
+  const importModal = useImportModal();
 
   const labs = data?.labs ?? [];
   const reports = data?.reports ?? [];
@@ -89,6 +91,7 @@ export function LabsView({ go }: { go: (to: string) => void }) {
             <button className="btn btn-ghost" type="button" onClick={() => go('metrics')}><Icon name="trend" />按指标汇总</button>
             <button className="btn btn-ghost" type="button" onClick={() => go('labs-unmapped')}><Icon name="info" />指标维护</button>
             <button className="btn btn-ghost" type="button" onClick={() => go('labs-all')}><Icon name="file" />全部记录</button>
+            <button className="btn btn-ghost" type="button" onClick={() => importModal({ mode: 'text' })}><Icon name="upload" />导入</button>
             <button className="btn btn-primary" type="button" onClick={() => go('labs-all')}><Icon name="plus" />录入结果</button>
           </div>
         </>

@@ -25,6 +25,8 @@ function readFileAsDataUrl(file: File): Promise<string> {
 export interface OpenReportModalArgs {
   mode: 'view' | 'edit';
   report?: Report | null;
+  /** 从就诊详情进来时预选的就诊 id（老版 reportComposer.visitId） */
+  presetVisitId?: string;
   onSaved?: () => void;
   onDeleted?: () => void;
   goMetric?: (name: string) => void;
@@ -41,6 +43,7 @@ export function useReportModal() {
 function ReportModalBody({
   mode,
   report,
+  presetVisitId,
   onSaved,
   onDeleted,
   goMetric,
@@ -50,6 +53,13 @@ function ReportModalBody({
   const { data, reload } = useStore();
   const reports = data?.reports ?? [];
   const labs = data?.labs ?? [];
+  const visits = data?.visits ?? [];
+
+  // 关联就诊：默认选「已挂这份报告的就诊」或调用方预选的那次；空串=不关联。
+  // 刻意不按「同一天」自动关联 —— 老版也是必须手动选。
+  const [visitId, setVisitId] = useState<string>(
+    presetVisitId || (report ? visits.find((x) => x.reportId === report.id)?.id || '' : ''),
+  );
 
   // 编辑态
   const [files, setFiles] = useState<string[]>(report?.file ? [report.file] : []);
@@ -155,6 +165,7 @@ function ReportModalBody({
         nextReports.push({ id: uid(), ...draft, file: f, createdAt: Date.now() } as unknown as Report);
       }
       await api.putTable('reports', nextReports);
+      await linkVisit(reportId);
 
       // 2) 生成 labs 记录，linked to reportId
       const baseDate = draft.date || '';
@@ -197,11 +208,31 @@ function ReportModalBody({
     if (fileRef.current) fileRef.current.value = '';
   };
 
+  /**
+   * 保存报告后，把所选就诊的 reportId 指向这份报告（老版 saveReportComposer 尾部逻辑）。
+   * 就诊已关联别的报告时先确认替换；报告本身已落库，关联失败不阻断保存。
+   */
+  const linkVisit = async (reportId: string) => {
+    if (!visitId) return;
+    const target = visits.find((x) => x.id === visitId);
+    if (!target || target.reportId === reportId) return;
+    if (target.reportId) {
+      const old = reports.find((r) => r.id === target.reportId);
+      if (!confirm(`这次就诊已关联《${old ? old.title || '未命名报告' : '原来那份'}》。替换为《${draft.title.trim() || '新存的这份'}》？原来那份仍会保留在报告列表里。`)) return;
+    }
+    try {
+      await api.updateVisit({ ...target, reportId });
+    } catch (e) {
+      setImportMsg('报告已保存，但关联就诊失败：' + (e instanceof Error ? e.message : String(e)));
+    }
+  };
+
   const save = async () => {
     if (!draft.title.trim() && !files.length) return;
     setSaving(true);
     try {
       let next: Report[];
+      let primaryId: string;
       if (report) {
         // 编辑已有报告：更新该条（用首张图片作为 file，若有多张则追加为新报告条目）
         const [first, ...rest] = files.length ? files : [''];
@@ -210,16 +241,19 @@ function ReportModalBody({
             ? { ...r, ...draft, file: first } as Report
             : r,
         );
+        primaryId = report.id;
         for (const f of rest) {
           next.push({ id: uid(), ...draft, file: f, createdAt: Date.now() } as unknown as Report);
         }
       } else {
         next = [...reports];
-        for (const f of (files.length ? files : [''])) {
-          next.push({ id: uid(), ...draft, file: f, createdAt: Date.now() } as unknown as Report);
-        }
+        primaryId = uid();
+        (files.length ? files : ['']).forEach((f, i) => {
+          next.push({ id: i === 0 ? primaryId : uid(), ...draft, file: f, createdAt: Date.now() } as unknown as Report);
+        });
       }
       await api.putTable('reports', next);
+      await linkVisit(primaryId);
       await reload();
       onSaved?.();
       close();
@@ -374,6 +408,22 @@ function ReportModalBody({
         <label className="field"><span>项目组套</span><input list="rpPanelsModal" value={draft.panel} onChange={(e) => setDraft((d) => ({ ...d, panel: e.target.value }))} /><datalist id="rpPanelsModal">{PANELS.map((p) => <option key={p} value={p} />)}</datalist></label>
         <label className="field"><span>检验样本</span><input list="rpSpecimensModal" value={draft.specimen} onChange={(e) => setDraft((d) => ({ ...d, specimen: e.target.value }))} /><datalist id="rpSpecimensModal">{SPECIMENS.map((s) => <option key={s} value={s} />)}</datalist></label>
         <label className="field"><span>备注</span><input maxLength={300} value={draft.note} onChange={(e) => setDraft((d) => ({ ...d, note: e.target.value }))} /></label>
+        <label className="field wide">
+          <span>关联就诊</span>
+          <select value={visitId} onChange={(e) => setVisitId(e.target.value)}>
+            <option value="">（不关联）</option>
+            {visits
+              .slice()
+              .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
+              .map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.date || '未填日期'}　{x.visitType || '就诊'}{x.department ? ` · ${x.department}` : ''}
+                  {x.reportId && x.reportId !== report?.id ? '（已关联其它报告）' : ''}
+                </option>
+              ))}
+          </select>
+          <span className="field-hint">需要手动选：不会按「同一天」自动关联任何报告。</span>
+        </label>
       </div>
 
       <div className="form-actions">

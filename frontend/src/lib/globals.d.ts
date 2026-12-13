@@ -45,9 +45,53 @@ export interface HealthMetricsGlobal {
   dateOK(v: unknown): boolean;
 }
 
+/** LabParse.text()/csv() 返回的一条可写入记录（assets/parse.js）。 */
+export interface ParsedLabRow {
+  kind: string;
+  date: string;
+  category: string;
+  name: string;
+  value: number | null;
+  unit: string;
+  low: number | null;
+  high: number | null;
+  flag: string;
+  cmp: string;
+  qualitative: string;
+  conf: string;              // high / mid / low
+  problems: string[];
+  note: string;
+  raw: string;
+  no: number;
+}
+
+export interface LabParseResult {
+  rows: ParsedLabRow[];
+  skipped: { line: string; why: string; no: number }[];
+  date?: string;
+  meta?: { specimen?: string; apply?: string };
+  delim?: string;
+  error?: string;
+}
+
+export interface LabParseGlobal {
+  text(raw: string, opts?: { date?: string }): LabParseResult;
+  csv(raw: string, opts?: { date?: string }): LabParseResult;
+  auto(raw: string, opts?: { date?: string }): LabParseResult;
+  sniffDelim(raw: string): string | undefined;
+  splitRows(raw: string, delim?: string): string[][];
+  matchCategory(name: string): string | undefined;
+  parseRange(s: string): { low: number | null; high: number | null } | null;
+  parseValue(s: string): { v: number | null; flag: string; cmp: string } | null;
+  isUnit(s: string): boolean;
+  findDate(s: string): string | undefined;
+  CATS: string[];
+}
+
 declare global {
   interface Window {
     HealthMetrics: HealthMetricsGlobal;
+    LabParse?: LabParseGlobal;
     echarts: any;
   }
 }
