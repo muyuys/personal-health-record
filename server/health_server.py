@@ -850,27 +850,74 @@ def replace_symptoms(rows):
 
 def replace_diet_days(rows):
     """整表替换减重每日记录（事务内）。数值列可空，空白保持 NULL，不补造 0。
-    photo 字段若为 dataURL 则落成本地文件（/files/xx），DB 只存路径；
-    将来换用外部存储时，只需在此处把 _store_file 换成外部上传、存外链即可。"""
+    photo 字段：每餐一张，存为 JSON 对象（mealKey→/files/xx 路径）。
+      - 若收到的是 JSON 对象字符串（{"breakfast": <dataURL或/files/..>, ...}），逐餐落盘；
+      - 兼容旧版单张：若 photo 是单个 dataURL/文件路径字符串，按原样处理。
+    将来换用外部存储时，只需把 _store_file 换成外部上传、存外链即可。"""
+    def _persist_one(rid, val, idx):
+        """把单张照片值（dataURL 或 /files/ 路径）落成 /files/xx，返回新路径。"""
+        v = val or ""
+        if DATA_URL.match(v):
+            return _store_file(f"{rid}-{idx}" if idx is not None else rid, v) or ""
+        if FILE_URL.match(v):
+            return "/files/" + FILE_URL.match(v).group(1)
+        return _s(v)
+
+    def _persist_photo(rid, ph):
+        """photo 可能是 JSON 对象（多餐）或单个字符串（旧版）。返回处理后的字符串。"""
+        raw = ph
+        obj = None
+        if isinstance(raw, dict):
+            obj = raw
+        elif isinstance(raw, str) and raw.strip().startswith("{"):
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    obj = parsed
+            except Exception:
+                obj = None
+        if obj is not None:
+            out = {}
+            for k, v in obj.items():
+                if not v:
+                    continue
+                out[str(k)] = _persist_one(rid, v, k)
+            return json.dumps(out, ensure_ascii=False) if out else ""
+        # 旧版单张
+        return _persist_one(rid, raw, None)
+
+    def _photo_paths(s):
+        """从已存 photo 值里取出所有 /files/ 路径，用于比对清理旧文件。"""
+        if not s:
+            return []
+        obj = None
+        if isinstance(s, str) and s.strip().startswith("{"):
+            try:
+                p = json.loads(s)
+                if isinstance(p, dict):
+                    obj = p
+            except Exception:
+                obj = None
+        if obj is not None:
+            return [("/files/" + FILE_URL.match(v).group(1)) for v in obj.values()
+                    if v and FILE_URL.match(v)]
+        m = FILE_URL.match(s)
+        return [("/files/" + m.group(1))] if m else []
+
     with _db_lock, connect() as c:
-        old = {r["id"]: r["photo"] for r in c.execute("SELECT id,photo FROM diet_day")
-               if (r["photo"] or "").startswith("/files/")}
+        old = {r["id"]: r["photo"] for r in c.execute("SELECT id,photo FROM diet_day")}
         c.execute("DELETE FROM diet_day")
         prepared = []
         for i, r in enumerate(rows or []):
             rid = _s(r.get("id")) or f"dd-{i}"
-            ph = r.get("photo") or ""
-            if DATA_URL.match(ph):
-                new_ph = _store_file(rid, ph) or ""
-            elif FILE_URL.match(ph):
-                new_ph = "/files/" + FILE_URL.match(ph).group(1)
-            else:
-                new_ph = _s(ph)
-            # 换图/删图清理旧文件
-            prev = old.get(rid, "")
-            pm = FILE_URL.match(prev or "")
-            if pm and ("/files/" + pm.group(1)) != new_ph:
-                _drop_file(pm.group(1))
+            new_ph = _persist_photo(rid, r.get("photo") or "")
+            # 换图/删图清理旧文件：旧有新无的路径删掉
+            prev_paths = set(_photo_paths(old.get(rid, "")))
+            new_paths = set(_photo_paths(new_ph))
+            for oldp in prev_paths - new_paths:
+                fm = FILE_URL.match(oldp)
+                if fm:
+                    _drop_file(fm.group(1))
             prepared.append((rid, _s(r.get("date")),
               _num(r.get("morningWeight")), _s(r.get("weightNote")), _num(r.get("waist")),
               _num(r.get("sleep")), _s(r.get("hunger")), _s(r.get("ankle")),

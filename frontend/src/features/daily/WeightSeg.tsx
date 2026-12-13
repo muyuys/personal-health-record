@@ -7,7 +7,7 @@ import { useStore } from '../../store/useStore';
 import { api } from '../../api/client';
 import { ARCHIVE } from '../../lib/archive';
 import type { Weight } from '../../api/types';
-import { TrendChart } from './TrendChart';
+import { EChart, type EChartPoint } from '../../lib/EChart';
 import { DietSeg } from './DietSeg';
 import { WeekSeg } from './WeekSeg';
 
@@ -15,6 +15,15 @@ const today = () => new Date().toISOString().slice(0, 10);
 const uid = () => 'w' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const num = (v: number | null | undefined, dec = 1) =>
   v === null || v === undefined || !Number.isFinite(v) ? '—' : v.toFixed(dec);
+
+// 体重趋势的时间范围快捷选项（与睡眠段一致的交互），按「最近 N 天」裁剪数据点。
+type WeightRangeKey = '7' | '30' | '90' | 'all';
+const WEIGHT_RANGES: { k: WeightRangeKey; label: string; days: number | null }[] = [
+  { k: '7', label: '近 7 天', days: 7 },
+  { k: '30', label: '近 30 天', days: 30 },
+  { k: '90', label: '近 90 天', days: 90 },
+  { k: 'all', label: '全部', days: null },
+];
 
 type InnerSeg = 'weight' | 'diet' | 'review';
 const INNER = [
@@ -174,6 +183,21 @@ function WeightBody({
   const since7 = list.filter((w) => Date.now() - Date.parse(w.date + 'T00:00:00') <= 7 * 864e5);
   const condLabel = (tag: string) => (tag === 'morning' ? '晨重' : tag === 'device' ? '设备测量' : tag === 'reported' ? '自报' : '其他时段');
 
+  const [range, setRange] = useState<WeightRangeKey>('all');
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [page, setPage] = useState(1);
+  const PAGE = 20;
+  const rangeMeta = WEIGHT_RANGES.find((r) => r.k === range) || WEIGHT_RANGES[WEIGHT_RANGES.length - 1];
+  const rangeCut = rangeMeta.days != null ? Date.now() - rangeMeta.days * 864e5 : null;
+  const points: EChartPoint[] = list
+    .filter((w) => Number.isFinite(w.kg as number))
+    .filter((w) => rangeCut == null || Date.parse(w.date + 'T00:00:00') >= rangeCut)
+    .map((w) => ({ date: w.date, value: w.kg as number }));
+  const revList = list.slice().reverse();
+  const totalPages = Math.max(1, Math.ceil(revList.length / PAGE));
+  const curPage = Math.min(page, totalPages);
+  const pageRows = revList.slice((curPage - 1) * PAGE, curPage * PAGE);
+
   return (
     <>
       {/* 最近记录摘要 */}
@@ -193,6 +217,28 @@ function WeightBody({
           <p className="hint" style={{ margin: 0 }}>还没有称重记录。记下第一次体重后，这里会显示最近一条与趋势。</p>
         )}
       </section>
+
+      {/* 身体成分（体脂秤导入的最近一次有体成分的记录） */}
+      {(() => {
+        const bc = list.slice().reverse().find((w) => w.bodyFat != null || w.muscle != null || w.bmi != null || w.bmr != null || w.bone != null);
+        if (!bc) return null;
+        return (
+          <section className="card">
+            <div className="card-head">
+              <h2>身体成分</h2>
+              <span className="link">{bc.date}</span>
+            </div>
+            <div className="stats-bar">
+              <div className="stats-cell"><small>体脂率</small><b>{bc.bodyFat != null ? `${num(bc.bodyFat)} %` : '—'}</b></div>
+              <div className="stats-cell"><small>骨骼肌</small><b>{bc.muscle != null ? `${num(bc.muscle)} kg` : '—'}</b></div>
+              <div className="stats-cell"><small>BMI</small><b>{bc.bmi != null ? num(bc.bmi) : '—'}</b></div>
+              <div className="stats-cell"><small>基础代谢</small><b>{bc.bmr != null ? `${num(bc.bmr, 0)} kcal` : '—'}</b></div>
+              <div className="stats-cell"><small>骨量</small><b>{bc.bone != null ? `${num(bc.bone)} kg` : '—'}</b></div>
+            </div>
+            <p className="hint" style={{ margin: '8px 0 0' }}>来自小米体脂秤；仅有体成分的称重次数较少，此处显示最近一次含体成分的记录。</p>
+          </section>
+        );
+      })()}
 
       {/* 记录体重表单 */}
       {adding && (
@@ -221,37 +267,63 @@ function WeightBody({
         <div className="chart-head">
           <div className="chart-title">
             <h2>体重趋势</h2>
-            <p>{list.length ? `共 ${list.length} 条记录 / ${new Set(list.map((w) => w.date)).size} 天　·　${target === null ? '未设长期目标' : '虚线为长期目标 ' + target.toFixed(1) + ' kg'}` : '还没有称重记录，记两次以上才画得出趋势'}</p>
+            <p>
+              {list.length
+                ? `${rangeMeta.days != null ? `近 ${rangeMeta.days} 天` : '全部'} ${points.length} 个数据点　·　共 ${list.length} 条 / ${new Set(list.map((w) => w.date)).size} 天　·　${target === null ? '未设长期目标' : '虚线为长期目标 ' + target.toFixed(1) + ' kg'}　ㆍ可拖底部滑块选择区间`
+                : '还没有称重记录，记两次以上才画得出趋势'}
+            </p>
           </div>
-          <span className={'chip chip-sm ' + (bl.ok ? 'green' : 'amber')}>{bl.ok ? '已建立晨重基线' : '基线待建立'}</span>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            <div className="segmented" role="tablist" aria-label="时间范围">
+              {WEIGHT_RANGES.map((r) => (
+                <button
+                  key={r.k}
+                  role="tab"
+                  type="button"
+                  aria-selected={r.k === range}
+                  className={r.k === range ? 'on' : ''}
+                  onClick={() => setRange(r.k)}
+                >
+                  {r.label}
+                </button>
+              ))}
+            </div>
+            <span className={'chip chip-sm ' + (bl.ok ? 'green' : 'amber')}>{bl.ok ? '已建立晨重基线' : '基线待建立'}</span>
+          </div>
         </div>
         <div className="chart-box">
-          <TrendChart
-            points={list.filter((w) => Number.isFinite(w.kg as number)).map((w) => ({ date: w.date, value: w.kg as number }))}
+          <EChart
+            points={points}
             target={target}
             unit="kg"
+            name="体重"
             emptyText="还没有称重记录。点右上角「记录体重」记第一次，之后每天一条就能看出趋势。"
+            zoom
           />
         </div>
       </section>
 
       {/* 记录明细 */}
-      <details className="detail-fold">
+      <details className="detail-fold" open={detailOpen} onToggle={(e) => setDetailOpen((e.currentTarget as HTMLDetailsElement).open)}>
         <summary className="df-sum">
           <span className="df-title"><span className="df-chev" aria-hidden="true" />记录明细</span>
           <span className="df-count">{list.length} 条</span>
-          <span className="df-hint">展开查看</span>
+          <span className="df-hint">{detailOpen ? '收起' : '展开查看'}</span>
         </summary>
         <div className="df-body">
           {list.length === 0 ? <p className="hint">还没有称重记录。</p> : (
             <div className="table-wrap">
               <table className="data">
-                <thead><tr><th>日期</th><th>体重</th><th>条件</th><th>腰围</th><th>备注</th><th /></tr></thead>
+                <thead><tr><th className="col-date">日期</th><th className="num">体重</th><th className="num">体脂率</th><th className="num">骨骼肌</th><th className="num">BMI</th><th className="num">基础代谢</th><th>条件</th><th>腰围</th><th>备注</th><th /></tr></thead>
                 <tbody>
-                  {list.slice().reverse().map((w) => (
+                  {pageRows.map((w) => (
                     <tr key={w.id}>
                       <td className="date">{w.date}</td>
                       <td className="num">{num(w.kg)}<span style={{ color: 'var(--ink-5)', fontSize: 9 }}> kg</span></td>
+                      <td className="num">{w.bodyFat != null ? `${num(w.bodyFat)}%` : '—'}</td>
+                      <td className="num">{w.muscle != null ? `${num(w.muscle)}` : '—'}</td>
+                      <td className="num">{w.bmi != null ? num(w.bmi) : '—'}</td>
+                      <td className="num">{w.bmr != null ? num(w.bmr, 0) : '—'}</td>
                       <td><span className={'chip chip-sm ' + (w.tag === 'morning' ? 'green' : 'mute')}>{condLabel(w.tag)}</span></td>
                       <td>{w.waist != null ? `${w.waist} cm` : '—'}</td>
                       <td style={{ color: 'var(--ink-4)', fontSize: 10.5 }}>{w.note || '—'}</td>
@@ -260,6 +332,13 @@ function WeightBody({
                   ))}
                 </tbody>
               </table>
+              {totalPages > 1 && (
+                <div className="pager" style={{ display: 'flex', gap: 8, justifyContent: 'center', alignItems: 'center', marginTop: 12 }}>
+                  <button className="btn btn-ghost" type="button" disabled={curPage <= 1} onClick={() => setPage(curPage - 1)}>上一页</button>
+                  <span className="hint">{curPage} / {totalPages}</span>
+                  <button className="btn btn-ghost" type="button" disabled={curPage >= totalPages} onClick={() => setPage(curPage + 1)}>下一页</button>
+                </div>
+              )}
             </div>
           )}
         </div>

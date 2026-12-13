@@ -22,7 +22,8 @@ const dayTs = (d: string) => Date.parse(String(d) + 'T00:00:00');
 const fmtYMD = (ts: number) => { const d = new Date(ts); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`; };
 const fmtYM = (ts: number) => { const d = new Date(ts); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}`; };
 const fmtMD = (ts: number) => { const d = new Date(ts); return `${d.getMonth() + 1}-${p2(d.getDate())}`; };
-const axisFmt = (spanDays: number) => (spanDays > 300 ? fmtYM : fmtMD);
+// 依「当前可视跨度」自适应标签：跨度 > 300 天显示年-月；否则显示月-日。
+const axisLabelAdaptive = (ts: number, spanDays: number) => (spanDays > 300 ? fmtYM(ts) : fmtMD(ts));
 
 export interface EChartPoint { date: string; value: number }
 
@@ -115,7 +116,25 @@ export function EChart({ points, low, high, target, unit = '', name = '指标', 
       series.markLine.data.push({ yAxis: target, lineStyle: { color: THEME.target, type: [5, 4], width: 1, opacity: 0.8 },
         label: { show: true, position: 'insideEndTop', formatter: `目标 ${Number(target).toFixed(1)}`, color: THEME.target, fontSize: 9.5 } });
     }
-    const span0 = (clean[clean.length - 1].ts - clean[0].ts) / DAY;
+    const minTs = clean[0].ts;
+    const maxTs = clean[clean.length - 1].ts;
+    const totalSpan = (maxTs - minTs) / DAY;
+    // 实时读取当前 dataZoom 可视跨度（天）：窗口窄显示到日，宽显示到月。
+    // 由 axisLabel.formatter 每次调用时读取，避免依赖 datazoom 事件时序。
+    const liveSpan = (): number => {
+      try {
+        const inst: any = instRef.current;
+        const dz = inst && inst.getOption ? inst.getOption().dataZoom : null;
+        if (Array.isArray(dz) && dz.length) {
+          const d = dz[0] || {};
+          const startPct = typeof d.start === 'number' ? d.start : 0;
+          const endPct = typeof d.end === 'number' ? d.end : 100;
+          const s = (totalSpan * Math.max(0, endPct - startPct)) / 100;
+          if (Number.isFinite(s) && s > 0) return s;
+        }
+      } catch { /* ignore */ }
+      return totalSpan;
+    };
     const option = {
       animationDuration: 300,
       color: THEME.palette,
@@ -164,7 +183,8 @@ export function EChart({ points, low, high, target, unit = '', name = '指标', 
         type: 'time',
         ...(singleTs ? { min: clean[0].ts - 3 * DAY, max: clean[0].ts + 3 * DAY } : { boundaryGap: ['3%', '3%'] }),
         axisLine: { lineStyle: { color: THEME.grid } }, axisTick: { show: false }, splitLine: { show: false },
-        axisLabel: { color: THEME.axisText, fontSize: 10.5, hideOverlap: true, formatter: axisFmt(span0) },
+        // 标签格式随「当前可视窗口跨度」自适应：窗口窄则显示到日（M-D），宽则到月（Y-M）。
+        axisLabel: { color: THEME.axisText, fontSize: 10.5, hideOverlap: true, formatter: (ts: number) => axisLabelAdaptive(ts, liveSpan()) },
       },
       yAxis: {
         type: 'value', scale: true, axisLine: { show: false }, axisTick: { show: false },
@@ -180,6 +200,14 @@ export function EChart({ points, low, high, target, unit = '', name = '指标', 
     inst.setOption(option, true);
     host.style.height = H + 'px';
     inst.resize();
+
+    // 拖动/缩放后重新计算 x 轴标签（formatter 会按新窗口跨度自适应）。用重设 axisLabel 触发重绘。
+    const onZoom = () => {
+      try {
+        inst.setOption({ xAxis: { axisLabel: { formatter: (ts: number) => axisLabelAdaptive(ts, liveSpan()) } } });
+      } catch { /* ignore */ }
+    };
+    inst.on?.('datazoom', onZoom);
 
     const ro = new ResizeObserver(() => { try { inst.resize(); } catch { /* ignore */ } });
     ro.observe(host);

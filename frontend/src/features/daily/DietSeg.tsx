@@ -41,6 +41,29 @@ const parseNutrition = (s?: string): MealNutrition => {
   if (!s) return {};
   try { return JSON.parse(s) as MealNutrition; } catch { return {}; }
 };
+// 每餐独立照片：photo 字段存 JSON 映射 {breakfast:"/files/..", lunch:"..", ...}。
+// 兼容旧数据：若 photo 是单张路径字符串，归到其 meal 键下；无 meal 则归 breakfast。
+const parsePhotos = (photo?: string, meal?: string): Record<string, string> => {
+  if (!photo) return {};
+  const s = String(photo).trim();
+  if (s.startsWith('{')) {
+    try {
+      const o = JSON.parse(s);
+      if (o && typeof o === 'object' && !Array.isArray(o)) {
+        const out: Record<string, string> = {};
+        for (const [k, v] of Object.entries(o)) if (v) out[k] = String(v);
+        return out;
+      }
+    } catch { /* fall through */ }
+  }
+  // 旧版单张
+  return { [meal || 'breakfast']: s };
+};
+const photosToStr = (m: Record<string, string>): string => {
+  const clean: Record<string, string> = {};
+  for (const [k, v] of Object.entries(m)) if (v) clean[k] = v;
+  return Object.keys(clean).length ? JSON.stringify(clean) : '';
+};
 
 export function DietSeg() {
   const { data, reload } = useStore();
@@ -59,7 +82,13 @@ export function DietSeg() {
   // 选图 → 本地预览 + 调 AI 估算 → 回填该餐文本与热量/营养素（保留照片 dataURL，保存时由后端落盘）
   const onPickMeal = async (mealKey: string, file: File) => {
     const dataUrl = await readFileAsDataUrl(file);
-    setForm((f) => (f ? { ...f, photo: dataUrl, meal: mealKey } : f));
+    // 把照片存进该餐对应的位置（保留其它餐已有的照片，不再互相覆盖）
+    setForm((f) => {
+      if (!f) return f;
+      const map = parsePhotos(f.photo, f.meal);
+      map[mealKey] = dataUrl;
+      return { ...f, photo: photosToStr(map) };
+    });
     setEst((e) => ({ ...e, [mealKey]: { busy: true, err: '', est: null } }));
     try {
       const r = await api.ai.meal(dataUrl);
@@ -81,13 +110,14 @@ export function DietSeg() {
       const valid = kcalC != null && kcalC > 0;
       setForm((f) => {
         if (!f) return f;
+        const map = parsePhotos(f.photo, f.meal);
+        map[mealKey] = dataUrl;
         const next: DietDay = {
           ...f,
           [mealKey]: f[mealKey as keyof DietDay]
             ? String(f[mealKey as keyof DietDay])
             : estimate.dish,
-          photo: dataUrl,
-          meal: mealKey,
+          photo: photosToStr(map),
         };
         if (valid) {
           next.kcalCenter = kcalC;
@@ -169,7 +199,14 @@ export function DietSeg() {
             <label className="field wide"><span>右踝反应</span><input value={form.ankle} onChange={(e) => setForm((f) => (f ? { ...f, ankle: e.target.value } : f))} /></label>
             {MEALS.map(({ key, label }) => {
               const st = est[key];
-              const showPhoto = form.photo && form.meal === key ? form.photo : null;
+              const photoMap = parsePhotos(form.photo, form.meal);
+              const showPhoto = photoMap[key] || null;
+              const removePhoto = () => setForm((f) => {
+                if (!f) return f;
+                const map = parsePhotos(f.photo, f.meal);
+                delete map[key];
+                return { ...f, photo: photosToStr(map) };
+              });
               return (
                 <div className="field wide" key={key} style={{ gridColumn: '1 / -1' }}>
                   <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -188,7 +225,11 @@ export function DietSeg() {
                   {st?.err && <span className="hint" style={{ margin: 0, color: 'var(--st-danger)' }}>{st.err}</span>}
                   {showPhoto && (
                     <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', marginTop: 6 }}>
-                      <img src={showPhoto} alt="餐食照片" style={{ width: 84, height: 84, objectFit: 'cover', borderRadius: 'var(--r-sm)', border: '1px solid var(--line)' }} />
+                      <div style={{ position: 'relative' }}>
+                        <img src={showPhoto} alt="餐食照片" style={{ width: 84, height: 84, objectFit: 'cover', borderRadius: 'var(--r-sm)', border: '1px solid var(--line)' }} />
+                        <button type="button" onClick={removePhoto} title="移除这张照片"
+                          style={{ position: 'absolute', top: -6, right: -6, width: 18, height: 18, borderRadius: '50%', border: 'none', background: 'var(--st-danger, #B4553F)', color: '#fff', fontSize: 11, lineHeight: '18px', cursor: 'pointer', padding: 0 }}>×</button>
+                      </div>
                       {st?.est && (
                         <div className="hint" style={{ margin: 0, lineHeight: 1.6 }}>
                           <b style={{ color: 'var(--ink)' }}>{st.est.dish || label}</b>
@@ -239,10 +280,21 @@ export function DietSeg() {
                     {days.slice(0, 60).map((d) => {
                       const nu = parseNutrition(d.nutrition);
                       const hasNu = nu.protein != null || nu.fat != null || nu.carb != null || nu.fiber != null;
+                      const pMap = parsePhotos(d.photo, d.meal);
+                      const pKeys = Object.keys(pMap);
                       return (
                         <tr key={d.id}>
                           <td className="date">{d.date}</td>
-                          <td>{d.photo ? <img src={d.photo} alt="餐食" style={{ width: 40, height: 40, objectFit: 'cover', borderRadius: 6, border: '1px solid var(--line)' }} /> : '—'}</td>
+                          <td>
+                            {pKeys.length === 0 ? '—' : (
+                              <div style={{ position: 'relative', display: 'inline-block' }}>
+                                <img src={pMap[pKeys[0]]} alt="餐食" style={{ width: 40, height: 40, objectFit: 'cover', borderRadius: 6, border: '1px solid var(--line)' }} />
+                                {pKeys.length > 1 && (
+                                  <span style={{ position: 'absolute', bottom: -4, right: -4, background: 'var(--pine-2)', color: '#fff', fontSize: 9, lineHeight: 1, padding: '2px 4px', borderRadius: 8 }}>{pKeys.length}</span>
+                                )}
+                              </div>
+                            )}
+                          </td>
                           <td className="num">{d.morningWeight != null ? `${d.morningWeight} kg` : '—'}</td>
                           <td className="num">
                             {d.kcalLow != null || d.kcalHigh != null
