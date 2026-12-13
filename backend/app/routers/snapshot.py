@@ -17,6 +17,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 
 from .. import legacy
 from .. import lab_std
+from ..db import connect
 from ..deps import profile_context, resolve_profile
 
 router = APIRouter(prefix="/api", tags=["snapshot"])
@@ -26,6 +27,15 @@ router = APIRouter(prefix="/api", tags=["snapshot"])
 def get_all(pid: str = Depends(resolve_profile)):
     with profile_context(pid):
         snap = legacy.get_all()
+        # visit.revision 是新栈的乐观并发版本，老 get_all 不返回它。
+        # 不补上的话前端只能按 0 提交，第二次写同一就诊必然 409。
+        try:
+            with connect() as c:
+                revs = {r["id"]: int(r["revision"] or 0) for r in c.execute("SELECT id, revision FROM visit")}
+            for v in snap.get("visits") or []:
+                v["revision"] = revs.get(v["id"], 0)
+        except Exception:  # noqa: BLE001  老库还没跑迁移时不应拖垮整个快照
+            pass
     # 检验指标标准化：为每条 lab 派生 analyteId/valueStd/lowStd/highStd/method/stdStatus
     snap["labs"] = lab_std.enrich_labs(snap.get("labs") or [])
     return snap

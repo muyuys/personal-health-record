@@ -1,11 +1,12 @@
 // 全部检验记录：复刻旧前端 js/app.views.health.js renderLabAll/paintLabAll。
 // 顶部工具条搜索 + 类别筛选 + 来源报告筛选；汇总条；按日期分组的折叠明细 + 分页；
 // 录入/删除逐条可改。点项目名跳到指标趋势。
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
 import { api } from '../../api/client';
+import { useImportModal } from './ImportModal';
 import type { Lab, Report } from '../../api/types';
 
 const CATS = ['血常规', '肝功能', '肾功能', '其他'];
@@ -42,6 +43,7 @@ function flagCell(r: Lab) {
 export function LabsAllView({ go }: { go: (to: string) => void }) {
   const { data, reload } = useStore();
   const { setHead } = useHead();
+  const importModal = useImportModal();
   const labs = data?.labs ?? [];
   const reports = data?.reports ?? [];
   const [q, setQ] = useState('');
@@ -68,6 +70,7 @@ export function LabsAllView({ go }: { go: (to: string) => void }) {
             <button type="button" className={range === '1y' ? 'on' : ''} onClick={() => setRange('1y')}>近 1 年</button>
           </div>
           <button className="btn btn-ghost" type="button" onClick={() => go('metrics')}><Icon name="trend" />趋势图</button>
+          <button className="btn btn-ghost" type="button" onClick={() => importModal({ mode: 'text' })}><Icon name="upload" />导入</button>
           <button className="btn btn-primary" type="button" onClick={() => setAdding((v) => !v)}><Icon name="plus" />录入结果</button>
         </>
       ),
@@ -244,8 +247,9 @@ export function LabsAllView({ go }: { go: (to: string) => void }) {
                       const hosp = [...new Set(gReps.map((x) => x.hospital).filter(Boolean))].join(' / ');
                       const gBad = g.rows.filter(isAbnormal).length;
                       return (
-                        <>
-                          <tr key={g.date} className="laball-day"><td colSpan={6}>
+                        // key 必须挂在 Fragment 上：分组行 + 明细行是同一个数组元素的两部分
+                        <Fragment key={g.date}>
+                          <tr className="laball-day"><td colSpan={6}>
                             <b>{g.date}</b><span>　{g.rows.length} 条{gReps.length ? ` · ${gReps.length} 份报告` : ''}{hosp ? ` · ${hosp}` : ''}{gBad ? <> · <em>{gBad} 条超出区间</em></> : null}</span>
                           </td></tr>
                           {g.rows.map((r) => {
@@ -261,7 +265,7 @@ export function LabsAllView({ go }: { go: (to: string) => void }) {
                               </tr>
                             );
                           })}
-                        </>
+                        </Fragment>
                       );
                     })}
                   </tbody>
