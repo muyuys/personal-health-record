@@ -22,7 +22,7 @@ export function RecCard({ ev, onOpen, onMore, compact, flash }: Props) {
 
   const dateBlock = p.unknown ? (
     <div className="rc-date">
-      <span className="ts" style={{ color: 'var(--st-todo-fg)', fontFamily: 'var(--font-sans)' }}>
+      <span className="ts rc-date-unknown">
         日期未确认
       </span>
     </div>

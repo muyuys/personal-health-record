@@ -1,20 +1,29 @@
-// 通用弹层：复刻老版 js/app.modal.js 的 openModal/closeModal。
-// 用法：在 React 树内用 <ModalProvider> 包裹，调用 useModal().openModal(node, cls)。
-// 内部用 React state 渲染一个 .modal-root + .modal 容器（portal 到 document.body），
-// 支持遮罩点击关闭、Esc 关闭、body overflow hidden；样式类名沿用老版。
+// 通用弹层：复刻老版 js/app.modal.js 的 openModal/closeModal，
+// 并补齐无障碍焦点管理（Focus Trap + 焦点还原）、统一确认弹窗 confirm() 与轻提示 toast()。
 import {
   createContext,
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
 
-interface ModalCtx {
+export interface ConfirmOptions {
+  title: string;
+  message?: string;
+  confirmText?: string;
+  cancelText?: string;
+  danger?: boolean;
+}
+
+export interface ModalCtx {
   openModal: (node: ReactNode, cls?: string) => void;
   closeModal: () => void;
+  confirm: (opts: ConfirmOptions) => Promise<boolean>;
+  toast: (msg: string) => void;
 }
 
 const Ctx = createContext<ModalCtx | null>(null);
@@ -24,43 +33,213 @@ interface ModalState {
   cls: string;
 }
 
+interface ConfirmState {
+  opts: ConfirmOptions;
+  resolve: (ok: boolean) => void;
+}
+
+interface ToastState {
+  msg: string;
+  visible: boolean;
+}
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
+
+function getFocusable(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
+    if (el.hasAttribute('hidden')) return false;
+    const style = window.getComputedStyle(el);
+    return style.display !== 'none' && style.visibility !== 'hidden';
+  });
+}
+
+// 模块级桥接：允许外部直接 import { confirm, toast } 调用，也支持 useModal() 解构调用
+let imperativeConfirm: ((opts: ConfirmOptions) => Promise<boolean>) | null = null;
+let imperativeToast: ((msg: string) => void) | null = null;
+
+export function confirm(opts: ConfirmOptions): Promise<boolean> {
+  if (imperativeConfirm) return imperativeConfirm(opts);
+  const text = opts.message ? `${opts.title}\n\n${opts.message}` : opts.title;
+  return Promise.resolve(window.confirm(text));
+}
+
+export function toast(msg: string): void {
+  if (imperativeToast) {
+    imperativeToast(msg);
+  }
+}
+
 export function ModalProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<ModalState | null>(null);
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  const [toastState, setToastState] = useState<ToastState>({ msg: '', visible: false });
+
+  const modalBoxRef = useRef<HTMLDivElement>(null);
+  const confirmBoxRef = useRef<HTMLDivElement>(null);
+  const prevModalFocusRef = useRef<HTMLElement | null>(null);
+  const prevConfirmFocusRef = useRef<HTMLElement | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   const openModal = useCallback((node: ReactNode, cls = '') => {
+    if (!prevModalFocusRef.current && document.activeElement instanceof HTMLElement) {
+      prevModalFocusRef.current = document.activeElement;
+    }
     setState({ node, cls });
   }, []);
-  const closeModal = useCallback(() => setState(null), []);
 
-  // body overflow hidden + Esc 关闭
+  const closeModal = useCallback(() => {
+    setState(null);
+  }, []);
+
+  const showConfirm = useCallback((opts: ConfirmOptions): Promise<boolean> => {
+    if (document.activeElement instanceof HTMLElement) {
+      prevConfirmFocusRef.current = document.activeElement;
+    }
+    return new Promise<boolean>((resolve) => {
+      setConfirmState((prev) => {
+        if (prev) prev.resolve(false);
+        return { opts, resolve };
+      });
+    });
+  }, []);
+
+  const resolveConfirm = useCallback((ok: boolean) => {
+    setConfirmState((prev) => {
+      if (prev) prev.resolve(ok);
+      return null;
+    });
+  }, []);
+
+  const showToast = useCallback((msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToastState({ msg, visible: true });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastState((prev) => ({ ...prev, visible: false }));
+      toastTimerRef.current = null;
+    }, 2600);
+  }, []);
+
   useEffect(() => {
-    if (!state) return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setState(null);
+    imperativeConfirm = showConfirm;
+    imperativeToast = showToast;
+    return () => {
+      if (imperativeConfirm === showConfirm) imperativeConfirm = null;
+      if (imperativeToast === showToast) imperativeToast = null;
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     };
+  }, [showConfirm, showToast]);
+
+  // 常规弹层关闭后还原焦点
+  useEffect(() => {
+    if (state) return;
+    const prev = prevModalFocusRef.current;
+    prevModalFocusRef.current = null;
+    if (prev && prev.isConnected) {
+      prev.focus();
+    }
+  }, [state]);
+
+  // 确认弹层关闭后还原焦点
+  useEffect(() => {
+    if (confirmState) return;
+    const prev = prevConfirmFocusRef.current;
+    prevConfirmFocusRef.current = null;
+    if (prev && prev.isConnected) {
+      prev.focus();
+    }
+  }, [confirmState]);
+
+  const anyOpen = !!(state || confirmState);
+
+  // body overflow hidden + 自动聚焦 + Focus Trap + Esc 关闭
+  useEffect(() => {
+    if (!anyOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const getActiveContainer = () =>
+      confirmState ? confirmBoxRef.current : modalBoxRef.current;
+
+    const raf = window.requestAnimationFrame(() => {
+      const container = getActiveContainer();
+      if (!container) return;
+      if (container.contains(document.activeElement)) return;
+      const focusables = getFocusable(container);
+      if (focusables.length > 0) {
+        focusables[0].focus();
+      } else {
+        container.focus();
+      }
+    });
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (confirmState) {
+          resolveConfirm(false);
+        } else {
+          setState(null);
+        }
+        return;
+      }
+      if (e.key === 'Tab') {
+        const container = getActiveContainer();
+        if (!container) return;
+        const focusables = getFocusable(container);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          container.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!active || active === first || !container.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!active || active === last || !container.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
     document.addEventListener('keydown', onKey);
     return () => {
-      document.body.style.overflow = prev;
+      window.cancelAnimationFrame(raf);
+      document.body.style.overflow = prevOverflow;
       document.removeEventListener('keydown', onKey);
     };
-  }, [state]);
+  }, [anyOpen, state, confirmState, resolveConfirm]);
 
   const onOverlay = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.target === e.currentTarget) setState(null);
   };
 
   return (
-    <Ctx.Provider value={{ openModal, closeModal }}>
+    <Ctx.Provider value={{ openModal, closeModal, confirm: showConfirm, toast: showToast }}>
       {children}
       {state &&
         createPortal(
           <div className="modal-root" onClick={onOverlay}>
             <div
+              ref={modalBoxRef}
               className={'modal' + (state.cls ? ' ' + state.cls : '')}
               role="dialog"
               aria-modal="true"
+              tabIndex={-1}
               onClick={(e) => e.stopPropagation()}
             >
               {state.node}
@@ -68,6 +247,61 @@ export function ModalProvider({ children }: { children: ReactNode }) {
           </div>,
           document.body,
         )}
+      {confirmState &&
+        createPortal(
+          <div className="modal-root modal-root--confirm" onClick={() => resolveConfirm(false)}>
+            <div
+              ref={confirmBoxRef}
+              className="modal modal--confirm"
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby="confirm-modal-title"
+              aria-describedby={confirmState.opts.message ? 'confirm-modal-msg' : undefined}
+              tabIndex={-1}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="modal-head">
+                <div>
+                  <h2 id="confirm-modal-title">{confirmState.opts.title}</h2>
+                  {confirmState.opts.message ? (
+                    <p id="confirm-modal-msg" className="confirm-msg">
+                      {confirmState.opts.message}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+              <div className="confirm-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => resolveConfirm(false)}
+                >
+                  {confirmState.opts.cancelText || '取消'}
+                </button>
+                <button
+                  type="button"
+                  className={'btn ' + (confirmState.opts.danger ? 'btn-danger' : 'btn-primary')}
+                  onClick={() => resolveConfirm(true)}
+                >
+                  {confirmState.opts.confirmText || '确认'}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+      {toastState.msg
+        ? createPortal(
+            <div
+              className={'toast' + (toastState.visible ? ' on' : '')}
+              role="status"
+              aria-live="polite"
+            >
+              {toastState.msg}
+            </div>,
+            document.body,
+          )
+        : null}
     </Ctx.Provider>
   );
 }
@@ -76,4 +310,12 @@ export function useModal(): ModalCtx {
   const c = useContext(Ctx);
   if (!c) throw new Error('useModal must be inside ModalProvider');
   return c;
+}
+
+export function useConfirm() {
+  return useModal().confirm;
+}
+
+export function useToast() {
+  return useModal().toast;
 }

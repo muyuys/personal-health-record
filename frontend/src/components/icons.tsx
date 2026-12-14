@@ -34,6 +34,7 @@ export const I: Record<string, (p?: IcoProps) => ReactNode> = {
   check2: () => wrap(<path d="M5 12.5l4.5 4.5L19 7.5" strokeLinecap="round" strokeLinejoin="round" />, '2.6'),
   symptom: () => wrap(<><path d="M6 3.5h9.5L19 7v13a1 1 0 01-1 1H6a1 1 0 01-1-1V4.5a1 1 0 011-1z" strokeLinejoin="round" /><path d="M8.5 8.5h7M8.5 12h7M8.5 15.5h4" strokeLinecap="round" /></>, '1.8'),
   edit: () => wrap(<><path d="M4 20h4l10.5-10.5a2.1 2.1 0 00-3-3L5 17v3z" strokeLinecap="round" strokeLinejoin="round" /><path d="M13.5 6.5l3 3" strokeLinecap="round" /></>, '1.8'),
+  sparkle: () => wrap(<><path d="M12 3.5l1.9 5.6 5.6 1.9-5.6 1.9-1.9 5.6-1.9-5.6-5.6-1.9 5.6-1.9L12 3.5z" strokeLinejoin="round" /><path d="M18.5 3.5v3M17 5h3" strokeLinecap="round" /></>, '1.8'),
 };
 
 export function Icon({ name, className }: { name: string; className?: string }) {

@@ -13,10 +13,32 @@ const NAV = [
   { id: 'metrics', label: '指标趋势', icon: 'trend' },
   { id: 'daily', label: '日常健康', icon: 'heart' },
   { id: 'themes', label: '健康主题', icon: 'check' },
-  { id: 'assistant', label: 'AI 问答', icon: 'pulse' },
+  { id: 'assistant', label: 'AI 问答', icon: 'sparkle' },
   { id: 'settings', label: '设置', icon: 'settings', bottom: true },
   { id: 'me', label: '我的', icon: 'user', bottom: true },
 ];
+
+// 移动端底部 5-Tab 导航（对齐 027 §2.1）
+const TABBAR = [
+  { id: 'home', label: '首页', icon: 'home' },
+  { id: 'records', label: '就医', icon: 'file' },
+  { id: 'daily', label: '日常', icon: 'heart' },
+  { id: 'themes', label: '主题', icon: 'check' },
+  { id: 'me', label: '我的', icon: 'user' },
+];
+
+const RAIL_COLLAPSED_KEY = 'ph-rail-collapsed-v1';
+
+function readRailCollapsed(): boolean {
+  try {
+    const v = localStorage.getItem(RAIL_COLLAPSED_KEY);
+    if (v === '1' || v === 'true') return true;
+    if (v === '0' || v === 'false') return false;
+  } catch {
+    // 忽略本地存储不可用
+  }
+  return false;
+}
 
 const BrandMark = () => (
   <svg className="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
@@ -27,21 +49,29 @@ const BrandMark = () => (
 
 // 当前导航高亮：把二级视图归到对应一级
 function activeNav(name: string): string {
-  if (name === 'visit' || name === 'new-visit' || name === 'new-report' || name === 'records') return 'records';
+  if (name === 'visit' || name === 'new-visit' || name === 'new-report' || name === 'records' || name === 'meds' || name === 'reports') return 'records';
   if (name === 'labs' || name === 'labs-all' || name === 'metrics' || name === 'labs-unmapped') return 'metrics';
   if (name === 'theme' || name === 'themes') return 'themes';
-  if (name === 'summary' || name === 'me') return 'me';
+  if (name === 'summary' || name === 'me' || name === 'members') return 'me';
   if (name === 'about') return 'settings';
   return name;
 }
 
 export function Shell({ route, go, children }: { route: Route; go: (to: string) => void; children: ReactNode }) {
   const { head } = useHead();
-  const [collapsed, setCollapsed] = useState(true);
+  const [collapsed, setCollapsed] = useState<boolean>(readRailCollapsed);
   const [memberName, setMemberName] = useState('我的档案');
   const [menuOpen, setMenuOpen] = useState(false);
   const meBtnRef = useRef<HTMLButtonElement>(null);
   const active = activeNav(route.name);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(RAIL_COLLAPSED_KEY, collapsed ? '1' : '0');
+    } catch {
+      // 忽略本地存储不可用
+    }
+  }, [collapsed]);
 
   useEffect(() => {
     let alive = true;
@@ -78,6 +108,8 @@ export function Shell({ route, go, children }: { route: Route; go: (to: string) 
         ref={isMe ? meBtnRef : undefined}
         className={'nav-item' + (active === n.id ? ' active' : '')}
         type="button"
+        title={collapsed ? n.label : undefined}
+        aria-current={active === n.id ? 'page' : undefined}
         aria-haspopup={isMe ? 'dialog' : undefined}
         aria-expanded={isMe ? menuOpen : undefined}
         onClick={() => {
@@ -99,7 +131,13 @@ export function Shell({ route, go, children }: { route: Route; go: (to: string) 
     <div className="app">
       <aside className={'rail' + (collapsed ? ' is-collapsed' : '')}>
         <div className="rail-header">
-          <a className="brand" href="#/home" aria-label="回到首页" onClick={(e) => { e.preventDefault(); go('home'); }}>
+          <a
+            className="brand"
+            href="#/home"
+            aria-label="回到首页"
+            title={collapsed ? '健康档案' : undefined}
+            onClick={(e) => { e.preventDefault(); go('home'); }}
+          >
             <BrandMark />
             <span className="brand-t">
               <b>健康档案</b>
@@ -110,6 +148,7 @@ export function Shell({ route, go, children }: { route: Route; go: (to: string) 
             className="rail-toggle"
             type="button"
             aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
+            title={collapsed ? '展开侧边栏' : '收起侧边栏'}
             onClick={() => setCollapsed((v) => !v)}
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} aria-hidden="true">
@@ -146,6 +185,27 @@ export function Shell({ route, go, children }: { route: Route; go: (to: string) 
           历史用药不自动视为当前用药。文件夹名称与未验证推测不作为确诊依据。
         </p>
       </main>
+
+      <nav className="tabbar" aria-label="底部导航">
+        {TABBAR.map((t) => {
+          const isOn = active === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              className={'tab' + (isOn ? ' on' : '')}
+              aria-current={isOn ? 'page' : undefined}
+              onClick={() => {
+                setMenuOpen(false);
+                go(t.id);
+              }}
+            >
+              <Icon name={t.icon} />
+              <span>{t.label}</span>
+            </button>
+          );
+        })}
+      </nav>
 
       <ProfileMenu
         open={menuOpen}
