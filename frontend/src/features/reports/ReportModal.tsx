@@ -73,6 +73,7 @@ function ReportModalBody({
     note: report?.note || '',
   });
   const fileRef = useRef<HTMLInputElement>(null);
+  const cameraRef = useRef<HTMLInputElement>(null);
   // 解析结果：原文行 + 结构化检验项（可编辑）+ 报告元信息
   type ParsedLab = { category: string; name: string; value: string; qualitative: string; unit: string; low: string; high: string; flag: string };
   const [ocr, setOcr] = useState<{ idx: number; busy: boolean; lines: string[]; err: string; labs: ParsedLab[]; meta: Record<string, string> } | null>(null);
@@ -219,6 +220,7 @@ function ReportModalBody({
     const urls = await Promise.all(fs.map(readFileAsDataUrl));
     setFiles((prev) => [...prev, ...urls]);
     if (fileRef.current) fileRef.current.value = '';
+    if (cameraRef.current) cameraRef.current.value = '';
   };
 
   /**
@@ -348,6 +350,10 @@ function ReportModalBody({
       </div>
 
       <div className="form-actions" style={{ marginTop: 0 }}>
+        <label className="btn btn-secondary">
+          <Icon name="camera" />拍照
+          <input ref={cameraRef} type="file" accept="image/*" capture="environment" hidden onChange={(e) => void onPick(e)} />
+        </label>
         <label className="btn btn-secondary">
           <Icon name="upload" />选择文件
           <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => void onPick(e)} />

@@ -11,6 +11,7 @@ FastAPI 用真实 router 挂同样的 /api/ai/*、/api/mcp/* 路径即可。
 """
 from __future__ import annotations
 
+import hmac
 import sys
 import uuid
 from pathlib import Path
@@ -175,6 +176,35 @@ async def ai_meal(request: Request):
         raise HTTPException(400, str(e))
     except Exception:  # noqa: BLE001
         raise HTTPException(502, '模型未返回可解析的餐食估算，请换用支持多模态与 JSON 输出的模型后重试')
+
+
+def _agent_token() -> str:
+    token_path = hs.DB_PATH.parent / (hs.DB_PATH.stem + '.agent-token')
+    if not token_path.exists():
+        token_path.parent.mkdir(parents=True, exist_ok=True)
+        token_path.write_text(uuid.uuid4().hex + uuid.uuid4().hex, encoding='utf-8')
+    return token_path.read_text(encoding='utf-8').strip()
+
+
+@router.post("/agent")
+def agent_action(request: Request, data: dict = Body(...)):
+    """本机 MCP agent 读写桥接：与旧版 POST /api/agent 对齐（Bearer token 鉴权）。"""
+    secret = _agent_token()
+    auth = request.headers.get('Authorization', '')
+    if not secret or not hmac.compare_digest(auth, 'Bearer ' + secret):
+        raise HTTPException(401, '无效的 agent 凭证')
+    pid = _scope_from(request)
+    _guard(pid)
+    try:
+        with hf.scope(pid):
+            result = hf.agent(data)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception:  # noqa: BLE001
+        raise HTTPException(502, 'agent 执行失败')
+    from . import snapshot
+    snapshot.invalidate_snapshot(pid)
+    return result
 
 
 @router.get("/mcp/config")

@@ -49,8 +49,37 @@ app.include_router(features.router)
 
 
 @app.get("/api/health")
-def health():
-    return {"ok": True, "service": "fastapi-upgrade"}
+def health(pid: str = Depends(resolve_profile)):
+    """服务健康检查与富状态（对齐旧版 /ping 返回字段）。"""
+    payload: dict = {"ok": True, "service": "fastapi-upgrade"}
+    try:
+        from . import legacy
+        from .routers import features as feat_router
+        with profile_context(pid):
+            model = feat_router.hf.ai_status()
+            bdir = legacy._backup_dir()
+            try:
+                backups = sorted(x.name for x in bdir.glob("health-*.db"))
+            except OSError:
+                backups = []
+            st = legacy.export_status()
+            payload.update({
+                "db": str(legacy.db_path()),
+                "root": str(legacy.ROOT),
+                "engine": model.get("model", ""),
+                "local": bool(model.get("local", False)),
+                "connectionLabel": model.get("connectionLabel", ""),
+                "dataNotice": model.get("dataNotice", ""),
+                "ready": bool(model.get("configured", False)),
+                "error": "" if model.get("configured") else "尚未配置多模态模型",
+                "backupDir": str(bdir),
+                "backups": backups,
+                "lastExportAt": st.get("lastExportAt"),
+                "exportDue": bool(st.get("due", False)),
+            })
+    except Exception:  # noqa: BLE001
+        pass
+    return payload
 
 
 @app.get("/files/{name}")

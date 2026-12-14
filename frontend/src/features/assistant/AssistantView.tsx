@@ -41,9 +41,14 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
   const [members, setMembers] = useState<any[]>([]);
   const [activeId] = useState(getActiveProfile());
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [modelOpen, setModelOpen] = useState(false);
+  const [modelQuery, setModelQuery] = useState('');
+  const [refreshingModels, setRefreshingModels] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const slashListRef = useRef<HTMLDivElement>(null);
+  const modelSearchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setHead({ title: 'AI 健康问答', sub: '结合已保存的健康记录整理信息，回答可核对来源' });
@@ -185,6 +190,69 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
     }
   };
   const removeRef = (i: number) => setPicked((prev) => prev.filter((_, j) => j !== i));
+
+  const filteredModels = useMemo(() => {
+    const kw = modelQuery.trim().toLowerCase();
+    if (!kw) return models;
+    return models.filter((m: any) => {
+      const id = String(m.id || '').toLowerCase();
+      const name = String(m.name || '').toLowerCase();
+      const label = shortModel(m.id || '').toLowerCase();
+      return id.includes(kw) || name.includes(kw) || label.includes(kw);
+    });
+  }, [models, modelQuery]);
+
+  const refreshModels = async () => {
+    if (refreshingModels) return;
+    setRefreshingModels(true);
+    try {
+      const cat = await api.ai.models(true);
+      const list = cat?.models || [];
+      setModels(list);
+      if (list.length && !list.some((m: any) => m.id === model)) {
+        setModel(list[0].id);
+      }
+      setNotice(cat?.error ? cat.error : `已刷新模型列表（共 ${list.length} 个）`);
+    } catch (e: any) {
+      setNotice(e?.message || '刷新模型列表失败');
+    } finally {
+      setRefreshingModels(false);
+    }
+  };
+
+  const copyAnswer = async (text: string, key: string) => {
+    const content = text || '';
+    if (!content) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(content);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = content;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setCopiedKey(key);
+      setTimeout(() => {
+        setCopiedKey((cur) => (cur === key ? null : cur));
+      }, 1800);
+    } catch {
+      setNotice('复制失败，请手动选中复制');
+    }
+  };
+
+  useEffect(() => {
+    if (modelOpen) {
+      setTimeout(() => modelSearchRef.current?.focus(), 0);
+    } else {
+      setModelQuery('');
+    }
+  }, [modelOpen]);
+
   const onPickSuggestion = (s: string) => {
     setQuestion(s);
     setShowSlash(false);
@@ -249,7 +317,19 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
                       ))}</ol>
                     </details>
                   ) : <p className="ai-evidence-empty">本次未检索到可引用的记录。</p>}
-                  <div className="ai-turn-foot"><span style={{ fontSize: 12, color: 'var(--ink-5)' }}>{clock(m.createdAt)}</span></div>
+                  <div className="ai-turn-foot" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <span style={{ fontSize: 12, color: 'var(--ink-5)' }}>{clock(m.createdAt)}</span>
+                    {m.answer ? (
+                      <button
+                        type="button"
+                        className="btn-plain"
+                        style={{ fontSize: 12, color: copiedKey === String(m.id || i) ? 'var(--pine-600)' : 'var(--ink-4)' }}
+                        onClick={() => void copyAnswer(m.answer, String(m.id || i))}
+                      >
+                        {copiedKey === String(m.id || i) ? '已复制' : '复制回答'}
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
               </article>
             ))}
@@ -334,14 +414,84 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
                     </>
                   )}
                 </div>
-                <div className="ai-model-picker">
-                  <button type="button" className="ai-model-trigger" disabled={!configured || busy} aria-label="选择对话模型" tabIndex={-1}>
+                <div className="ai-model-picker" style={{ position: 'relative' }}>
+                  <button
+                    type="button"
+                    className="ai-model-trigger"
+                    disabled={!configured || busy}
+                    aria-haspopup="listbox"
+                    aria-expanded={modelOpen}
+                    aria-label={`选择对话模型，当前 ${shortModel(model)}`}
+                    title={model || '选择对话模型'}
+                    onClick={() => { setArchiveOpen(false); setModelOpen((v) => !v); }}
+                  >
                     <span>{shortModel(model)}</span>
                     <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" strokeWidth="1.5" /></svg>
                   </button>
-                  <select value={model} onChange={(e) => setModel(e.target.value)} disabled={!configured || busy} aria-label="选择对话模型">
-                    {models.map((m: any) => <option key={m.id} value={m.id}>{shortModel(m.id)}</option>)}
-                  </select>
+                  {modelOpen && (
+                    <>
+                      <div style={{ position: 'fixed', inset: 0, zIndex: 55 }} onClick={() => setModelOpen(false)} />
+                      <div
+                        className="ai-archive-menu"
+                        role="dialog"
+                        aria-label="选择对话模型"
+                        style={{ position: 'absolute', left: 0, bottom: 'calc(100% + 8px)', width: 290, maxWidth: '85vw', zIndex: 60 }}
+                        onKeyDown={(e) => { if (e.key === 'Escape') setModelOpen(false); }}
+                      >
+                        <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 8 }}>
+                          <input
+                            ref={modelSearchRef}
+                            type="search"
+                            value={modelQuery}
+                            onChange={(e) => setModelQuery(e.target.value)}
+                            placeholder="搜索模型名称或 ID"
+                            style={{ flex: 1, minWidth: 0, padding: '6px 8px', fontSize: 12.5, border: '1px solid var(--line)', borderRadius: 'var(--r-sm)' }}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-mini"
+                            disabled={refreshingModels}
+                            onClick={() => void refreshModels()}
+                          >
+                            {refreshingModels ? '刷新中…' : '刷新'}
+                          </button>
+                        </div>
+                        <ul
+                          className="ai-archive-list"
+                          role="listbox"
+                          aria-label="可用模型"
+                          style={{ maxHeight: 240, overflowY: 'auto' }}
+                        >
+                          {filteredModels.length > 0 ? filteredModels.map((m: any) => {
+                            const active = m.id === model;
+                            return (
+                              <li key={m.id}>
+                                <button
+                                  type="button"
+                                  className="ai-archive-member"
+                                  role="option"
+                                  aria-selected={active}
+                                  onClick={() => { setModel(m.id); setModelOpen(false); }}
+                                >
+                                  <span className="ai-archive-member-text" style={{ minWidth: 0 }}>
+                                    <b style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{shortModel(m.id)}</b>
+                                    <small style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.id}</small>
+                                  </span>
+                                  {active && <span className="ai-archive-check" aria-hidden="true"><Icon name="check" /></span>}
+                                </button>
+                              </li>
+                            );
+                          }) : (
+                            <li>
+                              <p className="hint" style={{ margin: '8px 6px', fontSize: 12.5 }}>
+                                {models.length ? `没有匹配「${modelQuery}」的模型` : '暂无可用模型，可点「刷新」重新拉取'}
+                              </p>
+                            </li>
+                          )}
+                        </ul>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             </div>

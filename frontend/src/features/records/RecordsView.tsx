@@ -103,8 +103,22 @@ export function RecordsView({
   onNewVisitRef.current = onNewVisit;
 
   const [q, setQ] = useState<RecordsQuery>(() => parseRecordsQuery(routeQuery, initialType));
+  const [searchInput, setSearchInput] = useState<string>(() => routeQuery?.q || '');
   const [panelOpen, setPanelOpen] = useState(false);
   const [memberName, setMemberName] = useState('我的档案');
+
+  // 搜索框 300ms 防抖：打字瞬时响应，减少高频过滤与 history.replaceState
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setQ((s) => (s.q === searchInput ? s : { ...s, q: searchInput, p: 1 }));
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  // 外部路由或「清空筛选」变更 q.q 时反向同步到输入框
+  useEffect(() => {
+    setSearchInput((cur) => (cur === q.q ? cur : q.q));
+  }, [q.q]);
 
   // 路由切换（如 #/reports、#/meds 或带 query 返回）时同步筛选态
   const routeKey = JSON.stringify({
@@ -307,10 +321,10 @@ export function RecordsView({
               <input
                 id="recQ"
                 type="search"
-                value={q.q}
+                value={searchInput}
                 placeholder="医院、诊断、药名、报告名"
                 autoComplete="off"
-                onChange={(e) => setQ((s) => ({ ...s, q: e.target.value, p: 1 }))}
+                onChange={(e) => setSearchInput(e.target.value)}
               />
             </div>
             <div className="field">
