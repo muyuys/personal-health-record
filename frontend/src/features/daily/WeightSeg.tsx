@@ -219,8 +219,8 @@ export function WeightSeg() {
   };
 
   return (
-    <div className="stack">
-      <div className="filter-row" style={{ marginBottom: 4 }}>
+    <div className="stack" style={{ minWidth: 0, maxWidth: '100%' }}>
+      <div className="filter-row" style={{ marginBottom: 4, flexWrap: 'wrap' }}>
         {INNER.map((s) => (
           <button
             key={s.k}
@@ -294,6 +294,7 @@ function WeightBody({
         : `${Math.round(pct as number)} %　·　距目标 ${((cur.kg as number) - target).toFixed(1)} kg`;
 
   const [range, setRange] = useState<WeightRangeKey>('all');
+  const [includeTarget, setIncludeTarget] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
   const [page, setPage] = useState(1);
   const PAGE = 20;
@@ -303,6 +304,23 @@ function WeightBody({
     .filter((w) => Number.isFinite(w.kg as number))
     .filter((w) => rangeCut == null || Date.parse(w.date + 'T00:00:00') >= rangeCut)
     .map((w) => ({ date: w.date, value: w.kg as number }));
+  const pointVals = points.map((p) => p.value);
+  const minVal = pointVals.length ? Math.min(...pointVals) : null;
+  const maxVal = pointVals.length ? Math.max(...pointVals) : null;
+  const targetOutOfRange =
+    target !== null &&
+    minVal !== null &&
+    maxVal !== null &&
+    (target < minVal - 0.5 || target > maxVal + 0.5);
+  const showTargetSeries = includeTarget && targetOutOfRange && target !== null && points.length >= 2;
+  const targetNote =
+    target === null
+      ? '未设长期目标'
+      : showTargetSeries
+        ? `已包含长期目标线 ${target.toFixed(1)} kg`
+        : targetOutOfRange && minVal !== null && maxVal !== null
+          ? `长期目标 ${target.toFixed(1)} kg（${target < minVal ? '低于' : '高于'}当前纵轴 ${minVal.toFixed(1)}–${maxVal.toFixed(1)} kg，可点右侧「含目标线」同屏查看）`
+          : `虚线为长期目标 ${target.toFixed(1)} kg`;
   const revList = list.slice().reverse();
   const totalPages = Math.max(1, Math.ceil(revList.length / PAGE));
   const curPage = Math.min(page, totalPages);
@@ -311,7 +329,7 @@ function WeightBody({
   return (
     <>
       {/* 最近记录摘要 */}
-      <section className="card">
+      <section className="card" style={{ minWidth: 0 }}>
         <div className="card-head">
           <h2>最近记录</h2>
           <span className="link">{cur ? `${cur.date}　·　${condLabel(cur.tag)}` : '还没有记录'}</span>
@@ -320,7 +338,7 @@ function WeightBody({
           <div className="stats-bar">
             <div className="stats-cell"><small>最近体重</small><b>{num(cur.kg)} kg</b></div>
             <div className="stats-cell"><small>较上次</small><b>{diff === null ? '—' : (diff > 0 ? '+' : '') + diff.toFixed(1) + ' kg'}</b>{diff !== null && prev && <i>{prev.date}</i>}</div>
-            <div className="stats-cell"><small>7 天晨重均值</small><b>{bl.ok ? `${num(bl.kg as number)} kg` : '—'}</b>{!bl.ok && <i>{bl.days ? `记录中 · 还需 ${bl.need} 天` : '未建立'}</i>}</div>
+            <div className="stats-cell"><small>最近 7 次晨重均值</small><b>{bl.ok ? `${num(bl.kg as number)} kg` : '—'}</b>{!bl.ok && <i>{bl.days ? `记录中 · 还需 ${bl.need} 天` : '未建立'}</i>}</div>
             <div className="stats-cell"><small>近 7 天</small><b>{since7.length} 次</b></div>
           </div>
         ) : (
@@ -361,18 +379,18 @@ function WeightBody({
       )}
 
       {/* 体重趋势 */}
-      <section className="card chart-card">
+      <section className="card chart-card" style={{ minWidth: 0, overflowX: 'hidden' }}>
         <div className="chart-head">
-          <div className="chart-title">
+          <div className="chart-title" style={{ minWidth: 0 }}>
             <h2>体重趋势</h2>
             <p>
               {list.length
-                ? `${rangeMeta.days != null ? `近 ${rangeMeta.days} 天` : '全部'} ${points.length} 个数据点　·　共 ${list.length} 条 / ${new Set(list.map((w) => w.date)).size} 天　·　${target === null ? '未设长期目标' : '虚线为长期目标 ' + target.toFixed(1) + ' kg'}　ㆍ可拖底部滑块选择区间`
+                ? `${rangeMeta.days != null ? `近 ${rangeMeta.days} 天` : '全部'} ${points.length} 个数据点　·　共 ${list.length} 条 / ${new Set(list.map((w) => w.date)).size} 天　·　${targetNote}　ㆍ可拖底部滑块选择区间`
                 : '还没有称重记录，记两次以上才画得出趋势'}
             </p>
           </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            <div className="segmented" role="tablist" aria-label="时间范围">
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', maxWidth: '100%', minWidth: 0 }}>
+            <div className="segmented" role="tablist" aria-label="时间范围" style={{ maxWidth: '100%', overflowX: 'auto' }}>
               {WEIGHT_RANGES.map((r) => (
                 <button
                   key={r.k}
@@ -386,13 +404,38 @@ function WeightBody({
                 </button>
               ))}
             </div>
+            {targetOutOfRange && points.length >= 2 && (
+              <button
+                type="button"
+                className={'filter-chip' + (includeTarget ? ' on' : '')}
+                aria-pressed={includeTarget}
+                onClick={() => setIncludeTarget((v) => !v)}
+              >
+                {includeTarget ? '已含目标线' : '含目标线'}
+              </button>
+            )}
             <span className={'chip chip-sm ' + (bl.ok ? 'green' : 'amber')}>{bl.ok ? '已建立晨重基线' : '基线待建立'}</span>
           </div>
         </div>
-        <div className="chart-box">
+        <div className="chart-box" style={{ minWidth: 0, overflowX: 'hidden' }}>
           <EChart
-            points={points}
-            target={target}
+            points={showTargetSeries ? undefined : points}
+            series={
+              showTargetSeries
+                ? [
+                    { name: '体重', points, color: '#2F6B57' },
+                    {
+                      name: `长期目标 (${target!.toFixed(1)} kg)`,
+                      points: [
+                        { date: points[0].date, value: target! },
+                        { date: points[points.length - 1].date, value: target! },
+                      ],
+                      color: '#A9752F',
+                    },
+                  ]
+                : undefined
+            }
+            target={showTargetSeries ? null : target}
             unit="kg"
             name="体重"
             emptyText="还没有称重记录。点右上角「记录体重」记第一次，之后每天一条就能看出趋势。"
@@ -455,14 +498,14 @@ function WeightBody({
       </details>
 
       {/* 称重与记录规则 / 当前计划 */}
-      <div className="grid-2">
-        <section className="card">
+      <div className="grid-2" style={{ minWidth: 0 }}>
+        <section className="card" style={{ minWidth: 0 }}>
           <div className="card-head"><h2>称重与记录规则</h2></div>
           {((ARCHIVE.weight?.rules as string[]) || []).map((r, i) => (
             <div className="task" key={i}><div className="task-body"><p className="task-text" style={{ fontSize: 12 }}>{i + 1}. {r}</p></div></div>
           ))}
         </section>
-        <section className="card">
+        <section className="card" style={{ minWidth: 0 }}>
           <div className="card-head"><h2>当前计划</h2><span className="chip amber chip-sm">建议值</span></div>
           <div className="tl-row"><time>摄入</time><p>{ARCHIVE.weight?.kcal || '未记录'}</p></div>
           <div className="tl-row"><time>阶段目标</time><p>{ARCHIVE.weight?.stageTarget || '未设'}</p></div>

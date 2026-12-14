@@ -5,7 +5,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
+import { getActiveProfile } from '../../api/profile';
+import { api } from '../../api/client';
 import { EChart } from '../../lib/EChart';
+import { useImportModal } from './ImportModal';
 import { collectLabsStd, type StdGroup } from './labsStd';
 import type { WindowMetricGroup, WindowMetricsRecord } from '../../lib/globals.d';
 
@@ -35,6 +38,7 @@ const labCatRank = (c: string) => {
 export function MetricsView({ go }: { go: (to: string) => void }) {
   const { data } = useStore();
   const { setHead } = useHead();
+  const importModal = useImportModal();
   const HM = window.HealthMetrics;
 
   const groups = useMemo<WindowMetricGroup[]>(() => {
@@ -55,11 +59,29 @@ export function MetricsView({ go }: { go: (to: string) => void }) {
   const [selectedKey, setSelectedKey] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
+  const [period, setPeriod] = useState<'all' | '90' | '365' | 'custom'>('all');
   const [page, setPage] = useState(1);
-  const [picking] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [memberName, setMemberName] = useState('我的档案');
   const lastKeyRef = useRef('');
 
   const selected = groups.find((g) => g.key === selectedKey) || groups[0];
+
+  useEffect(() => {
+    let alive = true;
+    const pid = getActiveProfile();
+    api.ai
+      .profiles()
+      .then((res) => {
+        if (!alive) return;
+        const m = (res.profiles as any[]).find((x) => x.id === pid);
+        setMemberName(m?.name || (pid === 'default' ? '我的档案' : '成员档案'));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (selected && selected.key !== lastKeyRef.current) { setPage(1); lastKeyRef.current = selected.key; }
@@ -67,19 +89,19 @@ export function MetricsView({ go }: { go: (to: string) => void }) {
 
   useEffect(() => {
     setHead({
-      eyebrow: '当前档案 · 我的档案',
+      eyebrow: `当前档案 · ${memberName}`,
       title: '指标趋势',
       sub: '按指标汇总记录，查看每一次结果和变化。',
       actions: (
         <>
           <button className="btn btn-ghost" type="button" onClick={() => go('labs-unmapped')}>指标维护</button>
           <button className="btn btn-ghost" type="button" onClick={() => go('labs-all')}>全部检验记录</button>
-          <button className="btn btn-primary" type="button" onClick={() => go('labs-all')}><Icon name="plus" />录入检验</button>
+          <button className="btn btn-primary" type="button" onClick={() => importModal({ mode: 'text' })}><Icon name="plus" />录入检验</button>
         </>
       ),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [memberName]);
 
   const visible = groups.filter((g) => {
     if (kind && g.kind !== kind) return false;
@@ -120,12 +142,13 @@ export function MetricsView({ go }: { go: (to: string) => void }) {
   const curPage = Math.min(Math.max(1, page), totalPages);
   const pageRows = records.slice().reverse().slice((curPage - 1) * PAGE, curPage * PAGE);
 
-  const applyPeriod = (period: string) => {
-    if (period === 'all') { setFrom(''); setTo(''); }
+  const applyPeriod = (p: 'all' | '90' | '365') => {
+    setPeriod(p);
+    if (p === 'all') { setFrom(''); setTo(''); }
     else {
       const end = todayISO();
       const start = new Date(end + 'T00:00:00');
-      start.setDate(start.getDate() - Number(period) + 1);
+      start.setDate(start.getDate() - Number(p) + 1);
       setFrom(`${start.getFullYear()}-${pad(start.getMonth() + 1)}-${pad(start.getDate())}`);
       setTo(end);
     }
@@ -138,17 +161,40 @@ export function MetricsView({ go }: { go: (to: string) => void }) {
         <div className="metric-empty" style={{ padding: '40px 20px', textAlign: 'center' }}>
           <h2>还没有可汇总的指标</h2>
           <p className="hint">录入检验结果、体重或生命体征后，就能按指标查看变化。仅保存报告图片或文字不会自动生成指标。</p>
-          <button className="btn btn-primary" type="button" onClick={() => go('labs')}>录入检验结果</button>
+          <button className="btn btn-primary" type="button" onClick={() => importModal({ mode: 'text' })}>录入检验结果</button>
         </div>
       </div>
     );
   }
 
   return (
-    <div className={'metric-workspace' + (picking ? ' is-picking' : '')} style={{ display: 'grid', gridTemplateColumns: 'minmax(220px, 300px) 1fr', gap: 'var(--sp-4)' }}>
-      <aside className="metric-index" aria-label="指标列表">
+    <div className={'metric-workspace' + (picking ? ' is-picking' : '')}>
+      <button
+        type="button"
+        className="metric-mobile-toggle"
+        aria-expanded={picking}
+        aria-controls="metricIndexPanel"
+        onClick={() => setPicking((v) => !v)}
+      >
+        <span className="metric-mobile-toggle-label">
+          <strong>{selected.label}</strong>
+          <small>{[selected.category, selected.unit].filter(Boolean).join(' · ') || '点击切换指标'}</small>
+        </span>
+        <span className="metric-mobile-toggle-act">
+          {picking ? '收起列表' : `切换指标（共 ${groups.length} 项）`}
+        </span>
+      </button>
+
+      <aside id="metricIndexPanel" className="metric-index" aria-label="指标列表">
         <div className="metric-index-head">
-          <h2>选择指标 <small>{groups.length}</small></h2>
+          <div className="metric-index-title-row">
+            <h2>选择指标 <small>{groups.length}</small></h2>
+            {picking && (
+              <button type="button" className="btn btn-ghost metric-index-close" onClick={() => setPicking(false)}>
+                完成
+              </button>
+            )}
+          </div>
           <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索指标名称" aria-label="搜索指标名称" />
           <select value={kind} onChange={(e) => { setKind(e.target.value); setLabCat(''); }} aria-label="按指标来源筛选">
             <option value="">全部来源</option>
@@ -161,7 +207,7 @@ export function MetricsView({ go }: { go: (to: string) => void }) {
             </select>
           )}
         </div>
-        <div className="metric-index-list" style={{ maxHeight: 560, overflow: 'auto' }}>
+        <div className="metric-index-list">
           {visible.length === 0 ? <p className="metric-no-results">没有匹配的指标，试试其他名称或来源。</p> : sections.map((sec) => (
             <div key={sec.key} className="metric-index-section">
               <div className="metric-index-cat" style={{
@@ -174,8 +220,8 @@ export function MetricsView({ go }: { go: (to: string) => void }) {
                 const lastRec = g.records[g.records.length - 1];
                 const on = g.key === selected?.key;
                 return (
-                  <button key={g.key} type="button" onClick={() => setSelectedKey(g.key)} title={g.label}
-                    className="metric-index-row" aria-current={on ? 'true' : undefined}
+                  <button key={g.key} type="button" onClick={() => { setSelectedKey(g.key); setPicking(false); }} title={g.label}
+                    className={'metric-index-row' + (on ? ' is-selected' : '')} aria-current={on ? 'true' : undefined}
                     style={{
                       display: 'flex', justifyContent: 'space-between', width: '100%', textAlign: 'left',
                       padding: '8px 8px 8px 14px', border: 'none', borderBottom: '1px solid var(--line-soft)',
@@ -200,46 +246,70 @@ export function MetricsView({ go }: { go: (to: string) => void }) {
       </aside>
 
       <section className="metric-detail" aria-label="指标详情">
-        <header className="metric-detail-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 12 }}>
+        <header className="metric-detail-head">
           <div>
-            <h2 style={{ margin: 0 }}>{selected.label}</h2>
-            <p className="hint" style={{ margin: '4px 0 0' }}>{[selected.category, selected.unit || '单位未记录', selected.detail].filter(Boolean).join(' · ')}</p>
+            <h2>{selected.label}</h2>
+            <p className="hint">{[selected.category, selected.unit || '单位未记录', selected.detail].filter(Boolean).join(' · ')}</p>
           </div>
           <span className="hint">{selected.records.length} 条历史记录</span>
         </header>
 
         <div className="metric-time-controls">
-          <label>从<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="起始日期" /></label>
-          <label>至<input type="date" value={to} onChange={(e) => setTo(e.target.value)} aria-label="结束日期" /></label>
-          <button className="btn" type="button" onClick={() => setPage(1)}>应用</button>
-          <div className="metric-quick">
-            <button type="button" onClick={() => applyPeriod('all')}>全部</button>
-            <button type="button" onClick={() => applyPeriod('90')}>近 90 天</button>
-            <button type="button" onClick={() => applyPeriod('365')}>近一年</button>
+          <label>
+            从
+            <input
+              type="date"
+              value={from}
+              onChange={(e) => {
+                const v = e.target.value;
+                setFrom(v);
+                setPeriod(!v && !to ? 'all' : 'custom');
+              }}
+              aria-label="起始日期"
+            />
+          </label>
+          <label>
+            至
+            <input
+              type="date"
+              value={to}
+              onChange={(e) => {
+                const v = e.target.value;
+                setTo(v);
+                setPeriod(!from && !v ? 'all' : 'custom');
+              }}
+              aria-label="结束日期"
+            />
+          </label>
+          <button className="btn btn-secondary" type="button" onClick={() => setPage(1)}>应用</button>
+          <div className="metric-quick" role="group" aria-label="快捷时间范围">
+            <button type="button" className={period === 'all' ? 'is-on' : ''} aria-pressed={period === 'all'} onClick={() => applyPeriod('all')}>全部</button>
+            <button type="button" className={period === '90' ? 'is-on' : ''} aria-pressed={period === '90'} onClick={() => applyPeriod('90')}>近 90 天</button>
+            <button type="button" className={period === '365' ? 'is-on' : ''} aria-pressed={period === '365'} onClick={() => applyPeriod('365')}>近一年</button>
           </div>
         </div>
 
         {stats && (
-          <div className="metric-statistics" style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 'var(--sp-3)', margin: '4px 0 16px' }}>
+          <div className="metric-statistics">
             <div>
-              <span style={{ fontSize: 11, color: 'var(--ink-4)' }}>最近结果{stats.latest ? `　${stats.latest.date}` : ''}</span>
-              <strong style={{ display: 'block', fontSize: 'var(--fs-display)' }}>
+              <span>最近结果{stats.latest ? `　${stats.latest.date}` : ''}</span>
+              <strong>
                 {stats.latest ? (stats.latest.value === null ? (stats.latest.qualitative || '—') : metricNumber(stats.latest.value)) : '—'}
-                <small style={{ fontSize: 12, fontWeight: 400 }}>{stats.latest && stats.latest.value !== null ? selected.unit : ''}</small>
+                {stats.latest && stats.latest.value !== null && selected.unit ? <small className="metric-unit">{selected.unit}</small> : null}
               </strong>
             </div>
             <div>
-              <span style={{ fontSize: 11, color: 'var(--ink-4)' }}>较上一条{stats.previous ? `　${stats.previous.date}` : ''}</span>
-              <strong style={{ display: 'block', fontSize: 'var(--fs-display)' }}>
+              <span>较上一条{stats.previous ? `　${stats.previous.date}` : ''}</span>
+              <strong>
                 {stats.delta === null ? '—' : (stats.delta > 0 ? '+' : '') + metricNumber(stats.delta)}
-                <small style={{ fontSize: 12, fontWeight: 400 }}>{stats.delta === null ? '' : selected.unit}</small>
+                {stats.delta !== null && selected.unit ? <small className="metric-unit">{selected.unit}</small> : null}
               </strong>
             </div>
             <div>
-              <span style={{ fontSize: 11, color: 'var(--ink-4)' }}>筛选范围内最低 / 最高</span>
-              <strong style={{ display: 'block', fontSize: 'var(--fs-display)' }}>
+              <span>筛选范围内最低 / 最高</span>
+              <strong className="metric-extremes">
                 {metricNumber(stats.min)} / {metricNumber(stats.max)}
-                <small style={{ fontSize: 12, fontWeight: 400 }}>{selected.unit}</small>
+                {selected.unit ? <small className="metric-unit">{selected.unit}</small> : null}
               </strong>
             </div>
           </div>
@@ -296,8 +366,8 @@ export function MetricsView({ go }: { go: (to: string) => void }) {
                         <small style={{ display: 'block', color: 'var(--ink-4)', fontSize: 11 }}>原始 {metricNumber(sr.rawValue)} {sr.rawUnit}</small>
                       ) : null}
                     </td>
-                    <td>{rangeText(row)}</td>
-                    <td>{row.source || '—'}{sr.method ? <small style={{ color: 'var(--ink-4)' }}>　{sr.method}</small> : null}{row.note ? <small style={{ color: 'var(--ink-4)' }}>　{row.note}</small> : null}</td>
+                    <td data-label="参考范围">{rangeText(row)}</td>
+                    <td data-label="来源 / 备注">{row.source || '—'}{sr.method ? <small style={{ color: 'var(--ink-4)' }}>　{sr.method}</small> : null}{row.note ? <small style={{ color: 'var(--ink-4)' }}>　{row.note}</small> : null}</td>
                   </tr>
                 );
               })}
