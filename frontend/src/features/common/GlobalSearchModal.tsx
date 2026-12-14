@@ -117,9 +117,9 @@ export function GlobalSearchModal({ go, close }: Props) {
       report: r,
       onSaved: () => void reload(),
       onDeleted: () => void reload(),
-      goMetric: () => {
+      goMetric: (name) => {
         close();
-        go('metrics');
+        go(name ? `metrics?key=${encodeURIComponent(name)}` : 'metrics');
       },
     });
   };

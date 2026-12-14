@@ -256,7 +256,7 @@ export function LabsAllView({ go }: { go: (to: string) => void }) {
                             const rp = r.reportId ? reportById.get(r.reportId) : null;
                             return (
                               <tr key={r.id}>
-                                <td className="name-cell"><button className="metric-inline-link link-btn" type="button" title="查看该指标历史变化" onClick={() => go('metrics')}>{r.name}</button><span className="cat-tag"> {r.category}</span></td>
+                                <td className="name-cell"><button className="metric-inline-link link-btn" type="button" title="查看该指标历史变化" onClick={() => go(r.name ? `metrics?key=${encodeURIComponent(r.name)}` : 'metrics')}>{r.name}</button><span className="cat-tag"> {r.category}</span></td>
                                 <td className={'num' + (isAbnormal(r) ? ' over' : '')} style={isAbnormal(r) ? { color: '#B4553F', fontWeight: 600 } : { textAlign: 'right' }}>{labValueText(r)}<span className="lab-unit"> {r.unit}</span></td>
                                 <td className="ref col-ref" style={{ textAlign: 'right' }}>{rangeText(r)}{r.refSource === 'standard' ? <span className="ref-src" title="未自填参考范围，显示国内成人常用标准参考"> 标准</span> : null}</td>
                                 <td className="flag">{flagCell(r)}</td>

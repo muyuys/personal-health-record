@@ -152,7 +152,10 @@ export function VisitDetail({ id, onBack, onEdit, go, back }: Props) {
 
   const labCountOf = (reportId: string) => labs.filter((r) => r.reportId === reportId).length;
 
-  const viewReport = () => { if (rep) reportModal({ mode: 'view', report: rep, onSaved: () => void store.reload(), onDeleted: () => void store.reload() }); };
+  const goMetric = go ? (name: string) => go(name ? `metrics?key=${encodeURIComponent(name)}` : 'metrics') : undefined;
+  const viewReport = () => {
+    if (rep) reportModal({ mode: 'view', report: rep, onSaved: () => void store.reload(), onDeleted: () => void store.reload(), goMetric });
+  };
   // 从就诊详情存报告：预选这次就诊，由报告弹窗的「关联就诊」下拉负责挂上
   // （老版 reportComposer.visitId；不再隐式把最后一份报告挂上来 —— 用户可以明确选「不关联」）
   const addReport = () =>

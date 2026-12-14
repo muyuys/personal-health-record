@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
-import { api } from '../../api/client';
+import { api, type HealthStatus } from '../../api/client';
 import { ARCHIVE } from '../../lib/archive';
 import type { Weight, SleepLog } from '../../api/types';
 
@@ -56,6 +56,15 @@ function fmtWhen(ts: number | null | undefined): string {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
+// 兼容后端 lastExportAt（纪元秒或毫秒）：未导出返回「尚未导出」
+function fmtExportTime(ts: number | null | undefined): string {
+  if (ts == null || !Number.isFinite(ts) || ts <= 0) return '尚未导出';
+  const ms = ts < 1e12 ? ts * 1000 : ts;
+  const d = new Date(ms);
+  if (isNaN(d.getTime())) return '尚未导出';
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
 interface PfRow {
   k: string;
   v: string;
@@ -102,12 +111,42 @@ export function MeView({ go }: { go: (to: string) => void }) {
   const [addKind, setAddKind] = useState<'' | 'allergy' | 'family' | 'surgery'>('');
   const [histDraft, setHistDraft] = useState<Record<string, string>>({});
   const [highlightKey, setHighlightKey] = useState<string | null>(null);
+  const [healthState, setHealthState] = useState<{ status: 'loading' | 'ok' | 'error'; data: HealthStatus | null; err: string }>({
+    status: 'loading',
+    data: null,
+    err: '',
+  });
   const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
   const histRefs = useRef<Record<'allergy' | 'family' | 'surgery', HTMLDivElement | null>>({
     allergy: null,
     family: null,
     surgery: null,
   });
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .health()
+      .then((res) => {
+        if (!alive) return;
+        if (res && res.ok) {
+          setHealthState({ status: 'ok', data: res, err: '' });
+        } else {
+          setHealthState({ status: 'error', data: null, err: res?.error || '服务返回异常状态' });
+        }
+      })
+      .catch((e: unknown) => {
+        if (!alive) return;
+        setHealthState({
+          status: 'error',
+          data: null,
+          err: e instanceof Error ? e.message : '无法连接后端服务',
+        });
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!highlightKey) return;
@@ -523,14 +562,92 @@ export function MeView({ go }: { go: (to: string) => void }) {
       </section>
 
       <section className="card" id="storage" tabIndex={-1}>
-        <div className="card-head"><h2>数据存储</h2><span className="link">本机数据库已连接</span></div>
+        <div className="card-head">
+          <h2>数据存储</h2>
+          {healthState.status === 'loading' ? (
+            <span className="chip mute chip-sm">检查连接中…</span>
+          ) : healthState.status === 'ok' ? (
+            <span className="chip green chip-sm">本机数据库已连接</span>
+          ) : (
+            <span className="chip warn chip-sm">后端服务未连接</span>
+          )}
+        </div>
         <div className="store-stat">
           <div><b>{labs.length}</b><span>条检验记录</span></div>
           <div><b>{weights.length} / {body.length}</b><span>体重 / 围度</span></div>
           <div><b>{reports.length} 份</b><span>报告原件</span></div>
           <div className="w"><b>{fmtWhen(data?.savedAt)}</b><span>最后保存</span></div>
         </div>
-        <div className="notice"><Icon name="info" /><p><b>记录存在本机数据库 <code>data/health.db</code>，报告照片存成 <code>data/报告原件/files/</code> 下的真实文件。</b>不经过任何网络，也不占用浏览器那 5 MB 配额。备份：导出 JSON，或直接拷走 <code>data/</code> 目录。</p></div>
+        {healthState.status === 'ok' && healthState.data ? (
+          <>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                gap: 'var(--sp-2)',
+                padding: 'var(--sp-3)',
+                marginBottom: 'var(--sp-3)',
+                borderRadius: 'var(--r-sm)',
+                background: 'var(--bg-sunken)',
+                border: '1px solid var(--line-soft)',
+                fontSize: 12,
+              }}
+            >
+              <div>
+                <span style={{ color: 'var(--ink-4)', display: 'block', fontSize: 11 }}>自动备份</span>
+                <b style={{ color: 'var(--ink-2)' }}>{healthState.data.backups?.length ?? 0} 份</b>
+                {healthState.data.backupDir ? (
+                  <small style={{ color: 'var(--ink-4)', display: 'block', fontSize: 11, wordBreak: 'break-all' }}>
+                    {healthState.data.backupDir}
+                  </small>
+                ) : null}
+              </div>
+              <div>
+                <span style={{ color: 'var(--ink-4)', display: 'block', fontSize: 11 }}>最近导出时间</span>
+                <b style={{ color: 'var(--ink-2)' }}>{fmtExportTime(healthState.data.lastExportAt)}</b>
+              </div>
+              <div>
+                <span style={{ color: 'var(--ink-4)', display: 'block', fontSize: 11 }}>多模态模型</span>
+                <b style={{ color: 'var(--ink-2)' }}>
+                  {healthState.data.ready ? (healthState.data.engine || healthState.data.connectionLabel || '已配置') : '未配置'}
+                </b>
+              </div>
+            </div>
+            {healthState.data.exportDue ? (
+              <div
+                className="notice"
+                role="status"
+                style={{
+                  background: 'var(--notice-warn-bg)',
+                  borderColor: 'var(--notice-warn-line)',
+                  color: 'var(--notice-warn-fg)',
+                  marginBottom: 'var(--sp-3)',
+                }}
+              >
+                <Icon name="info" />
+                <p style={{ margin: 0 }}>
+                  距离上次导出已超过提醒周期（或尚未导出过完整备份），建议点击下方「导出完整备份」留一份离线副本。
+                  <button
+                    type="button"
+                    className="link-btn"
+                    style={{ marginLeft: 8, fontWeight: 600 }}
+                    onClick={doExport}
+                  >
+                    立即导出
+                  </button>
+                </p>
+              </div>
+            ) : null}
+          </>
+        ) : healthState.status === 'error' ? (
+          <div className="notice notice--danger" role="alert" style={{ marginBottom: 'var(--sp-3)' }}>
+            <Icon name="info" />
+            <p style={{ margin: 0 }}>
+              <b>后端服务未连接</b>：无法访问 <code>/api/health</code>（{healthState.err || '请求失败'}）。请先启动本机 <code>backend</code> 服务后再进行读写或备份。
+            </p>
+          </div>
+        ) : null}
+        <div className="notice"><Icon name="info" /><p><b>记录存在本机数据库 <code>{healthState.data?.db || 'data/health.db'}</code>，报告照片存成 <code>data/报告原件/files/</code> 下的真实文件。</b>不经过任何网络，也不占用浏览器那 5 MB 配额。备份：导出 JSON，或直接拷走 <code>data/</code> 目录。</p></div>
         <p className="hint" style={{ margin: '0 0 12px' }}>当前来源：<code>{typeof location !== 'undefined' ? location.origin : 'file://'}</code>。数据只有这一份，换浏览器、清站点数据都不会影响；反过来，删掉 <code>data/health.db</code> 就真的没了。</p>
         <div className="form-actions">
           <button className="btn btn-primary" type="button" onClick={doExport}><Icon name="download" />导出完整备份</button>

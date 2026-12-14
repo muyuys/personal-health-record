@@ -35,7 +35,41 @@ const labCatRank = (c: string) => {
   return i < 0 ? LAB_CAT_ORDER.length : i;
 };
 
-export function MetricsView({ go }: { go: (to: string) => void }) {
+function findGroupByKey(groups: WindowMetricGroup[], rawTarget: string): WindowMetricGroup | undefined {
+  const target = rawTarget.trim();
+  if (!target) return undefined;
+  const lower = target.toLowerCase();
+
+  // 1) 精确匹配 g.key 或 g.label
+  const exact = groups.find((g) => g.key === target || g.label === target);
+  if (exact) return exact;
+
+  // 2) 匹配标准指标原始项名 / 别名（StdGroup.sourceNames）或 records 中的原始 name/rawName
+  const byAlias = groups.find((g) => {
+    const sg = g as StdGroup;
+    if (sg.sourceNames?.some((n) => n === target || n.toLowerCase() === lower)) return true;
+    return g.records.some((r) => {
+      const rn = typeof r.name === 'string' ? r.name.trim() : '';
+      const rrn = typeof r.rawName === 'string' ? r.rawName.trim() : '';
+      return (rn && rn.toLowerCase() === lower) || (rrn && rrn.toLowerCase() === lower);
+    });
+  });
+  if (byAlias) return byAlias;
+
+  // 3) 大小写无关精确匹配
+  const ciExact = groups.find((g) => g.label.toLowerCase() === lower || g.key.toLowerCase() === lower);
+  if (ciExact) return ciExact;
+
+  // 4) 包含匹配
+  return groups.find(
+    (g) =>
+      g.label.toLowerCase().includes(lower) ||
+      lower.includes(g.label.toLowerCase()) ||
+      (g as StdGroup).sourceNames?.some((n) => n.toLowerCase().includes(lower)),
+  );
+}
+
+export function MetricsView({ go, initialKey }: { go: (to: string) => void; initialKey?: string }) {
   const { data } = useStore();
   const { setHead } = useHead();
   const importModal = useImportModal();
@@ -64,8 +98,39 @@ export function MetricsView({ go }: { go: (to: string) => void }) {
   const [picking, setPicking] = useState(false);
   const [memberName, setMemberName] = useState('我的档案');
   const lastKeyRef = useRef('');
+  const appliedInitialKeyRef = useRef<string | null>(null);
 
   const selected = groups.find((g) => g.key === selectedKey) || groups[0];
+
+  // 深链参数 #/metrics?key=...：在 groups 就绪或 initialKey 变化时定位目标指标
+  useEffect(() => {
+    if (!initialKey || !groups.length) return;
+    if (appliedInitialKeyRef.current === initialKey) return;
+    appliedInitialKeyRef.current = initialKey;
+    const matched = findGroupByKey(groups, initialKey);
+    if (!matched) return;
+    setSelectedKey(matched.key);
+    setKind((curKind) => (curKind && matched.kind !== curKind ? '' : curKind));
+    setLabCat((curCat) => (curCat && !(matched.kind === 'labs' && matched.category === curCat) ? '' : curCat));
+    setQ((curQ) => {
+      const needle = curQ.trim().toLowerCase();
+      if (!needle) return curQ;
+      const hay = [matched.label, matched.unit, matched.category, matched.detail].join(' ').toLowerCase();
+      return hay.includes(needle) ? curQ : '';
+    });
+  }, [groups, initialKey]);
+
+  const handleSelectMetric = (key: string) => {
+    setSelectedKey(key);
+    setPicking(false);
+    appliedInitialKeyRef.current = key;
+    if (typeof window !== 'undefined') {
+      const nextHash = `#/metrics?key=${encodeURIComponent(key)}`;
+      if (window.location.hash !== nextHash) {
+        window.history.replaceState(null, '', nextHash);
+      }
+    }
+  };
 
   useEffect(() => {
     let alive = true;
@@ -220,7 +285,7 @@ export function MetricsView({ go }: { go: (to: string) => void }) {
                 const lastRec = g.records[g.records.length - 1];
                 const on = g.key === selected?.key;
                 return (
-                  <button key={g.key} type="button" onClick={() => { setSelectedKey(g.key); setPicking(false); }} title={g.label}
+                  <button key={g.key} type="button" onClick={() => handleSelectMetric(g.key)} title={g.label}
                     className={'metric-index-row' + (on ? ' is-selected' : '')} aria-current={on ? 'true' : undefined}
                     style={{
                       display: 'flex', justifyContent: 'space-between', width: '100%', textAlign: 'left',

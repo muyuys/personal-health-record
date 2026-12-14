@@ -1,9 +1,10 @@
 // 日常健康 · 体重与饮食 · 饮食段（复刻旧 dietDayFormHTML，js/app.views.body.js:814）。
 // 每日饮食记录：三餐、加餐、摄入估算、完整度、小结，含近 7 天执行摘要。
 // 增强：每餐支持拍照 → AI 估算热量范围与营养素，回填到该餐记录（照片暂存本地 /files/）。
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useStore } from '../../store/useStore';
 import { api } from '../../api/client';
+import { EChart, type EChartPoint } from '../../lib/EChart';
 import type { DietDay } from '../../api/types';
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -138,6 +139,30 @@ export function DietSeg() {
   const kcalAvg = kcal7.length ? kcal7.reduce((s, x) => s + x, 0) / kcal7.length : null;
   const complete7 = days7.filter((d) => d.completeness && d.completeness !== '未填').length;
 
+  // 执行趋势双图数据（按日期升序，不编造未记录值）
+  const { weightPoints, kcalPoints } = useMemo(() => {
+    const asc = (data?.dietDays ?? []).slice().sort((a, b) => a.date.localeCompare(b.date));
+    const wp: EChartPoint[] = [];
+    const kp: EChartPoint[] = [];
+    for (const d of asc) {
+      if (!d.date) continue;
+      if (typeof d.morningWeight === 'number' && Number.isFinite(d.morningWeight) && d.morningWeight > 0) {
+        wp.push({ date: d.date, value: d.morningWeight });
+      }
+      if (typeof d.kcalCenter === 'number' && Number.isFinite(d.kcalCenter)) {
+        kp.push({ date: d.date, value: d.kcalCenter });
+      } else if (
+        typeof d.kcalLow === 'number' &&
+        Number.isFinite(d.kcalLow) &&
+        typeof d.kcalHigh === 'number' &&
+        Number.isFinite(d.kcalHigh)
+      ) {
+        kp.push({ date: d.date, value: Math.round(((d.kcalLow + d.kcalHigh) / 2) * 10) / 10 });
+      }
+    }
+    return { weightPoints: wp, kcalPoints: kp };
+  }, [data?.dietDays]);
+
   const save = async () => {
     if (!form) return;
     setSaving(true);
@@ -184,6 +209,45 @@ export function DietSeg() {
           <div className="stat"><small>累计每日记录</small><b>{days.length}</b><i>条</i></div>
         </div>
         <p className="hint" style={{ marginTop: 12 }}>摄入为估算中心值，仅回看趋势，不作为极端减餐依据；「完整度」按你记录时自评。</p>
+      </section>
+
+      {/* 执行趋势双图：晨重 + 每日摄入 */}
+      <section className="card">
+        <div className="card-head">
+          <h2>执行趋势</h2>
+          <span className="link">晨重有效 {weightPoints.length} 天 · 摄入有效 {kcalPoints.length} 天</span>
+        </div>
+        <div className="grid-2" style={{ gap: 'var(--sp-4)' }}>
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 6 }}>
+              <b style={{ fontSize: 13, color: 'var(--ink-2)' }}>晨重趋势（kg）</b>
+              <span className="hint" style={{ margin: 0 }}>{weightPoints.length} 天有记录</span>
+            </div>
+            <EChart
+              points={weightPoints}
+              unit="kg"
+              name="晨重"
+              height={220}
+              onePerDay
+              emptyText="还没有记录晨重，填写每日晨重后可查看趋势"
+            />
+          </div>
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 6 }}>
+              <b style={{ fontSize: 13, color: 'var(--ink-2)' }}>每日摄入趋势（kcal）</b>
+              <span className="hint" style={{ margin: 0 }}>{kcalPoints.length} 天有记录</span>
+            </div>
+            <EChart
+              points={kcalPoints}
+              unit="kcal"
+              name="每日摄入"
+              height={220}
+              onePerDay
+              emptyText="还没有记录每日摄入热量估算"
+            />
+          </div>
+        </div>
+        <p className="hint" style={{ marginTop: 10 }}>仅绘制已填写日期的数据，未填晨重或未估算热量的日期不补零、不插值。</p>
       </section>
 
       {form ? (

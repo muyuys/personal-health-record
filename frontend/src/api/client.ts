@@ -28,7 +28,27 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+export interface HealthStatus {
+  ok: boolean;
+  service?: string;
+  db?: string;
+  root?: string;
+  ready?: boolean;
+  engine?: string;
+  local?: boolean;
+  connectionLabel?: string;
+  dataNotice?: string;
+  backupDir?: string;
+  backups?: string[];
+  lastExportAt?: number | null;
+  exportDue?: boolean;
+  error?: string;
+}
+
 export const api = {
+  // 健康检查与运行态富状态
+  health: () => request<HealthStatus>('/api/health'),
+
   // 读取
   listVisits: () => request<Visit[]>('/api/visits'),
   getVisit: (id: string) => request<Visit>(`/api/visits/${encodeURIComponent(id)}`),

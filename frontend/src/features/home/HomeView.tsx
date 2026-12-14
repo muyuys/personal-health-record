@@ -111,7 +111,7 @@ export function HomeView({ go }: { go: (to: string) => void }) {
           report: rep,
           onSaved: () => void reload(),
           onDeleted: () => void reload(),
-          goMetric: () => go('metrics'),
+          goMetric: (name) => go(name ? `metrics?key=${encodeURIComponent(name)}` : 'metrics'),
         });
       }
       return;

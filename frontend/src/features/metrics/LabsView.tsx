@@ -101,6 +101,12 @@ export function LabsView({ go }: { go: (to: string) => void }) {
   }, [range]);
 
   const reportById = (id: string): Report | null => reports.find((r) => r.id === id) || null;
+  const openReportView = (rep: Report) =>
+    reportModal({
+      mode: 'view',
+      report: rep,
+      goMetric: (name) => go(name ? `metrics?key=${encodeURIComponent(name)}` : 'metrics'),
+    });
   const recent = scoped.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 8);
   const allEmpty = !labs.length;
   const empty = !scoped.length;
@@ -173,7 +179,7 @@ export function LabsView({ go }: { go: (to: string) => void }) {
                         <td className="unit-col" style={{ color: 'var(--muted-2)', fontSize: 10 }}>{r.unit}</td>
                         <td className="ref">{labRange(r)}</td>
                         <td className="report-col">{rep
-                          ? <button className="rp-link" type="button" onClick={() => reportModal({ mode: 'view', report: rep })} title={`查看报告原件：${rep.title}`}>{reportShort(rep.title)}</button>
+                          ? <button className="rp-link" type="button" onClick={() => openReportView(rep)} title={`查看报告原件：${rep.title}`}>{reportShort(rep.title)}</button>
                           : <span className="na">—</span>}</td>
                       </tr>
                     );
@@ -218,7 +224,7 @@ export function LabsView({ go }: { go: (to: string) => void }) {
               const n = labs.filter((l) => l.reportId === r.id).length;
               return (
                 <div className="report-item" key={r.id}>
-                  <button className="rp-thumb" type="button" onClick={() => reportModal({ mode: 'view', report: r })} aria-label="查看原件">
+                  <button className="rp-thumb" type="button" onClick={() => openReportView(r)} aria-label="查看原件">
                     {r.file ? <img src={r.file} alt="" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} /> : <span>无原件</span>}
                   </button>
                   <div className="rp-main">
@@ -226,7 +232,7 @@ export function LabsView({ go }: { go: (to: string) => void }) {
                     <div className="rp-meta">{r.date}{r.hospital ? `　·　${r.hospital}` : ''}{r.note ? `　·　${r.note}` : ''}</div>
                   </div>
                   <div className="rp-acts">
-                    <button type="button" onClick={() => reportModal({ mode: 'view', report: r })}>查看</button>
+                    <button type="button" onClick={() => openReportView(r)}>查看</button>
                   </div>
                 </div>
               );

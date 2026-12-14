@@ -287,7 +287,25 @@ function ReportModalBody({
   };
 
   const linkedLabs: Lab[] = report ? labs.filter((l) => l.reportId === report.id) : [];
-  const metricNames = Array.from(new Set(linkedLabs.map((l) => l.name).filter(Boolean)));
+
+  const formatLabValue = (l: Lab): string => {
+    if (typeof l.value === 'number' && Number.isFinite(l.value)) {
+      const vStr = String(Number(Number(l.value).toPrecision(10)));
+      return l.unit ? `${vStr} ${l.unit}` : vStr;
+    }
+    return l.qualitative?.trim() || '—';
+  };
+
+  const getLabTrend = (l: Lab): 'H' | 'L' | '' => {
+    const f = String(l.flag || '').toUpperCase();
+    if (f === 'H') return 'H';
+    if (f === 'L') return 'L';
+    if (typeof l.value === 'number' && Number.isFinite(l.value)) {
+      if (typeof l.high === 'number' && Number.isFinite(l.high) && l.value > l.high) return 'H';
+      if (typeof l.low === 'number' && Number.isFinite(l.low) && l.value < l.low) return 'L';
+    }
+    return '';
+  };
 
   if (curMode === 'view' && report) {
     return (
@@ -307,24 +325,80 @@ function ReportModalBody({
           ) : (
             <div className="hint">（无原件图片）</div>
           )}
-          <div style={{ flex: 1, minWidth: 200 }}>
+          <div style={{ flex: 1, minWidth: 240 }}>
             {report.note ? <p className="hint" style={{ margin: '0 0 8px', whiteSpace: 'pre-wrap' }}>备注：{report.note}</p> : null}
-            <p style={{ margin: '0 0 6px', fontSize: 13 }}><b>关联检验指标</b></p>
-            {metricNames.length === 0 ? (
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8, marginBottom: 6 }}>
+              <p style={{ margin: 0, fontSize: 13 }}><b>关联检验指标{linkedLabs.length ? `（${linkedLabs.length} 项）` : ''}</b></p>
+              {linkedLabs.length > 0 && goMetric ? <span className="hint" style={{ margin: 0, fontSize: 11 }}>点击指标查看趋势</span> : null}
+            </div>
+            {linkedLabs.length === 0 ? (
               <p className="hint" style={{ margin: 0 }}>（暂无关联的检验指标）</p>
             ) : (
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                {metricNames.map((n) => (
-                  <button
-                    key={n}
-                    className="chip chip-sm"
-                    type="button"
-                    style={{ cursor: 'pointer' }}
-                    onClick={() => { close(); goMetric?.(n); }}
-                  >
-                    {n}
-                  </button>
-                ))}
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  maxHeight: 260,
+                  overflowY: 'auto',
+                  paddingRight: 2,
+                }}
+              >
+                {linkedLabs.map((l) => {
+                  const trend = getLabTrend(l);
+                  const isAbnormal = trend !== '';
+                  const hasRange =
+                    (typeof l.low === 'number' && Number.isFinite(l.low)) ||
+                    (typeof l.high === 'number' && Number.isFinite(l.high));
+                  const rangeStr = hasRange
+                    ? `参考 ${typeof l.low === 'number' && Number.isFinite(l.low) ? l.low : '—'}–${typeof l.high === 'number' && Number.isFinite(l.high) ? l.high : '—'}`
+                    : '';
+                  return (
+                    <button
+                      key={l.id}
+                      type="button"
+                      title={l.name ? `查看「${l.name}」历史趋势` : undefined}
+                      onClick={() => {
+                        if (!l.name) return;
+                        close();
+                        goMetric?.(l.name);
+                      }}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 10,
+                        width: '100%',
+                        textAlign: 'left',
+                        padding: '6px 10px',
+                        borderRadius: 'var(--r-sm)',
+                        border: `1px solid ${isAbnormal ? 'var(--notice-danger-line, #EBC9BC)' : 'var(--line-soft)'}`,
+                        background: isAbnormal ? 'var(--st-abnormal-bg, #FAEAE3)' : 'var(--bg-card)',
+                        cursor: goMetric && l.name ? 'pointer' : 'default',
+                        color: 'var(--ink-1)',
+                        fontSize: 12.5,
+                      }}
+                    >
+                      <span style={{ minWidth: 0, flex: 1 }}>
+                        <span style={{ fontWeight: 500, color: 'var(--ink-1)' }}>{l.name || '未命名指标'}</span>
+                        {rangeStr ? (
+                          <small style={{ display: 'block', color: 'var(--ink-4)', fontSize: 11, marginTop: 1 }}>{rangeStr}</small>
+                        ) : null}
+                      </span>
+                      <span
+                        style={{
+                          whiteSpace: 'nowrap',
+                          fontWeight: isAbnormal ? 600 : 500,
+                          color: isAbnormal ? 'var(--st-danger, #B4553F)' : 'var(--ink-2)',
+                          fontFamily: 'var(--font-num)',
+                        }}
+                      >
+                        {formatLabValue(l)}
+                        {trend === 'H' ? ' ↑' : trend === 'L' ? ' ↓' : ''}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>

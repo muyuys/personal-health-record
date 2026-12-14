@@ -99,7 +99,7 @@ function Views() {
           />
         );
       case 'metrics':
-        return <MetricsView go={go} />;
+        return <MetricsView go={go} initialKey={route.query.key} />;
       case 'labs':
         return <LabsView go={go} />;
       case 'labs-all':

@@ -77,8 +77,7 @@ export function RecordsView({
   const openSearch = useGlobalSearchModal(go);
 
   const goMetric = (name: string) => {
-    void name;
-    go('metrics');
+    go(name ? `metrics?key=${encodeURIComponent(name)}` : 'metrics');
   };
   const openReportView = (id: string) => {
     const rep = data?.reports.find((r) => r.id === id) || null;
