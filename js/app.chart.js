@@ -27,20 +27,56 @@
    });
 */
 
-const ECHARTS_THEME = {
-  pine: '#2F6B57',
-  pineDark: '#173F33',
-  warn: '#B4553F',
-  grid: '#E2DDD0',
-  gridSoft: '#F0EBE0',
-  band: 'rgba(237,243,236,0.85)',
-  bandEdge: '#B9CDBD',
-  target: '#A9752F',
-  axisText: '#8C9188',
-  labelText: '#A5AA9F',
-  gapFill: 'rgba(165,170,159,0.055)',
-  palette: ['#2F6B57', '#A9752F', '#5B7DA8', '#8A5B7A', '#6B8A5B', '#B4553F']
-};
+/* canvas 拿不到 CSS 变量（027 §21）：顶部只读一次 :root token 并缓存，
+   主题/模式变化时调用 invalidateChartTheme() 清缓存重取。 */
+let _chartThemeCache = null;
+function invalidateChartTheme() { _chartThemeCache = null; }
+function getChartTheme() {
+  if (_chartThemeCache) return _chartThemeCache;
+  const cs = typeof getComputedStyle === 'function'
+    ? getComputedStyle(document.documentElement)
+    : null;
+  const v = (name, fallback) => {
+    const raw = cs ? cs.getPropertyValue(name).trim() : '';
+    return raw || fallback;
+  };
+  const pine = v('--pine-500', 'rgb(47,107,87)');
+  const pineDark = v('--pine-700', 'rgb(23,63,51)');
+  const warn = v('--st-abnormal-fg', 'rgb(142,58,40)');
+  const due = v('--st-due-fg', 'rgb(122,86,26)');
+  const line = v('--line', 'rgb(228,222,208)');
+  const lineSoft = v('--line-soft', 'rgb(237,233,220)');
+  const lineStrong = v('--line-strong', 'rgb(220,213,198)');
+  const ink1 = v('--ink-1', 'rgb(25,31,27)');
+  const ink3 = v('--ink-3', 'rgb(65,75,68)');
+  const ink4 = v('--ink-4', 'rgb(92,100,92)');
+  const raise = v('--bg-raise', 'rgb(255,255,255)');
+  const bandBg = v('--st-ongoing-bg', 'rgb(230,239,232)');
+  _chartThemeCache = {
+    pine,
+    pineDark,
+    warn,
+    grid: line,
+    gridSoft: lineSoft,
+    band: bandBg,
+    bandEdge: lineStrong,
+    target: due,
+    axisText: ink4,
+    labelText: ink4,
+    legendText: ink3,
+    tooltipBg: raise,
+    tooltipBorder: line,
+    tooltipText: ink1,
+    handleFill: raise,
+    gapFill: 'rgba(92,100,92,0.06)',
+    zoomFill: 'rgba(47,107,87,0.10)',
+    zoomArea: 'rgba(220,213,198,0.28)',
+    zoomSelArea: 'rgba(47,107,87,0.15)',
+    // 多系列区分色：主系列 --pine-500、次系列 --st-due-fg，其余为中性区分色
+    palette: [pine, due, 'rgb(91,125,168)', 'rgb(138,91,122)', 'rgb(107,138,91)', warn]
+  };
+  return _chartThemeCache;
+}
 
 /* 保存实例，重复渲染同一 host 时先 dispose，避免内存泄漏/叠加 */
 const _chartInstances = new WeakMap();
@@ -86,7 +122,8 @@ function _chartBucketDays(kind) {
   return kind === 'day' ? 1 : kind === 'week' ? 7 : 30;
 }
 /* 图上标一句「按周均值」：只看线的人也得知道每个点代表什么 */
-function _bucketNote(kind) {
+function _bucketNote(kind, theme) {
+  const th = theme || getChartTheme();
   return [{
     id: 'bucketNote',
     type: 'text',
@@ -95,8 +132,8 @@ function _bucketNote(kind) {
     silent: true,
     style: {
       text: kind === 'week' ? '按周均值' : kind === 'month' ? '按月均值' : '',
-      fill: ECHARTS_THEME.labelText,
-      fontSize: 9.5
+      fill: th.labelText,
+      fontSize: 10
     }
   }];
 }
@@ -133,12 +170,13 @@ function echartsChart(host, opt = {}) {
   if (!host) return;
   if (typeof echarts === 'undefined') {
     // echarts 未加载（例如离线且库缺失）时给可读的降级提示，而不是白屏
-    host.innerHTML = '<div class="empty" style="padding:24px;color:var(--muted-3)">图表组件未加载（assets/vendor/echarts.min.js 缺失）</div>';
+    host.innerHTML = '<div class="empty" style="padding:24px;color:var(--ink-4)">图表组件未加载（assets/vendor/echarts.min.js 缺失）</div>';
     return;
   }
 
+  const th = getChartTheme();
   const rawSeries = (opt.series || []).filter(s => s && Array.isArray(s.points) && s.points.length);
-  const emptyHTML = '<div class="empty" style="padding:28px;color:var(--muted-3);text-align:center">这项还没有可画的数据</div>';
+  const emptyHTML = '<div class="empty" style="padding:28px;color:var(--ink-4);text-align:center">这项还没有可画的数据</div>';
   if (!rawSeries.length) {
     _chartDispose(host);
     host.style.height = '';
@@ -148,7 +186,7 @@ function echartsChart(host, opt = {}) {
   }
 
   const unit = opt.unit || '';
-  const height = opt.height || (window.innerWidth < 700 ? 230 : 280);
+  const height = opt.height || (window.innerWidth < 700 ? 220 : 280);
   const GAP_DAYS = Number.isFinite(opt.gapDays) ? opt.gapDays : 14;
 
   /* 只有一个时间点：画不出趋势。别用一张 300px 空图 + 缩放条撑场面，
@@ -161,7 +199,7 @@ function echartsChart(host, opt = {}) {
       _chartDispose(host);
       host.style.height = '';
       host.style.minHeight = '0';
-      host.innerHTML = `<div class="empty" style="padding:24px 12px;color:var(--muted-3);text-align:center">只有 ${p0 ? _fmtYMD(_dayTs(p0.date)) : ''} 这一次记录${p0 ? `（${Math.round(Number(p0.value) * 100) / 100}${unit ? ' ' + unit : ''}）` : ''}。再记一次，才看得出是升还是降。</div>`;
+      host.innerHTML = `<div class="empty" style="padding:24px 12px;color:var(--ink-4);text-align:center">只有 ${p0 ? _fmtYMD(_dayTs(p0.date)) : ''} 这一次记录${p0 ? `（${Math.round(Number(p0.value) * 100) / 100}${unit ? ' ' + unit : ''}）` : ''}。再记一次，才看得出是升还是降。</div>`;
       return;
     }
   }
@@ -207,7 +245,7 @@ function echartsChart(host, opt = {}) {
     const gapLimitDays = Math.max(GAP_DAYS, _chartBucketDays(kind) * 2);
 
     const toShape = ({ s, pts }, idx) => {
-      const color = s.color || ECHARTS_THEME.palette[idx % ECHARTS_THEME.palette.length];
+      const color = s.color || th.palette[idx % th.palette.length];
       const agg = _chartAggregate(pts, kind);
       // 显示精度跟着原始数据走：体重 1 位小数、基础代谢整数；
       // 均值至少给 1 位，不然 1706.4 会显示成 1706，看着像没算
@@ -233,7 +271,7 @@ function echartsChart(host, opt = {}) {
           : `${_fmtYMD(p.first)} ~ ${_fmtYMD(p.last)}（${p.n} 次均值）`;
         const point = { value: [p.ts, p.value], tip, dv: p.value.toFixed(dec) };
         const over = (low !== null && p.value < low) || (high !== null && p.value > high);
-        data.push(over ? { ...point, itemStyle: { color: ECHARTS_THEME.warn, borderColor: ECHARTS_THEME.warn } } : point);
+        data.push(over ? { ...point, itemStyle: { color: th.warn, borderColor: th.warn } } : point);
       });
 
       return {
@@ -258,20 +296,20 @@ function echartsChart(host, opt = {}) {
     const markAreas = [];
     if (Number.isFinite(opt.low) && Number.isFinite(opt.high)) {
       markAreas.push([
-        { yAxis: opt.low, itemStyle: { color: ECHARTS_THEME.band } },
+        { yAxis: opt.low, itemStyle: { color: th.band } },
         { yAxis: opt.high }
       ]);
       out[0].markLine = { silent: true, symbol: 'none', data: [
-        { yAxis: opt.low, lineStyle: { color: ECHARTS_THEME.bandEdge, type: [4, 4], width: 1 }, label: { show: false } },
-        { yAxis: opt.high, lineStyle: { color: ECHARTS_THEME.bandEdge, type: [4, 4], width: 1 }, label: { show: false } }
+        { yAxis: opt.low, lineStyle: { color: th.bandEdge, type: [4, 4], width: 1 }, label: { show: false } },
+        { yAxis: opt.high, lineStyle: { color: th.bandEdge, type: [4, 4], width: 1 }, label: { show: false } }
       ] };
     }
     if (Number.isFinite(opt.target)) {
       out[0].markLine = out[0].markLine || { silent: true, symbol: 'none', data: [] };
       out[0].markLine.data.push({
         yAxis: opt.target,
-        lineStyle: { color: ECHARTS_THEME.target, type: [5, 4], width: 1, opacity: 0.8 },
-        label: { show: true, position: 'insideEndTop', formatter: `目标 ${Number(opt.target).toFixed(1)}`, color: ECHARTS_THEME.target, fontSize: 9.5 }
+        lineStyle: { color: th.target, type: [5, 4], width: 1, opacity: 0.8 },
+        label: { show: true, position: 'insideEndTop', formatter: `目标 ${Number(opt.target).toFixed(1)}`, color: th.target, fontSize: 10 }
       });
     }
 
@@ -280,7 +318,7 @@ function echartsChart(host, opt = {}) {
     for (let i = 1; i < anchor.length; i += 1) {
       const prev = anchor[i - 1];
       if ((anchor[i].ts - prev.ts) / _CHART_DAY > gapLimitDays) {
-        markAreas.push([{ xAxis: prev.ts, itemStyle: { color: ECHARTS_THEME.gapFill } }, { xAxis: anchor[i].ts }]);
+        markAreas.push([{ xAxis: prev.ts, itemStyle: { color: th.gapFill } }, { xAxis: anchor[i].ts }]);
       }
     }
     if (markAreas.length) out[0].markArea = { silent: true, data: markAreas };
@@ -290,6 +328,11 @@ function echartsChart(host, opt = {}) {
 
   const chartWidth = host.clientWidth || 900;
   let curBucket = _chartBucketFor((maxTs - minTs) / _CHART_DAY, chartWidth);
+  const reduceMotion = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  host.setAttribute('role', 'img');
+  if (!host.getAttribute('aria-label')) {
+    host.setAttribute('aria-label', opt.ariaLabel || `${kept.map(o => o.s.name || '趋势').join('、')}趋势图`);
+  }
 
   const chart = echarts.init(host, null, { renderer: 'canvas' });
   _chartInstances.set(host, chart);
@@ -297,16 +340,17 @@ function echartsChart(host, opt = {}) {
   const span0 = (maxTs - minTs) / _CHART_DAY;
 
   const option = {
-    animationDuration: 300,
-    color: ECHARTS_THEME.palette,
+    animation: !reduceMotion,
+    animationDuration: reduceMotion ? 0 : 300,
+    color: th.palette,
     grid: { left: 46, right: 18, top: 28, bottom: 64, containLabel: false },
     tooltip: {
       trigger: 'axis',
-      axisPointer: { type: 'line', lineStyle: { color: ECHARTS_THEME.bandEdge, type: 'dashed' } },
-      backgroundColor: 'rgba(255,255,255,0.97)',
-      borderColor: '#E2DDD0',
+      axisPointer: { type: 'line', lineStyle: { color: th.bandEdge, type: 'dashed' } },
+      backgroundColor: th.tooltipBg,
+      borderColor: th.tooltipBorder,
       borderWidth: 1,
-      textStyle: { color: '#1B1E1B', fontSize: 11.5 },
+      textStyle: { color: th.tooltipText, fontSize: 12 },
       formatter: (params) => {
         if (!params || !params.length) return '';
         const hit = params.filter(p => {
@@ -329,12 +373,12 @@ function echartsChart(host, opt = {}) {
     xAxis: {
       type: 'time',
       ...(singleTs ? { min: minTs - 3 * _CHART_DAY, max: maxTs + 3 * _CHART_DAY } : { boundaryGap: ['3%', '3%'] }),
-      axisLine: { lineStyle: { color: ECHARTS_THEME.grid } },
+      axisLine: { lineStyle: { color: th.grid } },
       axisTick: { show: false },
       splitLine: { show: false },
       axisLabel: {
-        color: ECHARTS_THEME.axisText,
-        fontSize: 10.5,
+        color: th.axisText,
+        fontSize: 11,
         hideOverlap: true,
         formatter: _axisFmtFor(span0)
       }
@@ -344,8 +388,8 @@ function echartsChart(host, opt = {}) {
       scale: true,
       axisLine: { show: false },
       axisTick: { show: false },
-      splitLine: { lineStyle: { color: ECHARTS_THEME.gridSoft } },
-      axisLabel: { color: ECHARTS_THEME.labelText, fontSize: 10 }
+      splitLine: { lineStyle: { color: th.gridSoft } },
+      axisLabel: { color: th.labelText, fontSize: 10.5 }
     },
     dataZoom: [
       { type: 'inside', throttle: 60 },
@@ -353,21 +397,21 @@ function echartsChart(host, opt = {}) {
         type: 'slider',
         height: 16,
         bottom: 12,
-        borderColor: ECHARTS_THEME.grid,
+        borderColor: th.grid,
         backgroundColor: 'transparent',
-        fillerColor: 'rgba(47,107,87,0.10)',
-        handleStyle: { color: '#fff', borderColor: ECHARTS_THEME.pine },
-        moveHandleStyle: { color: ECHARTS_THEME.bandEdge },
-        dataBackground: { lineStyle: { color: ECHARTS_THEME.bandEdge }, areaStyle: { color: 'rgba(185,205,189,0.25)' } },
-        selectedDataBackground: { lineStyle: { color: ECHARTS_THEME.pine }, areaStyle: { color: 'rgba(47,107,87,0.15)' } },
-        textStyle: { color: ECHARTS_THEME.labelText, fontSize: 9.5 },
+        fillerColor: th.zoomFill,
+        handleStyle: { color: th.handleFill, borderColor: th.pine },
+        moveHandleStyle: { color: th.bandEdge },
+        dataBackground: { lineStyle: { color: th.bandEdge }, areaStyle: { color: th.zoomArea } },
+        selectedDataBackground: { lineStyle: { color: th.pine }, areaStyle: { color: th.zoomSelArea } },
+        textStyle: { color: th.labelText, fontSize: 10 },
         labelFormatter: (v) => _fmtYM(v)
       }
     ],
     legend: rawSeries.length > 1
-      ? { top: 2, right: 8, textStyle: { color: '#4A5248', fontSize: 10.5 }, itemWidth: 14, itemHeight: 8 }
+      ? { top: 2, right: 8, textStyle: { color: th.legendText, fontSize: 11 }, itemWidth: 14, itemHeight: 8 }
       : undefined,
-    graphic: _bucketNote(curBucket),
+    graphic: _bucketNote(curBucket, th),
     series: build(curBucket)
   };
 
@@ -387,7 +431,7 @@ function echartsChart(host, opt = {}) {
         const span = (b - a) / _CHART_DAY;
         const patch = { xAxis: { axisLabel: { formatter: _axisFmtFor(span) } } };
         const next = _chartBucketFor(span, chartWidth);
-        if (next !== curBucket) { curBucket = next; patch.series = build(next); patch.graphic = _bucketNote(next); }
+        if (next !== curBucket) { curBucket = next; patch.series = build(next); patch.graphic = _bucketNote(next, th); }
         chart.setOption(patch);
       }, 120);
     });
