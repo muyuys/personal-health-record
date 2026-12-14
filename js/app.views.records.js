@@ -1316,37 +1316,6 @@ function saveReportComposer() {
   toast(n > 1 ? `已保存 ${n} 份报告` : '已保存');
 }
 
-/* ======================= 第二批占位：日常健康 / 健康主题 / 我的 ======================= */
-const DAILY_SEGS = ['body', 'vitals', 'symptoms', 'sleep'];
-const LS_DAILY_SEG = 'personal-health-daily-seg-v1';
-
-function currentDailySeg() {
-  const q = hashQuery();
-  const fromUrl = q.get('seg');
-  if (DAILY_SEGS.includes(fromUrl)) return fromUrl;
-  let saved = '';
-  try { saved = localStorage.getItem(LS_DAILY_SEG) || ''; } catch (e) { saved = ''; }
-  return DAILY_SEGS.includes(saved) ? saved : 'body';
-}
-function renderDailyShell() {
-  const seg = currentDailySeg();
-  try { localStorage.setItem(LS_DAILY_SEG, seg); } catch (e) { /* 隐私模式下忽略 */ }
-  const q = hashQuery();
-  if (seg === 'vitals') return renderVitals();
-  if (seg === 'symptoms') return renderSymptoms();
-  if (seg === 'sleep') return renderSleep();
-  if (q.get('tab') === 'diet') { ui.slImSeg = 'diet'; return renderDiet(); }
-  ui.slImSeg = 'overview';
-  return renderWeight();
-}
-function renderThemesShell() { return renderIssues(); }
-function renderThemeShell() {
-  const id = hashQuery().get('id') || '';
-  if (id) ui.issue = id;
-  return renderIssues();
-}
-function renderMeShell() { return renderProfile(); }
-
 /* 就诊摘要：支持 #/summary?visit=id 直达 */
 function renderSummaryPage() {
   const q = hashQuery();

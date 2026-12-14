@@ -9,41 +9,40 @@ function histHead(title, kind) {
     <button class="btn btn-mini" data-act="hist-add" data-kind="${kind}">${I.plus}添加</button>
   </div>`;
 }
-function historySectionsHTML() {
+function historySectionsHTML(opt = {}) {
+  const skipAllergy = !!opt.skipAllergy;
   const alg = allergies.length ? `<table class="data" style="width:100%"><thead><tr>
       <th>过敏原</th><th>类别</th><th>反应 / 程度</th><th></th></tr></thead><tbody>
     ${allergies.map(a => `<tr>
-      <td><b style="color:${a.severity === 'critical' ? '#B4553F' : 'var(--ink-2)'}">${esc(a.name)}</b>${a.severity === 'critical' ? ' <span class="chip warn chip-sm">危急</span>' : ''}</td>
-      <td>${esc(a.category || '—')}</td>
-      <td>${esc([severityLabel(a.severity), a.reaction].filter(Boolean).join('；') || '—')}</td>
+      <td data-label="过敏原"><b style="color:${a.severity === 'critical' ? 'var(--st-abnormal-fg)' : 'var(--ink-2)'}">${esc(a.name)}</b>${a.severity === 'critical' ? ' <span class="chip warn chip-sm">危急</span>' : ''}</td>
+      <td data-label="类别">${esc(a.category || '—')}</td>
+      <td data-label="反应 / 程度">${esc([severityLabel(a.severity), a.reaction].filter(Boolean).join('；') || '—')}</td>
       <td class="act"><button data-act="hist-edit" data-kind="allergy" data-id="${esc(a.id)}">编辑</button><button class="danger" data-act="hist-del" data-kind="allergy" data-id="${esc(a.id)}">删除</button></td>
-    </tr>`).join('')}</tbody></table>` : histEmpty('未记录过敏史；未记录不等于没有过敏，请据实补充。');
+    </tr>`).join('')}</tbody></table>` : histEmpty('过敏信息未记录。未记录不等于没有过敏，需要时可补充。');
 
   const fam = familyHistory.length ? `<table class="data" style="width:100%"><thead><tr>
       <th>亲属</th><th>疾病 / 状况</th><th>备注</th><th></th></tr></thead><tbody>
     ${familyHistory.map(f => `<tr>
-      <td>${esc(f.relation || '—')}</td>
-      <td>${esc(f.condition || '—')}</td>
-      <td style="color:var(--muted-2)">${esc(f.note || '—')}</td>
+      <td data-label="亲属">${esc(f.relation || '—')}</td>
+      <td data-label="疾病 / 状况">${esc(f.condition || '—')}</td>
+      <td data-label="备注" style="color:var(--ink-4)">${esc(f.note || '—')}</td>
       <td class="act"><button data-act="hist-edit" data-kind="family" data-id="${esc(f.id)}">编辑</button><button class="danger" data-act="hist-del" data-kind="family" data-id="${esc(f.id)}">删除</button></td>
     </tr>`).join('')}</tbody></table>` : histEmpty('未记录家族史。');
 
   const sur = surgeries.length ? `<table class="data" style="width:100%"><thead><tr>
       <th>日期</th><th>手术 / 住院</th><th>医院</th><th></th></tr></thead><tbody>
     ${surgeries.map(s => `<tr>
-      <td class="date">${esc(s.date || '—')}</td>
-      <td>${esc(s.name || '—')}${s.note ? `<small style="color:var(--muted-3);display:block">${esc(s.note)}</small>` : ''}</td>
-      <td style="color:var(--muted-2)">${esc(s.hospital || '—')}</td>
+      <td class="date" data-label="日期">${esc(s.date || '—')}</td>
+      <td data-label="手术 / 住院">${esc(s.name || '—')}${s.note ? `<small style="color:var(--ink-4);display:block">${esc(s.note)}</small>` : ''}</td>
+      <td data-label="医院" style="color:var(--ink-4)">${esc(s.hospital || '—')}</td>
       <td class="act"><button data-act="hist-edit" data-kind="surgery" data-id="${esc(s.id)}">编辑</button><button class="danger" data-act="hist-del" data-kind="surgery" data-id="${esc(s.id)}">删除</button></td>
     </tr>`).join('')}</tbody></table>` : histEmpty('未记录手术 / 住院史。');
 
-  return `<div class="stack" style="gap:16px">
-    <div>${histHead('过敏史', 'allergy')}${alg}</div>
-    <div class="divider"></div>
-    <div>${histHead('家族史', 'family')}${fam}</div>
-    <div class="divider"></div>
-    <div>${histHead('手术 / 住院史', 'surgery')}${sur}</div>
-  </div>`;
+  const blocks = [];
+  if (!skipAllergy) blocks.push(`<div>${histHead('过敏史', 'allergy')}${alg}</div>`);
+  blocks.push(`<div>${histHead('家族史', 'family')}${fam}</div>`);
+  blocks.push(`<div>${histHead('手术 / 住院史', 'surgery')}${sur}</div>`);
+  return `<div class="stack" style="gap:16px">${blocks.join('<div class="divider"></div>')}</div>`;
 }
 
 /* 就诊 / 用药：结构化展示（就诊页、用药页、就诊详情共用） */
@@ -56,11 +55,11 @@ function medicationsTableHTML(filterVisitId) {
   return `<div class="table-wrap"><table class="data"><thead><tr>
       <th>药物</th><th>剂量 / 频次</th><th>途径</th><th>起止</th><th>状态</th><th></th></tr></thead><tbody>
     ${list.map(m => `<tr>
-      <td><p class="med-name">${esc(m.name)}</p>${m.purpose ? `<small style="color:var(--muted-3);display:block">${esc(m.purpose)}</small>` : ''}${m.infoDate ? `<small style="color:var(--muted-3);display:block">信息日期 ${esc(m.infoDate)}</small>` : ''}${m.sourceRef ? `<small style="color:var(--muted-3);display:block">来源 ${esc(m.sourceRef)}</small>` : ''}${m.toVerify ? `<small style="color:var(--warn);display:block">待核对 ${esc(m.toVerify)}</small>` : ''}</td>
-      <td class="med-use">${esc([m.dose, m.frequency].filter(Boolean).join('　') || '—')}</td>
-      <td>${esc(m.route || '—')}</td>
-      <td class="date">${esc([m.startDate, m.endDate].filter(Boolean).join(' → ') || '—')}</td>
-      <td><span class="chip chip-sm ${m.status === 'active' ? 'green' : ''}">${esc(medStatusLabel(m.status) || '—')}</span></td>
+      <td data-label="药物"><p class="med-name">${esc(m.name)}</p>${m.purpose ? `<small style="color:var(--ink-4);display:block">${esc(m.purpose)}</small>` : ''}${m.infoDate ? `<small style="color:var(--ink-4);display:block">信息日期 ${esc(m.infoDate)}</small>` : ''}${m.sourceRef ? `<small style="color:var(--ink-4);display:block">来源 ${esc(m.sourceRef)}</small>` : ''}${m.toVerify ? `<small style="color:var(--st-abnormal-fg);display:block">待核对 ${esc(m.toVerify)}</small>` : ''}</td>
+      <td class="med-use" data-label="剂量 / 频次">${esc([m.dose, m.frequency].filter(Boolean).join('　') || '—')}</td>
+      <td data-label="途径">${esc(m.route || '—')}</td>
+      <td class="date" data-label="起止">${esc([m.startDate, m.endDate].filter(Boolean).join(' → ') || '—')}</td>
+      <td data-label="状态"><span class="chip chip-sm ${m.status === 'active' ? 'green' : ''}">${esc(medStatusLabel(m.status) || '—')}</span></td>
       <td class="act"><button data-act="med-edit" data-id="${esc(m.id)}">编辑</button><button class="danger" data-act="med-del" data-id="${esc(m.id)}">删除</button></td>
     </tr>`).join('')}</tbody></table></div>`;
 }
@@ -213,104 +212,149 @@ function renderSummary() {
     </div>`;
 }
 
-function renderProfile() {
-  const comp = completeness();
+/* ======================= 渲染：我的（027 §8） ======================= */
+function renderMe() {
   const si = storeInfo();
   const req = profileChecklist();
   const reqOk = req.filter(x => x.ok).length;
-  const reqPct = Math.round(reqOk / req.length * 100);
-  setHead('PROFILE　个人资料', '个人资料', '空白代表未记录，不等于没有',
-    `<button class="btn btn-ghost" data-act="export">${I.download}导出备份</button>`);
+  const fields = profileFields();
+  const activeMeds = medsSorted().filter(m => m.status === 'active');
+  const critAlg = criticalAllergies();
+  const lastExport = (() => { try { return localStorage.getItem('personal-health-last-export-v1') || ''; } catch (e) { return ''; } })();
+
+  setHead('我的', '我的', '个人信息、备份恢复、设备数据与存储状态', '', false);
+
+  /* 重要过敏信息置顶（027 §8.1 / §12 第 8 条：未记录时不写「无过敏」） */
+  const allergyBlock = allergies.length ? `
+    <div class="me-subhead">
+      <h3>重要过敏信息${critAlg.length ? ` <span class="chip warn chip-sm">危急 ${critAlg.length} 项</span>` : ''}</h3>
+      <button class="btn btn-mini" data-act="hist-add" data-kind="allergy">${I.plus}添加</button>
+    </div>
+    ${critAlg.length ? `<div class="notice err" style="margin-bottom:10px">${I.info}<p><b>危急过敏：</b>${critAlg.map(a => esc(a.name) + (a.reaction ? '（' + esc(a.reaction) + '）' : '')).join('、')}</p></div>` : ''}
+    <div class="table-wrap"><table class="data" style="width:100%"><thead><tr>
+      <th>过敏原</th><th>类别</th><th>反应 / 程度</th><th></th></tr></thead><tbody>
+      ${allergies.map(a => `<tr>
+        <td data-label="过敏原"><b style="color:${a.severity === 'critical' ? 'var(--st-abnormal-fg)' : 'var(--ink-2)'}">${esc(a.name)}</b>${a.severity === 'critical' ? ' <span class="chip warn chip-sm">危急</span>' : ''}</td>
+        <td data-label="类别">${esc(a.category || '—')}</td>
+        <td data-label="反应 / 程度">${esc([severityLabel(a.severity), a.reaction].filter(Boolean).join('；') || '—')}</td>
+        <td class="act"><button data-act="hist-edit" data-kind="allergy" data-id="${esc(a.id)}">编辑</button><button class="danger" data-act="hist-del" data-kind="allergy" data-id="${esc(a.id)}">删除</button></td>
+      </tr>`).join('')}</tbody></table></div>`
+    : `<div class="me-subhead"><h3>重要过敏信息</h3><button class="btn btn-mini" data-act="hist-add" data-kind="allergy">${I.plus}补充过敏信息</button></div>
+       <p class="hint">过敏信息未记录。未记录不等于没有过敏，就医前可随时补充。</p>`;
+
+  const medSummary = activeMeds.length
+    ? `<ul class="me-med-list">${activeMeds.map(m => `<li><b>${esc(m.name)}</b><span>${esc([m.dose, m.frequency].filter(Boolean).join(' · ') || '剂量未记录')}</span></li>`).join('')}</ul>`
+    : `<p class="hint">当前未登记在服用药。</p>`;
+
+  const checklistHTML = `<div class="table-wrap" style="margin-top:10px">
+    <table class="data" style="width:100%">
+      <thead><tr><th style="width:30%">项目</th><th style="width:72px">状态</th><th>当前内容</th></tr></thead>
+      <tbody>
+        ${req.map(x => `<tr>
+          <td data-label="项目" style="color:var(--ink-2)">${esc(x.label)}</td>
+          <td data-label="状态"><span class="chip chip-sm ${x.ok ? 'green' : ''}">${x.ok ? '已填' : '未填'}</span></td>
+          <td data-label="当前内容" style="color:${x.ok ? 'var(--ink-2)' : 'var(--ink-4)'}">${esc(x.value)}</td>
+        </tr>`).join('')}
+      </tbody>
+    </table>
+    <p class="hint" style="margin-top:8px">未填不等于没有；过敏、家族史、手术住院、在服用药按记录自动汇总，基础字段同步自 <code>docs/健康档案/个人资料.md</code>。</p>
+  </div>`;
+
+  const rulesHTML = `<ol class="me-rules">
+    ${[
+      '日常新增饮食、体重与活动，记录在「日常健康」；每周可填一次复盘。',
+      '就诊或检查后，保存原件，记录就诊，再补充用药和待办提醒。',
+      '日期统一为 YYYY-MM-DD；体重以 kg 为主，能量统一用 kcal。',
+      '明确区分“本人描述”“医院报告”“医生诊断”“辅助分析”“建议计划”。',
+      '空白代表未记录，不等于没有症状、没有过敏或数值为 0；历史用药不自动视为当前用药。'
+    ].map((t, i) => `<li><b>${i + 1}.</b> ${esc(t)}</li>`).join('')}
+  </ol>`;
 
   $('#view').innerHTML = `
     <div class="stack">
-      <div class="grid-2">
-        <section class="card">
-          <div class="card-head"><h2>基础资料</h2><span class="link">${comp.okP}/${comp.totalP} 项已填</span></div>
-          <table class="data" style="width:100%">
-            <thead><tr><th style="width:40%">项目</th><th>内容</th><th style="width:52px;text-align:right">状态</th></tr></thead>
-            <tbody>
-              ${profileFields().map(f => `<tr>
-                <td style="color:var(--muted);font-size:11px">${esc(f.k)}</td>
-                <td style="color:${f.ok ? 'var(--ink-2)' : 'var(--muted-3)'}">${esc(f.v)}</td>
-                <td style="text-align:right"><span class="chip chip-sm ${f.ok ? 'green' : 'amber'}">${f.ok ? '已填' : '待填'}</span></td>
-              </tr>`).join('')}
-            </tbody>
-          </table>
-        </section>
-        <section class="card">
-          <div class="card-head"><h2>档案完整度</h2><span class="chip ${comp.pct > 60 ? 'green' : 'amber'} chip-sm">${comp.pct}%</span></div>
-          <div class="track" style="background:#EDE8DC;height:8px"><i style="width:${comp.pct}%;background:var(--pine-2)"></i></div>
-          <div style="margin-top:14px">
-            <div class="tl-row"><time>基础资料</time><p>${comp.okP} / ${comp.totalP} 项已填写</p></div>
-            <div class="tl-row"><time>健康主题</time><p>${comp.okI} / ${comp.totalI} 个有记录</p></div>
-            <div class="tl-row"><time>检验记录</time><p>${labs.length ? labs.length + ' 条结果' : '尚无，录入后计入完整度'}</p></div>
-          </div>
-          <p class="hint" style="margin:14px 0 10px">仍缺信息</p>
-          <div class="band-missing"><div class="chips">${comp.missing.map(m => `<span class="chip">${esc(m)}</span>`).join('')}</div></div>
-          <div class="divider" style="margin:16px 0"></div>
-          <p class="hint">未记录的项目不会被自动补全，也不从文件名推测。补充后请同步更新对应主题文件。</p>
-        </section>
-      </div>
-
-      <section class="card">
-        <div class="card-head"><h2>个人资料必填清单</h2><span class="chip ${reqPct === 100 ? 'green' : 'amber'} chip-sm">${reqPct}% · ${reqOk}/${req.length}</span></div>
-        <div class="track" style="background:#EDE8DC;height:8px"><i style="width:${reqPct}%;background:var(--pine-2)"></i></div>
-        <div class="table-wrap" style="margin-top:14px">
-          <table class="data" style="width:100%">
-            <thead><tr><th style="width:30%">必填项</th><th style="width:64px">状态</th><th>当前字段 / 内容</th></tr></thead>
-            <tbody>
-              ${req.map(x => `<tr>
-                <td style="color:var(--ink-2)">${esc(x.label)}</td>
-                <td><span class="chip chip-sm ${x.ok ? 'green' : 'amber'}">${x.ok ? '已填' : '待填'}</span></td>
-                <td style="color:${x.ok ? 'var(--ink-2)' : 'var(--muted-3)'}">${esc(x.value)}</td>
-              </tr>`).join('')}
-            </tbody>
-          </table>
+      <!-- 分区 1：个人信息 -->
+      <section class="card" id="me-profile">
+        <div class="card-head"><h2>个人信息</h2><span class="hint">空白代表未记录，不等于没有</span></div>
+        ${allergyBlock}
+        <div class="divider" style="margin:18px 0"></div>
+        <div class="me-subhead"><h3>基础资料</h3></div>
+        <div class="table-wrap"><table class="data" style="width:100%">
+          <thead><tr><th style="width:36%">项目</th><th>内容</th></tr></thead>
+          <tbody>
+            ${fields.map(f => `<tr>
+              <td data-label="项目" style="color:var(--ink-4)">${esc(f.k)}</td>
+              <td data-label="内容" style="color:${f.ok ? 'var(--ink-2)' : 'var(--ink-4)'}">${esc(f.ok ? f.v : '未记录')}</td>
+            </tr>`).join('')}
+          </tbody>
+        </table></div>
+        <div class="divider" style="margin:18px 0"></div>
+        ${historySectionsHTML({ skipAllergy: true })}
+        <div class="divider" style="margin:18px 0"></div>
+        <div class="me-subhead">
+          <h3>当前在服用药</h3>
+          <button class="link" data-act="go" data-to="records?t=med">查看全部用药 →</button>
         </div>
-        <p class="hint" style="margin:12px 0 0">「待填」不等于「没有」；未记录的项目不自动补全。过敏 / 手术住院 / 家族史 / 当前用药按结构化记录自动判定（任务 005/010），其余字段补充后请同步更新 <code>assets/data.js</code> 与 <code>docs/健康档案/个人资料.md</code>。</p>
+        ${medSummary}
+        <div class="divider" style="margin:18px 0"></div>
+        <div class="me-opt-row">
+          <span class="me-opt-label">可选资料清单</span>
+          <span class="me-opt-count">已填 <b class="num">${reqOk}</b> / <b class="num">${req.length}</b> 项</span>
+        </div>
+        ${detailFold('me-checklist', '展开查看逐项状态', checklistHTML)}
       </section>
 
-      <section class="card">
-        <div class="card-head"><h2>过敏 · 家族史 · 手术住院</h2><span class="link">就医与急救必读</span></div>
-        ${historySectionsHTML()}
+      <!-- 分区 2：备份与恢复 -->
+      <section class="card" id="me-backup">
+        <div class="card-head"><h2>备份与恢复</h2><span class="hint">${lastExport ? '上次导出 ' + esc(fmtWhen(lastExport)) : '尚未在本机记录导出时间'}</span></div>
+        <p class="hint" style="margin:0 0 12px">完整备份（JSON）包含检验、报告原件、就诊、用药、待办、体重与围度、体征、症状、睡眠及饮食记录。本机磁盘的原始 DICOM 影像与外置文件夹需另行备份。</p>
+        <div class="form-actions">
+          <button class="btn btn-primary" data-act="export">${I.download}导出完整备份</button>
+          <button class="btn btn-ghost" data-act="import">${I.upload}恢复备份</button>
+        </div>
       </section>
 
-      <section class="card">
-        <div class="card-head"><h2>数据存储</h2><span class="link">${si.server ? (syncBad ? '写入失败' : '本机数据库已连接') : '浏览器存储'}</span></div>
+      <!-- 分区 3：设备数据 -->
+      <section class="card" id="me-device">
+        <div class="card-head"><h2>设备数据</h2><span class="hint">小米体脂秤 / 手环 CSV</span></div>
+        <p class="hint" style="margin:0 0 12px">支持从小米健康导出的体重与睡眠 CSV 批量导入，按时间戳去重，重复导入不会翻倍。当前库内已有体重 ${state.weights.length} 条、睡眠 ${sleepLogs.length} 条。</p>
+        <div class="form-actions">
+          <button class="btn btn-ghost" data-act="import-device">${I.upload}导入设备数据</button>
+        </div>
+      </section>
+
+      <!-- 分区 4：存储与帮助 -->
+      <section class="card" id="me-storage">
+        <div class="card-head"><h2>存储与帮助</h2><span class="chip chip-sm ${si.server && !syncBad ? 'green' : 'amber'}">${si.server ? (syncBad ? '写入失败' : '本机数据库') : '浏览器存储'}</span></div>
         <div class="store-stat">
-          <div><b>${labs.length}</b><span>条检验记录</span></div>
+          <div><b>${labs.length}</b><span>检验结果</span></div>
+          <div><b>${visits.length} / ${reports.length}</b><span>就诊 / 报告</span></div>
           <div><b>${state.weights.length} / ${state.body.length}</b><span>体重 / 围度</span></div>
-          <div class="${si.server ? '' : 'w'}"><b>${si.server ? reports.length + ' 份' : esc(si.size)}</b><span>${si.server ? '报告原件' : '浏览器占用'}</span></div>
           <div class="w"><b>${esc(fmtWhen(si.at))}</b><span>最后保存</span></div>
         </div>
         ${si.server ? `
-        <div class="notice">${I.info}<p><b>记录存在本机数据库 <code>data/health.db</code>，报告照片存成 <code>data/报告原件/files/</code> 下的真实文件。</b>不经过任何网络，也不占用浏览器那 5 MB 配额。备份：导出 JSON，或直接拷走 <code>data/</code> 目录。</p></div>
-        <p class="hint" style="margin:0 0 12px">当前来源：<code>${esc(si.origin)}</code>。数据只有这一份，换浏览器、清站点数据都不会影响；反过来，删掉 <code>data/health.db</code> 就真的没了。</p>
-        ${pendingMigrate ? `<div class="notice err">${I.info}<p><b>浏览器里还留着旧数据（${esc(si.size)}）。</b>可以合并进本机数据库：同一天、同项目、同单位的以浏览器里的为准，重复点也不会翻倍。</p></div>
-        <div class="form-actions" style="margin-bottom:12px"><button class="btn btn-primary" data-act="migrate-local">${I.download}合并浏览器数据</button></div>` : ''}`
+        <div class="notice">${I.info}<p><b>记录存在本机数据库 <code>data/health.db</code>，报告照片存成 <code>data/报告原件/files/</code> 下的真实文件。</b>不经过任何网络，也不受浏览器容量限制。</p></div>
+        <p class="hint" style="margin:0 0 12px">当前来源：<code>${esc(si.origin)}</code>。删掉 <code>data/health.db</code> 即失去记录，请定期导出备份。</p>
+        ${pendingMigrate ? `<div class="notice err">${I.info}<p><b>浏览器里还留着旧数据（${esc(si.size)}）。</b>可合并进本机数据库，按日期与项目去重，重复点不会翻倍。</p></div>
+        <div class="form-actions" style="margin-bottom:12px"><button class="btn btn-ghost" data-act="migrate-local">${I.download}合并浏览器数据</button></div>` : ''}`
       : `
-        <div class="notice">${I.info}<p><b>本机服务没连上，记录暂存在当前浏览器的 localStorage 里。</b>报告原件的图片也在这里，占空间最多（浏览器上限约 5 MB）。换浏览器、换电脑、清「Cookie 及其他网站数据」都会丢。先启动「启动健康档案.bat」，数据就会改存到本机数据库。</p></div>
-        <p class="hint" style="margin:0 0 12px">当前来源：<code>${esc(si.origin)}</code>。档案正文（问题清单、时间线、用药）写在 <code>assets/data.js</code> 文件里，不受浏览器清理影响。</p>`}
-        <div class="form-actions">
-          <button class="btn btn-primary" data-act="export">${I.download}导出完整备份</button>
-          <button class="btn btn-ghost" data-act="import">${I.upload}导入数据</button>
+        <div class="notice warn">${I.info}<p><b>现在存在这台设备的浏览器里（${esc(si.size)}），换设备或清浏览器数据会丢。</b>双击根目录「启动健康档案.bat」后数据会改存到本机数据库。</p></div>
+        <p class="hint" style="margin:0 0 12px">当前来源：<code>${esc(si.origin)}</code>。</p>`}
+        <div class="form-actions" style="margin-top:8px">
+          <a class="btn btn-ghost" href="docs/使用指南.html" target="_blank" rel="noopener">使用帮助</a>
           ${si.server ? '' : '<button class="btn btn-ghost btn-danger" data-act="clear-local">清空本机记录</button>'}
         </div>
-        <p class="hint" style="margin-top:10px">${si.server ? '导出的 JSON 含报告照片，可换一台机器用「导入数据」恢复。' : '清空只影响浏览器里的检验、体重与勾选状态，不会删除磁盘上的病历、报告和影像文件。'}</p>
-      </section>
-
-      <section class="card">
-        <div class="card-head"><h2>档案约定</h2></div>
-        <ol style="display:flex;flex-direction:column;gap:8px">
-          ${[
-      '日常新增饮食、体重与活动，写入当月减重记录；每周填写一次复盘。',
-      '就诊或检查后，保存原件，补一条时间线，再更新问题总表、用药和待办。',
-      '日期统一为 YYYY-MM-DD；体重以 kg 为主，可同时写斤（1 kg = 2 斤）；能量统一用 kcal。',
-      '明确区分“本人描述”“医院报告”“医生诊断”“辅助分析”“建议计划”。',
-      '空白代表未记录，不等于没有症状、没有过敏或数值为 0；历史用药不自动视为当前用药。'
-    ].map((t, i) => `<li style="font-size:11.5px;line-height:19px;color:var(--muted)"><b style="color:var(--ink-2)">${i + 1}.</b> ${esc(t)}</li>`).join('')}
-        </ol>
+        <div class="divider" style="margin:16px 0"></div>
+        ${detailFold('me-rules', '档案记录约定', rulesHTML)}
       </section>
     </div>`;
+
+  /* 支持 ?sec=profile|backup|device|storage 或 #/me#device 锚点滚动 */
+  const rawHash = location.hash || '';
+  const qs = new URLSearchParams(rawHash.split('?')[1] || '');
+  const sec = qs.get('sec') || (rawHash.split('#')[2] || '');
+  if (sec) {
+    const target = document.getElementById('me-' + sec);
+    if (target) setTimeout(() => target.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
+  }
 }
+function renderProfile() { return renderMe(); }

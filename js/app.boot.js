@@ -28,16 +28,18 @@ document.addEventListener('click', e => {
       goHash('#/records');
       break;
     }
-    case 'issue':
+    case 'issue': {
       closeModal();
-      ui.issue = el.dataset.id;
-      if (location.hash.replace(/^#\/?/, '') !== 'issues') location.hash = '#/issues';
-      else renderIssues();
+      const id = el.dataset.id || '';
+      const back = encodeURIComponent(location.hash || '#/themes');
+      if (id) goHash(`#/theme?id=${encodeURIComponent(id)}&back=${back}`);
+      else goHash('#/themes');
       window.scrollTo({ top: 0, behavior: 'smooth' });
       break;
+    }
     case 'filter':
       ui.issueFilter = el.dataset.k;
-      renderIssues();
+      renderThemes();
       break;
     case 'page': {
       const key = el.dataset.key;
@@ -62,13 +64,28 @@ document.addEventListener('click', e => {
     }
     case 'todo': {
       const id = el.dataset.id;
-      state.done[id] = !state.done[id];
+      const next = !state.done[id];
+      state.done[id] = next;
+      if (!ui.justDoneTodos) ui.justDoneTodos = new Set();
+      if (next && currentPage() === 'todos') ui.justDoneTodos.add(id);
+      else ui.justDoneTodos.delete(id);
+      persistState();
+      route();
+      break;
+    }
+    case 'todo-undo': {
+      const id = el.dataset.id;
+      state.done[id] = false;
+      if (ui.justDoneTodos) ui.justDoneTodos.delete(id);
       persistState();
       route();
       break;
     }
     case 'todo-add':
       openTodoForm(null);
+      break;
+    case 'todo-add-for-theme':
+      openTodoForm(null, { groupName: el.dataset.name || '健康主题', meta: '' });
       break;
     case 'todo-edit': {
       const t = todoItems.find(x => x.id === el.dataset.id);
@@ -285,14 +302,15 @@ document.addEventListener('click', e => {
       ui.compMetric = el.dataset.k;
       renderWeight();
       break;
+    case 'daily-seg':
+      setDailySeg(el.dataset.seg || 'body');
+      break;
+    case 'daily-bodytab':
+      setBodyTab(el.dataset.tab || 'weight');
+      break;
     case 'sl-im-seg': {
-      // 「减重」聚合页分段切换：只切内存态并重渲染当前段
       const seg = el.dataset.seg;
-      if (['overview', 'weight', 'diet', 'review'].includes(seg)) {
-        ui.slImSeg = seg;
-        renderWeight();
-        syncChrome('weight');
-      }
+      if (['weight', 'diet', 'review'].includes(seg)) setBodyTab(seg);
       break;
     }
     case 'diet-day-add':
@@ -428,14 +446,24 @@ document.addEventListener('click', e => {
       deleteMedication(el.dataset.id);
       break;
     case 'export':
+      try { localStorage.setItem('personal-health-last-export-v1', new Date().toISOString()); } catch (e) {}
       exportAll();
       break;
     case 'remind-dismiss':
       dismissReminder(el.dataset.key || '');
       break;
     case 'import':
-      openImport('text');
+      openImport('json');
       break;
+    case 'import-device':
+      openImport('device');
+      break;
+    case 'sync-banner-close': {
+      const b = $('#syncFailBanner');
+      if (b) b.remove();
+      ui.syncBannerDismissed = true;
+      break;
+    }
     case 'newreport':
       openReport();
       break;
@@ -854,9 +882,9 @@ function openTodoForm(rec, prefill) {
       <div class="form-grid">
         <div class="field wide"><label>待办内容 <b>*</b></label><input name="text" value="${esc(r.text)}" maxlength="200" required placeholder="如 眼科复查：确认流泪刺痛是否改善"></div>
         <div class="field"><label>随访类型</label><select name="followType">${FOLLOW_TYPES.map(t => `<option value="${t.k}" ${curType === t.k ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select></div>
-        <div class="field"><label>分组</label><input name="groupName" list="todoGroups" value="${esc(r.groupName || '我新增的待办')}" maxlength="40"${lockedGroup ? ' readonly aria-readonly="true"' : ''}><datalist id="todoGroups">${todoGroupNames(r.groupName || '我新增的待办').map(g => `<option value="${esc(g)}"></option>`).join('')}</datalist>${lockedGroup ? '<span class="field-hint">由这次就诊自动填写，不可编辑。</span>' : ''}</div>
+        <div class="field"><label>分组</label><input name="groupName" list="todoGroups" value="${esc(r.groupName || '我新增的待办')}" maxlength="40"${lockedGroup ? ' readonly aria-readonly="true" class="is-readonly"' : ''}><datalist id="todoGroups">${todoGroupNames(r.groupName || '我新增的待办').map(g => `<option value="${esc(g)}"></option>`).join('')}</datalist>${lockedGroup ? '<span class="field-hint">按就诊日期自动分组</span>' : ''}</div>
         <div class="field"><label>备注</label><input name="meta" value="${esc(r.meta)}" maxlength="120" placeholder="如 科室、时间、要带的材料"></div>
-        <div class="field"><label>到期日 <span style="color:var(--muted-3);font-weight:400">（可留空，用于首页提醒）</span></label><input type="date" name="dueDate" value="${esc(r.dueDate || '')}"></div>
+        <div class="field"><label>到期日 <span style="color:var(--ink-4);font-weight:400">（可留空，用于首页提醒）</span></label><input type="date" name="dueDate" value="${esc(r.dueDate || '')}"></div>
         <div class="field wide"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="flag" style="width:auto" ${r.flag ? 'checked' : ''}> 标记为重点（列表里高亮）</label></div>
       </div>
       <div class="form-actions">
@@ -957,7 +985,7 @@ window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
     const page = currentPage();
-    if (page === 'labs' || page === 'weight' || page === 'vitals' || page === 'diet' || page === 'sleep') route();
+    if (page === 'labs' || page === 'daily') route();
   }, 180);
 });
 
@@ -968,11 +996,11 @@ const ROUTES = {
   visit: { render: renderVisitPage, label: '就诊详情' },
   'new-visit': { render: renderVisitComposer, label: '记一次就诊' },
   'new-report': { render: renderReportComposer, label: '存一份报告' },
-  daily: { render: renderDailyShell, label: '日常健康' },
-  themes: { render: renderThemesShell, label: '健康主题' },
-  theme: { render: renderThemeShell, label: '健康主题' },
-  me: { render: renderMeShell, label: '我的' },
-  todos: { render: renderTodos, label: '待办与提醒' },
+  daily: { render: renderDaily, label: '日常健康' },
+  themes: { render: renderThemes, label: '健康主题' },
+  theme: { render: renderThemeDetail, label: '健康主题' },
+  me: { render: renderMe, label: '我的' },
+  todos: { render: renderTodosPage, label: '待办与提醒' },
   labs: { render: renderLabs, label: '检验指标' },
   'labs-all': { render: renderLabAll, label: '全部检验记录' },
   summary: { render: renderSummaryPage, label: '就诊摘要' }
@@ -1012,6 +1040,7 @@ function route() {
   applyLabDerived();   // 每次渲染前从数据库化验重算检验结论，保证问题总表/总览不缺漏、不过期
   applyIssueOverrides(); // 叠加用户「页内修改的问题状态 / 备注」
   const page = currentPage();
+  if (page !== 'todos' && ui.justDoneTodos && ui.justDoneTodos.size) ui.justDoneTodos.clear();
   (ROUTES[page] || ROUTES.home).render();
   syncChrome(page);
   document.title = `${(ROUTES[page] || ROUTES.home).label} · 健康档案`;
@@ -1186,20 +1215,39 @@ function editorHash() {
   return '#/home';
 }
 
-/* 侧栏的存储状态：说清楚这份数据此刻到底在哪儿（点开进「我的」看详情） */
+/* 侧栏的存储状态 + 全局写入失败横幅（027 §8.2） */
 function syncStoreRail() {
   const dot = $('#storeDot'), label = $('#storeLabel'), line = $('.store-line');
-  if (!dot || !label) return;
-  if (storeMode === 'server') {
-    dot.classList.toggle('off', !!syncBad);
-    label.textContent = syncBad ? '写入失败，去「我的」重试' : '数据已入本机库';
-    if (line) line.setAttribute('aria-label', syncBad
-      ? '数据写入失败，点开查看存储与帮助'
-      : '数据已存入本机数据库，点开查看存储与帮助');
-  } else {
-    dot.classList.toggle('off', true);
-    label.textContent = '仅存在浏览器里';
-    if (line) line.setAttribute('aria-label', '本机服务没启动，数据只存在浏览器，点开查看存储与帮助');
+  if (dot && label) {
+    if (storeMode === 'server') {
+      dot.classList.toggle('off', !!syncBad);
+      label.textContent = syncBad ? '数据库写入失败 · 查看' : '数据已存本机库 · 详情';
+      if (line) line.setAttribute('aria-label', syncBad
+        ? '数据库写入失败，点开查看存储与帮助'
+        : '数据已存本机库，点开查看存储与帮助');
+    } else {
+      dot.classList.toggle('off', true);
+      label.textContent = '浏览器存储模式 · 详情';
+      if (line) line.setAttribute('aria-label', '本机服务没启动，数据只存在浏览器，点开查看存储与帮助');
+    }
+  }
+  const main = $('.main');
+  const existing = $('#syncFailBanner');
+  if (storeMode === 'server' && syncBad && !ui.syncBannerDismissed) {
+    if (main && !existing) {
+      const bar = document.createElement('div');
+      bar.id = 'syncFailBanner';
+      bar.className = 'sync-fail-banner';
+      bar.setAttribute('role', 'alert');
+      bar.innerHTML = `<span>最近一次改动可能没写进数据库。</span>
+        <div class="sfb-acts">
+          <button class="link-btn" data-act="go" data-to="me?sec=storage">查看</button>
+          <button class="sfb-close" data-act="sync-banner-close" aria-label="关闭提示">×</button>
+        </div>`;
+      main.insertBefore(bar, main.firstChild);
+    }
+  } else if (existing) {
+    existing.remove();
   }
 }
 

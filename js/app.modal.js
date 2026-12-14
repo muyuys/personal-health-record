@@ -158,6 +158,7 @@ function renderRecordBody(kind, presetDate) {
           <div class="field"><label>日期 <b>*</b></label><input type="date" name="date" value="${presetDate || todayISO()}" required></div>
           <div class="field"><label>体重 kg <b>*</b></label><input type="number" step="0.1" name="kg" placeholder="如 87.6" required></div>
           <div class="field"><label>条件</label><select name="tag">
+            <option value="">未标注（按实际选择）</option>
             <option value="morning">晨重（排尿后、进食前）</option>
             <option value="other">同日其他时段</option>
             <option value="reported">自报 / 条件不明</option>
@@ -204,7 +205,7 @@ function renderRecordBody(kind, presetDate) {
     body.innerHTML = `
       <div class="notice" style="margin-bottom:16px">${I.info}<p>待办可在「待办」页新增、编辑，勾选状态保存在本机数据库。这里不生成提醒，也不代表已经预约。</p></div>
       <div style="display:flex;flex-direction:column;gap:8px">
-        ${openTodos().slice(0, 6).map(t => `<button class="sr-item" data-act="go-todo" data-id="${t.id}" style="border:1px solid var(--line-3);border-radius:9px">
+        ${openTodos().slice(0, 6).map(t => `<button class="sr-item" data-act="go-todo" data-id="${t.id}" style="border:1px solid var(--line-soft);border-radius:9px">
           <span class="badge">${esc(t.group)}</span><span>${esc(t.text)}</span></button>`).join('') || '<div class="empty">暂无未完成待办</div>'}
       </div>
       <div class="form-actions"><button class="btn btn-ghost" data-act="go" data-to="todos">打开待办页</button><button class="btn btn-primary" data-act="todo-add">${I.plus}添加待办</button></div>`;
@@ -283,7 +284,7 @@ function vitalsFormHTML(rec, presetDate) {
     <form id="vForm" data-id="${rec ? esc(rec.id) : ''}">
       <div class="form-grid">
         <div class="field"><label>测量日期 <b>*</b></label><input type="date" name="date" value="${esc(r.date)}" required></div>
-        ${VITAL_FIELDS.map(f => `<div class="field"><label>${f.label} <small style="color:var(--muted-3);font-weight:400">${f.unit}</small></label>
+        ${VITAL_FIELDS.map(f => `<div class="field"><label>${f.label} <small style="color:var(--ink-4);font-weight:400">${f.unit}</small></label>
           <input type="number" step="${f.step}" min="${f.min}" max="${f.max}" name="${f.k}" value="${r[f.k] ?? ''}" placeholder="${f.hint}"></div>`).join('')}
         <div class="field"><label>血糖测量时机</label><select name="glucoseTag">${tagOpts}</select></div>
         <div class="field wide"><label>备注</label><input name="note" maxlength="120" value="${esc(r.note || '')}" placeholder="如晨起、静息 5 分钟后、运动后"></div>

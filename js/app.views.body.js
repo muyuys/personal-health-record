@@ -1,6 +1,9 @@
-/* ======================= 渲染：减重 ======================= */
-/* ======================= 渲染：减重记录 ======================= */
-const BODY_COLORS = { chest: '#2F6B57', waist: '#B9583C', hip: '#A9752F' };
+/* ======================= 渲染：日常健康（027 §6） ======================= */
+const BODY_COLORS = { chest: 'var(--pine-500)', waist: 'var(--st-abnormal-fg)', hip: 'var(--st-due-dot)' };
+const BODY_CHART_COLORS = () => {
+  const th = getChartTheme();
+  return { chest: th.pine, waist: th.warn, hip: th.target };
+};
 
 function bodySeries(k) {
   return bodyList().filter(b => Number.isFinite(b[k])).map(b => ({ date: b.date, value: b[k] }));
@@ -9,8 +12,9 @@ function bodySeries(k) {
 /* 三线共用一条 y 轴：三围数值本来就在同一量级，分轴反而不好比 */
 function paintBodyChart(host, recs) {
   if (!host) return;
+  const bc = BODY_CHART_COLORS();
   const series = BODY_FIELDS.map(f => ({
-    name: f.label, color: BODY_COLORS[f.k],
+    name: f.label, color: bc[f.k],
     points: recs.filter(r => Number.isFinite(r[f.k])).map(r => ({ date: r.date, value: r[f.k] }))
   })).filter(s => s.points.length);
   if (!series.length) { host.innerHTML = ''; return; }
@@ -19,14 +23,14 @@ function paintBodyChart(host, recs) {
   if (days.length < 2) {
     host.style.height = '';
     host.style.minHeight = '0';
-    host.innerHTML = `<div class="empty" style="padding:26px 12px;color:var(--muted-3);text-align:center">围度目前只有 ${esc(days[0])} 一次记录。再量一次，才看得出围度有没有跟着体重动。</div>`;
+    host.innerHTML = `<div class="empty" style="padding:24px 12px;color:var(--ink-4);text-align:center">围度目前只有 ${esc(days[0])} 一次记录。再量一次，才看得出围度有没有跟着体重动。</div>`;
     return;
   }
   echartsChart(host, {
     series,
     unit: 'cm',
     gapDays: 30,
-    height: window.innerWidth < 700 ? 230 : 270
+    height: window.innerWidth < 700 ? 220 : 270
   });
 }
 
@@ -62,12 +66,12 @@ function bodyCardHTML() {
   const rows = list.slice().reverse().map(b => {
     const w = weightOf(b.date);
     return `<tr>
-      <td class="date">${esc(b.date)}</td>
-      <td class="ref" style="text-align:left">${Number.isFinite(b.chest) ? num(b.chest) : '—'}</td>
-      <td class="ref" style="text-align:left">${Number.isFinite(b.waist) ? num(b.waist) : '—'}</td>
-      <td class="ref" style="text-align:left">${Number.isFinite(b.hip) ? num(b.hip) : '—'}</td>
-      <td class="ref" style="text-align:left">${w ? kg1(w.kg) + ' kg' : '—'}</td>
-      <td style="color:var(--muted);font-size:10.5px">${esc(b.note || '—')}</td>
+      <td class="date" data-label="日期">${esc(b.date)}</td>
+      <td class="ref" data-label="胸围" style="text-align:left">${Number.isFinite(b.chest) ? num(b.chest) : '—'}</td>
+      <td class="ref" data-label="腰围" style="text-align:left">${Number.isFinite(b.waist) ? num(b.waist) : '—'}</td>
+      <td class="ref" data-label="臀围" style="text-align:left">${Number.isFinite(b.hip) ? num(b.hip) : '—'}</td>
+      <td class="ref" data-label="同日体重" style="text-align:left">${w ? kg1(w.kg) + ' kg' : '—'}</td>
+      <td data-label="备注" style="color:var(--ink-4);font-size:12px">${esc(b.note || '—')}</td>
       <td class="act"><button data-act="body-edit" data-id="${esc(b.id)}">编辑</button><button class="danger" data-act="body-del" data-id="${esc(b.id)}">删除</button></td>
     </tr>`;
   }).join('');
@@ -96,7 +100,7 @@ function bodyCardHTML() {
 function weightMetricInputsHTML(w) {
   return WEIGHT_METRICS.map(m => {
     const v = w && Number.isFinite(w[m.k]) ? w[m.k] : '';
-    return `<div class="field"><label>${m.label}${m.unit ? ` <small style="color:var(--muted-3);font-weight:400">${m.unit}</small>` : ''}</label>
+    return `<div class="field"><label>${m.label}${m.unit ? ` <small style="color:var(--ink-4);font-weight:400">${m.unit}</small>` : ''}</label>
       <input type="number" step="${m.step}" name="${m.k}" value="${v}" placeholder="可空" min="0" inputmode="decimal"></div>`;
   }).join('');
 }
@@ -138,12 +142,12 @@ function compCardHTML() {
     </section>`;
   }
   if (!series.some(m => m.k === ui.compMetric)) ui.compMetric = series[0].k;
-  const tabs = series.map(m => `<button data-act="comp-metric" data-k="${m.k}" class="${ui.compMetric === m.k ? 'on' : ''}">${m.label}</button>`).join('');
+  const tabs = series.map(m => `<button class="filter-chip ${ui.compMetric === m.k ? 'on' : ''}" data-act="comp-metric" data-k="${m.k}">${m.label}</button>`).join('');
 
   return `<section class="card">
     <div class="bs-head">
       <h2>身体成分（体脂秤）</h2>
-      <div class="segmented">${tabs}</div>
+      <div class="filter-row" style="margin:0">${tabs}</div>
     </div>
     <div class="body-sum">${stats}</div>
     <div class="chart-box" id="compChart"></div>
@@ -167,92 +171,79 @@ function paintCompChart() {
   });
 }
 
-/* ---------- 「减重」聚合页：单入口 + 四段（概览 / 体重与身体成分 / 饮食执行 / 每周复盘） ----------
-   本页把原 renderWeight（体重记录）与 renderDiet（减重执行）两块合并为一个大主题，
-   但底层数据仍各自独立：state.weights 与 dietDays/dietWeeks 不合并、不互覆盖。
-   分段只切渲染，换段时只有当前段渲染其图表，保证 hero / 图表 host id 唯一。 */
-const SL_IM_SEGS = [
-  { k: 'overview', label: '概览' },
-  { k: 'weight', label: '体重与身体成分' },
-  { k: 'diet', label: '饮食执行' },
-  { k: 'review', label: '每周复盘' }
+/* ---------- 日常健康外层 4 段与 body 段内层 3 项（027 §2.4 & §6.1） ---------- */
+const DAILY_SEGS = [
+  { k: 'body', label: '体重与饮食' },
+  { k: 'vitals', label: '血压等体征' },
+  { k: 'symptoms', label: '症状' },
+  { k: 'sleep', label: '睡眠' }
 ];
-function segChipsHTML(active) {
-  return `<div class="filter-row" style="margin-bottom:4px">${SL_IM_SEGS
-    .map(s => `<button class="filter-chip ${s.k === active ? 'on' : ''}" data-act="sl-im-seg" data-seg="${s.k}">${esc(s.label)}</button>`)
-    .join('')}</div>`;
+const DAILY_BODY_TABS = [
+  { k: 'weight', label: '体重' },
+  { k: 'diet', label: '饮食' },
+  { k: 'review', label: '复盘' }
+];
+const LS_DAILY_SEG = 'personal-health-daily-seg-v1';
+const LS_DAILY_BODYTAB = 'personal-health-daily-bodytab-v1';
+
+function currentDailySeg() {
+  const qs = new URLSearchParams((location.hash || '').split('?')[1] || '');
+  const fromUrl = qs.get('seg');
+  if (DAILY_SEGS.some(s => s.k === fromUrl)) return fromUrl;
+  try {
+    const saved = localStorage.getItem(LS_DAILY_SEG);
+    if (DAILY_SEGS.some(s => s.k === saved)) return saved;
+  } catch (e) {}
+  return 'body';
+}
+function currentBodyTab() {
+  const qs = new URLSearchParams((location.hash || '').split('?')[1] || '');
+  const fromUrl = qs.get('tab');
+  if (DAILY_BODY_TABS.some(t => t.k === fromUrl)) return fromUrl;
+  try {
+    const saved = localStorage.getItem(LS_DAILY_BODYTAB);
+    if (DAILY_BODY_TABS.some(t => t.k === saved)) return saved;
+  } catch (e) {}
+  return 'weight';
+}
+function setDailySeg(seg) {
+  if (!DAILY_SEGS.some(s => s.k === seg)) return;
+  try { localStorage.setItem(LS_DAILY_SEG, seg); } catch (e) {}
+  const qs = new URLSearchParams((location.hash || '').split('?')[1] || '');
+  qs.set('seg', seg);
+  if (seg !== 'body') qs.delete('tab');
+  try { history.replaceState(null, '', '#/daily?' + qs); } catch (e) { location.hash = '#/daily?' + qs; return; }
+  route();
+}
+function setBodyTab(tab) {
+  if (!DAILY_BODY_TABS.some(t => t.k === tab)) return;
+  try { localStorage.setItem(LS_DAILY_BODYTAB, tab); } catch (e) {}
+  const qs = new URLSearchParams((location.hash || '').split('?')[1] || '');
+  qs.set('seg', 'body');
+  qs.set('tab', tab);
+  try { history.replaceState(null, '', '#/daily?' + qs); } catch (e) { location.hash = '#/daily?' + qs; return; }
+  route();
+}
+function dailySegBarHTML(active) {
+  return `<div class="daily-seg" role="tablist" aria-label="日常健康分段">${DAILY_SEGS.map(s =>
+    `<button role="tab" aria-selected="${s.k === active ? 'true' : 'false'}" class="daily-seg-btn${s.k === active ? ' is-on' : ''}" data-act="daily-seg" data-seg="${s.k}">${esc(s.label)}</button>`
+  ).join('')}</div>`;
+}
+function bodyTabChipsHTML(active) {
+  return `<div class="filter-row" role="tablist" aria-label="体重与饮食子项">${DAILY_BODY_TABS.map(t =>
+    `<button role="tab" aria-selected="${t.k === active ? 'true' : 'false'}" class="filter-chip${t.k === active ? ' on' : ''}" data-act="daily-bodytab" data-tab="${t.k}">${esc(t.label)}</button>`
+  ).join('')}</div>`;
 }
 
-/* 概览段：把 weights 与 dietDays 汇总成一条「体重」主线，只读展示，不合并两套体重口径 */
-function slImOverviewHTML() {
-  const list = weightList();
-  const cur = latestWeight();
-  const bl = baselineInfo();
-  const pct = progressPct();
-  const target = wtTarget();
-  const startKg = wtStart();
-  const change = (cur && startKg !== null) ? cur.kg - startKg : null;
-  const since7 = list.filter(w => (Date.now() - Date.parse(w.date + 'T00:00:00')) <= 7 * 864e5);
-  const days = dietDaysSorted();
-  const days7 = days.filter(d => (Date.now() - Date.parse(d.date + 'T00:00:00')) <= 7 * 864e5);
-  const kcal7 = days7.map(d => d.kcalCenter).filter(Number.isFinite);
-  const kcalCenter = kcal7.length ? avg(kcal7) : null;
-  const complete7 = days7.filter(d => d.completeness && d.completeness !== '未填').length;
-  const days7WithRec = days7.length;
-
-  return `
-    <section class="hero">
-      <div class="hero-left">
-        <p class="hero-label">当前体重　WEIGHT</p>
-        <div class="hero-num"><b>${cur ? kg1(cur.kg) : '—'}</b><span>kg</span></div>
-        <p class="hero-sub">${cur ? `${esc(cur.date)} ${cur.tag === 'morning' ? '晨重' : cur.tag === 'device' ? '设备测量' : '自报，非标准晨重'}` : '还没有称重记录'}</p>
-      </div>
-      <div class="hero-div"></div>
-      <div class="hero-stats">
-        <div class="stat"><small>较起点</small><b>${change === null ? '—' : (change > 0 ? '+' : '') + change.toFixed(1)}</b><i>${change === null ? '无起点' : 'kg'}</i></div>
-        <div class="stat"><small>7 天晨重均值</small><b style="font-size:${bl.ok ? '22px' : '19px'}">${bl.ok ? kg1(bl.kg) : (bl.days ? '记录中' : '未建立')}</b><i>${bl.ok ? 'kg' : `还需 ${bl.need ?? 7} 天`}</i></div>
-        <div class="stat"><small>长期目标</small><b>${target === null ? '—' : target.toFixed(1)}</b><i>${target === null ? '未设' : 'kg'}</i></div>
-        <div class="stat"><small>近 7 天记录</small><b>${since7.length}</b><i>次</i></div>
-      </div>
-      <div class="hero-progress">
-        <div class="hp-row"><span>减重进度</span><b>${pct === null ? '—' : Math.round(pct) + ' %'}</b></div>
-        <div class="track"><i style="width:${pct === null ? 0 : Math.max(pct, 2)}%"></i></div>
-        <div class="hp-scale"><span>${startKg === null ? '起点未设' : startKg.toFixed(1) + ' kg'}</span><span>${target === null ? '目标未设' : target.toFixed(1) + ' kg'}</span></div>
-        <p class="hp-note">${cur
-          ? target === null ? '档案里还没设长期目标，进度暂不计算' : `距目标 ${(cur.kg - target).toFixed(1)} kg　·　${ARCHIVE.weight.stageTarget || ''}`
-          : '记下第一次体重后，这里会算距目标的距离与进度'}</p>
-      </div>
-    </section>
-
-    <section class="card">
-      <div class="card-head"><h2>近 7 天饮食执行</h2><span class="link">${days7WithRec} 天有记录</span></div>
-      <div class="grid-3" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px">
-        <div class="stat"><small>摄入中心均值</small><b>${kcalCenter === null ? '—' : num(kcalCenter, 0)}</b><i>${kcalCenter === null ? '无估算' : 'kcal'}</i></div>
-        <div class="stat"><small>完整记录天数</small><b>${complete7}</b><i>/ ${days7WithRec} 天</i></div>
-        <div class="stat"><small>累计每日记录</small><b>${days.length}</b><i>条</i></div>
-      </div>
-      <p class="hint" style="margin-top:12px">摄入为估算中心值，仅回看趋势，不作为极端减餐依据；「完整度」按你记录时自评。</p>
-    </section>
-
-    <section class="card" style="border-left:3px solid #A9752F">
-      <div class="card-head"><h2>关于两套体重口径</h2><span class="link">只读说明</span></div>
-      <ul style="margin:0;padding-left:18px;color:var(--muted-2);font-size:12.5px;line-height:1.9">
-        <li><b>体重记录</b>（本页「体重与身体成分」段）：来自 <code>state.weights</code>，可含晨重 / 其他时段 / 自报 / 设备测量等多种条件，是体重与身体成分的主档。</li>
-        <li><b>每日晨重</b>（「饮食执行」段）：来自每日饮食记录里的 <code>morningWeight</code>，按标准晨重口径（晨起排尿后、进食前、同秤）逐日记。</li>
-        <li>两者是同一件事的两次录入、口径不同：<b>不自动合并、不互相覆盖</b>。看趋势时以同口径序列为准，勿把两套数值直接对比或平均。</li>
-      </ul>
-    </section>`;
-}
-
-/* 每日记录 + 提醒 + 执行趋势（原 renderDiet 主体，抽出供「饮食执行」段复用） */
+/* 每日记录 + 提醒 + 执行趋势（body / diet 段） */
 function slImDietHTML() {
   const days = dietDaysSorted();
   const weeks = dietWeeksSorted();
   const remind = dietReminders(days, weeks);
   const remindCard = remind.length ? `
-    <section class="card" style="border-left:3px solid #A9752F">
+    <section class="card" style="border-left:3px solid var(--st-due-dot)">
       <div class="card-head"><h2>提醒</h2><span class="link">${I.info || ''}</span></div>
-      <ul style="margin:0;padding-left:18px;color:var(--muted-2);font-size:12.5px;line-height:1.9">
+      <ul style="margin:0;padding-left:18px;color:var(--ink-3);font-size:13px;line-height:1.85">
         ${remind.map(m => `<li>${esc(m)}</li>`).join('')}
       </ul>
     </section>` : '';
@@ -263,41 +254,41 @@ function slImDietHTML() {
     <section class="card">
       <div class="card-head"><h2>执行趋势</h2><span class="link">${days.length} 天 · ${weeks.length} 周</span></div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px">
-        ${wPts.length ? `<div><div class="chart-title"><h2 style="font-size:12.5px">晨重（kg）</h2><p>仅统计填了晨重的天；缺测不补</p></div><div class="chart-box" id="dietWeightChart" style="min-height:200px"></div></div>` : ''}
-        ${kPts.length ? `<div><div class="chart-title"><h2 style="font-size:12.5px">每日摄入中心值（kcal）</h2><p>仅统计估算了摄入的天；数值为估算</p></div><div class="chart-box" id="dietKcalChart" style="min-height:200px"></div></div>` : ''}
+        ${wPts.length ? `<div><div class="chart-title"><h2 style="font-size:13px">晨重（kg）</h2><p>仅统计填了晨重的天；缺测不补</p></div><div class="chart-box" id="dietWeightChart" style="min-height:200px"></div></div>` : ''}
+        ${kPts.length ? `<div><div class="chart-title"><h2 style="font-size:13px">每日摄入中心值（kcal）</h2><p>仅统计估算了摄入的天；数值为估算</p></div><div class="chart-box" id="dietKcalChart" style="min-height:200px"></div></div>` : ''}
       </div>
     </section>` : '';
 
   const dayRows = days.map(d => {
-    const comp = d.completeness ? `<span class="chip chip-sm">${esc(d.completeness)}</span>` : '<span style="color:var(--muted-3)">—</span>';
+    const comp = d.completeness ? `<span class="chip chip-sm">${esc(d.completeness)}</span>` : '<span style="color:var(--ink-4)">—</span>';
     const kcal = Number.isFinite(d.kcalCenter)
-      ? `${num(d.kcalCenter, 0)}${(Number.isFinite(d.kcalLow) && Number.isFinite(d.kcalHigh)) ? ` <small style="color:var(--muted-3)">(${num(d.kcalLow, 0)}–${num(d.kcalHigh, 0)})</small>` : ''}`
+      ? `${num(d.kcalCenter, 0)}${(Number.isFinite(d.kcalLow) && Number.isFinite(d.kcalHigh)) ? ` <small style="color:var(--ink-4)">(${num(d.kcalLow, 0)}–${num(d.kcalHigh, 0)})</small>` : ''}`
       : '—';
     const ank = [d.ankle, d.summary].filter(Boolean).join('；') || '—';
     return `<tr>
-      <td class="date">${esc(d.date)}</td>
-      <td class="num">${Number.isFinite(d.morningWeight) ? num(d.morningWeight, 1) + '<span style="color:var(--muted-3);font-size:9px"> kg</span>' : '—'}</td>
-      <td class="num">${kcal}</td>
-      <td>${comp}</td>
-      <td style="color:var(--muted-2)">${esc(ank)}</td>
+      <td class="date" data-label="日期">${esc(d.date)}</td>
+      <td class="num" data-label="晨重">${Number.isFinite(d.morningWeight) ? num(d.morningWeight, 1) + '<span style="color:var(--ink-4);font-size:12px"> kg</span>' : '—'}</td>
+      <td class="num" data-label="摄入中心">${kcal}</td>
+      <td data-label="完整度">${comp}</td>
+      <td data-label="活动 / 小结" style="color:var(--ink-3)">${esc(ank)}</td>
       <td class="act"><button data-act="diet-day-edit" data-id="${esc(d.id)}">编辑</button><button class="danger" data-act="diet-day-del" data-id="${esc(d.id)}">删除</button></td>
     </tr>`;
   }).join('');
   const dayCard = `
     <section class="card">
       <div class="card-head"><h2>每日记录</h2><span class="link">${days.length} 条</span></div>
-      ${!days.length ? `<div class="empty" style="display:flex;flex-direction:column;gap:12px;align-items:flex-start;padding:22px 6px">
-          <p style="margin:0;color:var(--muted)">还没有每日记录。每天花一分钟记：晨重、三餐与饮料份量、当天摄入估算和「完整度」。空白一律表示「未记录」，不等于没吃；没吃请写「未吃」。</p>
-          <button class="btn btn-primary" data-act="diet-day-add">${I.plus}记录今天</button>
+      ${!days.length ? `<div class="empty" style="display:flex;flex-direction:column;gap:12px;align-items:flex-start;padding:18px 6px">
+          <p style="margin:0;color:var(--ink-4)">还没有每日记录。每天花一分钟记：晨重、三餐与饮料份量、当天摄入估算和「完整度」。空白一律表示「未记录」，不等于没吃；没吃请写「未吃」。</p>
+          <button class="btn btn-ghost" data-act="diet-day-add">${I.plus}记录今天</button>
         </div>`
         : `<div class="table-wrap"><table class="data"><thead><tr><th>日期</th><th>晨重</th><th>摄入中心（范围）</th><th>完整度</th><th>活动 / 踝 / 小结</th><th></th></tr></thead><tbody>${dayRows}</tbody></table></div>
-           <p class="hint" style="margin-top:12px">「未记录」与「未吃」分开；运动热量不从摄入扣除。连续记录后趋势才有意义，单日涨跌不作为减餐依据。</p>`}
+           <p class="hint" style="margin-top:12px">「未记录」与「未吃」分开；运动热量不从摄入扣除。数据用于个人整理，不能替代医生解读。</p>`}
     </section>`;
 
   return { html: `${remindCard}${trendCard}${dayCard}`, wPts, kPts };
 }
 
-/* 每周复盘表（原 renderDiet 的 weekCard，抽出供「每周复盘」段复用） */
+/* 每周复盘表（body / review 段） */
 function slImWeekHTML() {
   const weeks = dietWeeksSorted();
   const weekRows = weeks.map(w => {
@@ -306,47 +297,74 @@ function slImWeekHTML() {
     const kcal = Number.isFinite(w.kcalCenter) ? num(w.kcalCenter, 0) + ' kcal' : '—';
     const cd = Number.isFinite(w.completeDays) ? num(w.completeDays, 0) + ' 天' : '—';
     return `<tr>
-      <td class="date">${esc(span)}${w.reviewDate ? `<small style="color:var(--muted-3);display:block">复盘 ${esc(w.reviewDate)}</small>` : ''}</td>
-      <td class="num">${wa}</td>
-      <td class="num">${cd}</td>
-      <td class="num">${kcal}</td>
-      <td style="color:var(--muted-2)">${esc(w.nextFocus || w.observeDiff || '—')}</td>
+      <td class="date" data-label="周起止">${esc(span)}${w.reviewDate ? `<small style="color:var(--ink-4);display:block">复盘 ${esc(w.reviewDate)}</small>` : ''}</td>
+      <td class="num" data-label="晨重均值">${wa}</td>
+      <td class="num" data-label="完整天数">${cd}</td>
+      <td class="num" data-label="平均摄入">${kcal}</td>
+      <td data-label="下周重点" style="color:var(--ink-3)">${esc(w.nextFocus || w.observeDiff || '—')}</td>
       <td class="act"><button data-act="diet-week-edit" data-id="${esc(w.id)}">编辑</button><button class="danger" data-act="diet-week-del" data-id="${esc(w.id)}">删除</button></td>
     </tr>`;
   }).join('');
   return `
     <section class="card">
       <div class="card-head"><h2>每周复盘</h2><span class="link">${weeks.length} 周</span></div>
-      ${!weeks.length ? `<div class="empty" style="display:flex;flex-direction:column;gap:12px;align-items:flex-start;padding:22px 6px">
-          <p style="margin:0;color:var(--muted)">还没有每周复盘。每 7 天填一次：晨重均值、完整饮食天数、平均摄入与踝部反应，以及下周只改进的一件事。连续 2–3 周数据较完整后再判断是否调整。</p>
-          <button class="btn btn-primary" data-act="diet-week-add">写第一份周复盘</button>
+      ${!weeks.length ? `<div class="empty" style="display:flex;flex-direction:column;gap:12px;align-items:flex-start;padding:18px 6px">
+          <p style="margin:0;color:var(--ink-4)">还没有每周复盘。每 7 天填一次：晨重均值、完整饮食天数、平均摄入与身体反应，以及下周只改进的一件事。</p>
+          <button class="btn btn-ghost" data-act="diet-week-add">写第一份周复盘</button>
         </div>`
         : `<div class="table-wrap"><table class="data"><thead><tr><th>周起止</th><th>晨重均值</th><th>完整饮食天数</th><th>平均摄入中心</th><th>下周重点</th><th></th></tr></thead><tbody>${weekRows}</tbody></table></div>`}
     </section>`;
 }
 
-/* 「体重与身体成分」段：原 renderWeight 主体 */
+function weightTagLabel(tag) {
+  if (tag === 'morning') return '晨重';
+  if (tag === 'device') return '设备';
+  if (tag === 'reported') return '自报';
+  if (tag === 'other') return '其他时段';
+  return '未标注';
+}
+
+/* 「体重」段（body / weight）：最近一条摘要 → 趋势图 → 围度/体成分 → 记录明细 → 折叠说明 */
 function slImWeightHTML() {
   const list = weightList();
-  const bl = baselineInfo();
-  const target = wtTarget();
+  const cur = list.at(-1);
+  const prev = list.length >= 2 ? list.at(-2) : null;
+  const diff = (cur && prev) ? cur.kg - prev.kg : null;
   const pg = paginate(list.slice().reverse(), 'weight');
-  return `
+
+  const summaryCard = cur
+    ? `<section class="card daily-latest">
+        <span class="dl-label">最近记录</span>
+        <span class="dl-main">${esc(cur.date)} · <b>${kg1(cur.kg)} kg</b>${diff !== null ? ` · 比上次 ${diff > 0 ? '+' : ''}${diff.toFixed(1)} kg` : ''}</span>
+        <span class="chip ${cur.tag === 'morning' ? 'green' : 'mute'} chip-sm">${weightTagLabel(cur.tag)}</span>
+      </section>`
+    : `<section class="card daily-latest"><span class="dl-main" style="color:var(--ink-4)">还没有体重记录。</span><button class="btn btn-ghost" data-act="weight-add">${I.plus}记录体重</button></section>`;
+
+  const chartCard = list.length ? `
     <section class="card chart-card">
       <div class="chart-head">
-        <div class="chart-title"><h2>体重趋势</h2><p>${list.length
-          ? `共 ${list.length} 条记录 / ${new Set(list.map(w => w.date)).size} 天　·　${target === null ? '未设长期目标' : '虚线为长期目标 ' + target.toFixed(1) + ' kg'}　·　线断开处为没有称重的时段`
-          : '还没有称重记录，记两次以上才画得出趋势'}</p></div>
-        <span class="chip ${bl.ok ? 'green' : 'amber'} chip-sm">${bl.ok ? '已建立晨重基线' : '基线待建立'}</span>
+        <div class="chart-title"><h2>体重趋势</h2><p>共 ${list.length} 条记录 / ${new Set(list.map(w => w.date)).size} 天　·　线断开处为没有称重的时段</p></div>
       </div>
       <div class="chart-box" id="weightChart"></div>
-    </section>
+    </section>` : `<section class="card">${emptyGuide({
+      icon: 'pulse',
+      title: '记下第一次体重后，这里会显示体重趋势。',
+      actions: `<button class="btn btn-ghost" data-act="weight-add">${I.plus}记录体重</button>`
+    })}</section>`;
 
+  const rulesHTML = `
+    <ul style="margin:0;padding-left:18px;color:var(--ink-3);font-size:13px;line-height:1.85">
+      ${((ARCHIVE.weight && ARCHIVE.weight.rules) || []).map(r => `<li>${esc(r)}</li>`).join('')}
+      <li>体重记录与饮食页的「每日晨重」各自独立，不自动合并覆盖。</li>
+      <li>数据用于个人整理，不能替代医生解读。</li>
+    </ul>`;
+
+  return `
+    ${summaryCard}
+    ${chartCard}
     ${bodyCardHTML()}
-
     ${compCardHTML()}
-
-    ${detailFold('weight', '记录明细', list.length, `
+    ${list.length ? detailFold('weight', '记录明细', list.length, `
       ${(() => {
         const kgs = list.map(w => w.kg).filter(Number.isFinite);
         const dates = list.map(w => w.date).filter(Boolean).sort();
@@ -362,114 +380,121 @@ function slImWeightHTML() {
           <thead><tr><th>日期</th><th>体重</th><th>条件</th><th>腰围</th><th>身体成分</th><th>备注</th><th></th></tr></thead>
           <tbody>
             ${pg.rows.map(w => `<tr>
-              <td class="date">${esc(w.date)}</td>
-              <td class="num">${kg1(w.kg)}<span style="color:var(--muted-3);font-size:9px;font-weight:400"> kg</span></td>
-              <td><span class="chip ${w.tag === 'morning' ? 'green' : 'mute'} chip-sm">${w.tag === 'morning' ? '晨重' : w.tag === 'device' ? '设备' : w.tag === 'reported' ? '自报' : '其他时段'}</span></td>
-              <td class="ref" style="text-align:left">${(() => { const b = bodyOf(w.date); return b && Number.isFinite(b.waist) ? num(b.waist) + ' cm' : '—'; })()}</td>
-              <td style="color:var(--muted);font-size:10.5px">${(() => { const parts = WEIGHT_METRICS.filter(m => weightMetricVal(w, m.k) !== null).map(m => `${m.label} ${num(weightMetricVal(w, m.k), m.dec)}${m.unit || ''}`); return parts.length ? parts.join('　') : '—'; })()}</td>
-              <td style="color:var(--muted);font-size:10.5px">${esc(w.note || '—')}</td>
+              <td class="date" data-label="日期">${esc(w.date)}</td>
+              <td class="num" data-label="体重">${kg1(w.kg)}<span style="color:var(--ink-4);font-size:12px;font-weight:400"> kg</span></td>
+              <td data-label="条件"><span class="chip ${w.tag === 'morning' ? 'green' : 'mute'} chip-sm">${weightTagLabel(w.tag)}</span></td>
+              <td class="ref" data-label="腰围" style="text-align:left">${(() => { const b = bodyOf(w.date); return b && Number.isFinite(b.waist) ? num(b.waist) + ' cm' : '—'; })()}</td>
+              <td data-label="身体成分" style="color:var(--ink-4);font-size:12px">${(() => { const parts = WEIGHT_METRICS.filter(m => weightMetricVal(w, m.k) !== null).map(m => `${m.label} ${num(weightMetricVal(w, m.k), m.dec)}${m.unit || ''}`); return parts.length ? parts.join('　') : '—'; })()}</td>
+              <td data-label="备注" style="color:var(--ink-4);font-size:12px">${esc(w.note || '—')}</td>
               <td class="act"><button data-act="weight-edit" data-id="${esc(w.id)}">编辑</button><button class="danger" data-act="weight-del" data-id="${esc(w.id)}">删除</button></td>
             </tr>`).join('')}
           </tbody>
         </table>
       </div>
       ${pagerHTML('weight', pg)}
-    `)}
-
-    <div class="grid-2">
-      <section class="card">
-        <div class="card-head"><h2>称重与记录规则</h2></div>
-        ${((ARCHIVE.weight && ARCHIVE.weight.rules) || []).map((r, i) => `<div class="task"><div class="task-body"><p class="task-text" style="font-size:12px">${i + 1}. ${esc(r)}</p></div></div>`).join('')}
-      </section>
-      <section class="card">
-        <div class="card-head"><h2>当前计划</h2><span class="chip amber chip-sm">建议值</span></div>
-        <div class="tl-row"><time>摄入</time><p>${esc((ARCHIVE.weight && ARCHIVE.weight.kcal) || '未记录')}</p></div>
-        <div class="tl-row"><time>阶段目标</time><p>${esc((ARCHIVE.weight && ARCHIVE.weight.stageTarget) || '未设')}</p></div>
-        <div class="tl-row"><time>复盘</time><p>2026-11-03 首次周复盘；11-10 至 11-17 复核趋势与热量预算</p></div>
-        <p class="hint" style="margin-top:10px">以上为自行复盘计划，未设置提醒；体重变化需结合实际记录与身体反应调整。</p>
-      </section>
-    </div>`;
+    `) : ''}
+    <section class="card">${detailFold('weight-rules', '称重与记录说明', rulesHTML)}</section>`;
 }
 
-/* 聚合页主渲染：按 ui.slImSeg 只渲染当前段；头部与分段 chip 常驻，动作按钮按段切换 */
-function renderWeight() {
-  const seg = SL_IM_SEGS.some(s => s.k === ui.slImSeg) ? ui.slImSeg : 'overview';
-  const segLabel = (SL_IM_SEGS.find(s => s.k === seg) || {}).label || '';
+/* ======================= 日常健康主渲染（027 §6） ======================= */
+function renderDaily() {
+  const seg = currentDailySeg();
+  const bodyTab = seg === 'body' ? currentBodyTab() : null;
+
   const actionsBySeg = {
-    overview: `<button class="btn btn-primary" data-act="weight-add">${I.plus}记录体重</button><button class="btn" data-act="diet-day-add">${I.plus}记录今天</button>`,
-    weight: `<button class="btn btn-primary" data-act="weight-add">${I.plus}记录体重</button>`,
-    diet: `<button class="btn btn-primary" data-act="diet-day-add">${I.plus}记录今天</button><button class="btn" data-act="diet-week-add">写周复盘</button>`,
-    review: `<button class="btn btn-primary" data-act="diet-week-add">写周复盘</button>`
+    body: bodyTab === 'diet'
+      ? `<button class="btn btn-ghost" data-act="diet-week-add">写周复盘</button><button class="btn btn-primary" data-act="diet-day-add">${I.plus}记录今天</button>`
+      : bodyTab === 'review'
+        ? `<button class="btn btn-primary" data-act="diet-week-add">${I.plus}写周复盘</button>`
+        : `<button class="btn btn-primary" data-act="weight-add">${I.plus}记录体重</button>`,
+    vitals: `<button class="btn btn-primary" data-act="vital-add">${I.plus}记录体征</button>`,
+    symptoms: `<button class="btn btn-primary" data-act="symptom-add">${I.plus}记录症状</button>`,
+    sleep: `<button class="btn btn-primary" data-act="sleep-import">${I.upload}导入设备数据</button>`
   };
 
-  setHead('SLIM　减重', '减重',
-    `体重管理统一入口　·　体重记录与饮食执行合并为一个大主题　·　当前：${segLabel}`,
-    actionsBySeg[seg] || '');
+  setHead('', '日常健康',
+    '体重与饮食、血压等体征、症状和睡眠的日常记录',
+    actionsBySeg[seg] || '', false);
 
   let bodyHTML = '';
-  let dietCharts = null;
-  if (seg === 'overview') bodyHTML = slImOverviewHTML();
-  else if (seg === 'weight') bodyHTML = slImWeightHTML();
-  else if (seg === 'diet') { const r = slImDietHTML(); bodyHTML = r.html; dietCharts = r; }
-  else bodyHTML = slImWeekHTML();
+  let postMount = null;
 
-  $('#view').innerHTML = `<div class="stack">${segChipsHTML(seg)}${bodyHTML}</div>`;
-
-  // 图表只在「体重与身体成分」段渲染，避免 host id 在无图表段重复
-  if (seg === 'weight') {
-    const list = weightList();
-    const target = wtTarget();
-    const wc = $('#weightChart');
-    if (wc) {
-      if (!list.length) {
-        wc.style.height = '';
-        wc.style.minHeight = '0';
-        wc.innerHTML = `<div class="empty" style="padding:26px 12px;color:var(--muted-3);text-align:center">还没有称重记录。点右上角「记录体重」记第一次，之后每天一条就能看出趋势。</div>`;
-      } else {
-        const pts = list.map(w => ({ date: w.date, value: w.kg }));
-        echartsChart(wc, {
-          series: [{ name: '体重', points: pts }],
-          unit: 'kg',
-          target: target,
-          gapDays: 10,
-          onePerDay: true,
-          height: window.innerWidth < 700 ? 220 : 260
-        });
-      }
+  if (seg === 'body') {
+    const innerChips = bodyTabChipsHTML(bodyTab);
+    if (bodyTab === 'diet') {
+      const r = slImDietHTML();
+      bodyHTML = innerChips + r.html;
+      postMount = () => {
+        if (r.wPts.length) { const h = $('#dietWeightChart'); if (h) echartsChart(h, { series: [{ name: '晨重', points: r.wPts }], unit: 'kg', height: 200 }); }
+        if (r.kPts.length) { const h = $('#dietKcalChart'); if (h) echartsChart(h, { series: [{ name: '摄入', points: r.kPts }], unit: 'kcal', height: 200 }); }
+      };
+    } else if (bodyTab === 'review') {
+      bodyHTML = innerChips + slImWeekHTML();
+    } else {
+      bodyHTML = innerChips + slImWeightHTML();
+      postMount = () => {
+        const list = weightList();
+        const wc = $('#weightChart');
+        if (wc && list.length) {
+          echartsChart(wc, {
+            series: [{ name: '体重', points: list.map(w => ({ date: w.date, value: w.kg })) }],
+            unit: 'kg',
+            gapDays: 10,
+            onePerDay: true,
+            height: window.innerWidth < 700 ? 220 : 260
+          });
+        }
+        const bc = $('#bodyChart');
+        if (bc) paintBodyChart(bc, bodyList());
+        paintCompChart();
+      };
     }
-    const bc = $('#bodyChart');
-    if (bc) paintBodyChart(bc, bodyList());
-    paintCompChart();
-  } else if (seg === 'diet' && dietCharts) {
-    if (dietCharts.wPts.length) { const host = $('#dietWeightChart'); if (host) echartsChart(host, { series: [{ name: '晨重', points: dietCharts.wPts }], unit: 'kg', height: 200 }); }
-    if (dietCharts.kPts.length) { const host = $('#dietKcalChart'); if (host) echartsChart(host, { series: [{ name: '摄入', points: dietCharts.kPts }], unit: 'kcal', height: 200 }); }
+  } else if (seg === 'vitals') {
+    const r = buildVitalsSeg();
+    bodyHTML = r.html;
+    postMount = r.mount;
+  } else if (seg === 'symptoms') {
+    bodyHTML = buildSymptomsSeg();
+  } else {
+    const r = buildSleepSeg();
+    bodyHTML = r.html;
+    postMount = r.mount;
   }
+
+  $('#view').innerHTML = `<div class="stack">${dailySegBarHTML(seg)}${bodyHTML}</div>`;
+  if (postMount) postMount();
 }
 
-/* ======================= 渲染：生命体征 ======================= */
+/* 兼容旧回调入口：增删改后统一刷新当前日常健康分段 */
+function renderWeight() { return renderDaily(); }
+function renderVitals() { return renderDaily(); }
+function renderSleep() { return renderDaily(); }
+function renderSymptoms() { return renderDaily(); }
+function renderDiet() { return renderDaily(); }
+
+/* ======================= 分段：血压等体征 ======================= */
 /* 单条记录把异常项标红（↑偏高 / ↓偏低），正常保持本色；参考区间见 VITAL_RANGES。 */
 function vitalFlagText(k, v, rec) {
   const f = vitalFlag(k, v, rec);
   return f === 'H' ? '偏高' : f === 'L' ? '偏低' : f === 'N' ? '正常' : '';
 }
 
-function renderVitals() {
+function buildVitalsSeg() {
   const list = vitalsSorted();
-  setHead('VITALS　生命体征', '生命体征',
-    '血压 / 心率 / 体温 / 血氧 / 血糖，按日记录并可看趋势',
-    `<button class="btn btn-primary" data-act="vital-add">${I.plus}记录体征</button>`);
+  const noteHTML = `<p class="hint" style="margin:0">参考区间（成人静息，仅供观察）：血压 90–139 / 60–89 mmHg、心率 60–100 次/分、体温 36.0–37.3 ℃、血氧 95–100 %、空腹血糖 3.9–6.1 mmol/L。数据用于个人整理，不能替代医生解读。</p>`;
 
   if (!list.length) {
-    $('#view').innerHTML = `
-      <section class="card">
-        <div class="card-head"><h2>还没有体征记录</h2><span class="link">0 条</span></div>
-        <div class="empty" style="display:flex;flex-direction:column;gap:12px;align-items:flex-start;padding:22px 6px">
-          <p style="margin:0;color:var(--muted)">血压、心率、体温、血氧、血糖都可以在这里记。一次测了哪几项就填哪几项，之后能看到走势，超出参考范围的会标红。</p>
-          <button class="btn btn-primary" data-act="vital-add">${I.plus}记录第一组体征</button>
-        </div>
-        <p class="hint">参考区间（成人静息）：血压 90–139 / 60–89 mmHg、心率 60–100 次/分、体温 36.0–37.3 ℃、血氧 95–100 %、空腹血糖 3.9–6.1 mmol/L。仅供观察，不替代医生判断。</p>
-      </section>`;
-    return;
+    return {
+      html: `
+        <section class="card">${emptyGuide({
+          icon: 'pulse',
+          title: '还没有体征记录',
+          desc: '一次测了哪几项就填哪几项。记录后可查看趋势，超出一般参考范围的数值会标示。',
+          actions: `<button class="btn btn-ghost" data-act="vital-add">${I.plus}记录体征</button>`
+        })}</section>
+        <section class="card">${detailFold('vitals-note', '参考区间与说明（仅供观察）', noteHTML)}</section>`,
+      mount: null
+    };
   }
 
   // 当前选择的指标没有数据，就自动切到第一个有数据的指标
@@ -483,18 +508,18 @@ function renderVitals() {
     const m = VITAL_METRICS.find(x => x.k === k);
     const rec = latestVitalOf(k);
     if (!rec) {
-      return `<div style="border:1px dashed var(--line-3);border-radius:10px;padding:12px 14px">
-        <div style="font-size:10px;letter-spacing:.08em;color:var(--muted-2)">${m.label}</div>
-        <div style="font:600 18px/1.25 var(--serif);margin-top:6px;color:var(--muted-3)">—</div>
-        <div style="font-size:10px;color:var(--muted-3);margin-top:4px">未记录</div></div>`;
+      return `<div class="vital-tile is-empty">
+        <div class="vt-k">${m.label}</div>
+        <div class="vt-v">—</div>
+        <div class="vt-s">未记录</div></div>`;
     }
     const v = rec[k];
     const f = vitalFlag(k, v, rec);
     const bad = f === 'H' || f === 'L';
-    return `<div style="border:1px solid var(--line-2);border-radius:10px;padding:12px 14px">
-      <div style="font-size:10px;letter-spacing:.08em;color:var(--muted-2)">${m.label}</div>
-      <div style="font:600 20px/1.25 var(--serif);margin-top:6px;color:${bad ? '#B4553F' : 'inherit'}">${num(v, m.dec)}<span style="font-size:10px;font-weight:400;color:var(--muted-3)"> ${m.unit}</span></div>
-      <div style="font-size:10px;color:${bad ? '#B4553F' : 'var(--muted-3)'};margin-top:4px">${esc(rec.date)}${bad ? ' · ' + vitalFlagText(k, v, rec) : ''}</div>
+    return `<div class="vital-tile">
+      <div class="vt-k">${m.label}</div>
+      <div class="vt-v${bad ? ' is-bad' : ''}">${num(v, m.dec)}<small> ${m.unit}</small></div>
+      <div class="vt-s${bad ? ' is-bad' : ''}">${esc(rec.date)}${bad ? ' · ' + vitalFlagText(k, v, rec) : ''}</div>
     </div>`;
   };
 
@@ -506,24 +531,24 @@ function renderVitals() {
   const bpBad = bpRec && (
     ['H', 'L'].includes(vitalFlag('systolic', bpRec.systolic, bpRec)) ||
     ['H', 'L'].includes(vitalFlag('diastolic', bpRec.diastolic, bpRec)));
-  const bpTile = bpRec ? `<div style="border:1px solid var(--line-2);border-radius:10px;padding:12px 14px">
-      <div style="font-size:10px;letter-spacing:.08em;color:var(--muted-2)">血压</div>
-      <div style="font:600 20px/1.25 var(--serif);margin-top:6px;color:${bpBad ? '#B4553F' : 'inherit'}">${Number.isFinite(bpRec.systolic) ? bpRec.systolic : '—'}/${Number.isFinite(bpRec.diastolic) ? bpRec.diastolic : '—'}<span style="font-size:10px;font-weight:400;color:var(--muted-3)"> mmHg</span></div>
-      <div style="font-size:10px;color:${bpBad ? '#B4553F' : 'var(--muted-3)'};margin-top:4px">${esc(bpRec.date)}${bpBad ? ' · 超出参考' : ''}</div>
-    </div>` : `<div style="border:1px dashed var(--line-3);border-radius:10px;padding:12px 14px">
-      <div style="font-size:10px;letter-spacing:.08em;color:var(--muted-2)">血压</div>
-      <div style="font:600 18px/1.25 var(--serif);margin-top:6px;color:var(--muted-3)">—</div>
-      <div style="font-size:10px;color:var(--muted-3);margin-top:4px">未记录</div></div>`;
+  const bpTile = bpRec ? `<div class="vital-tile">
+      <div class="vt-k">血压</div>
+      <div class="vt-v${bpBad ? ' is-bad' : ''}">${Number.isFinite(bpRec.systolic) ? bpRec.systolic : '—'}/${Number.isFinite(bpRec.diastolic) ? bpRec.diastolic : '—'}<small> mmHg</small></div>
+      <div class="vt-s${bpBad ? ' is-bad' : ''}">${esc(bpRec.date)}${bpBad ? ' · 超出参考' : ''}</div>
+    </div>` : `<div class="vital-tile is-empty">
+      <div class="vt-k">血压</div>
+      <div class="vt-v">—</div>
+      <div class="vt-s">未记录</div></div>`;
 
   const rows = list.slice().reverse().map(v => {
-    const cell = (k) => {
+    const cell = (k, label) => {
       const m = VITAL_METRICS.find(x => x.k === k);
       const val = v[k];
-      if (!Number.isFinite(val)) return `<td class="num" style="color:var(--muted-3)">—</td>`;
+      if (!Number.isFinite(val)) return `<td class="num" data-label="${label}" style="color:var(--ink-4)">—</td>`;
       const f = vitalFlag(k, val, v);
       const bad = f === 'H' || f === 'L';
       const arrow = f === 'H' ? '↑' : f === 'L' ? '↓' : '';
-      return `<td class="num" style="color:${bad ? '#B4553F' : 'inherit'};font-weight:${bad ? 600 : 400}">${num(val, m.dec)}${arrow ? ` <span style="font-size:9px">${arrow}</span>` : ''}</td>`;
+      return `<td class="num" data-label="${label}" style="color:${bad ? 'var(--st-abnormal-fg)' : 'inherit'};font-weight:${bad ? 600 : 400}">${num(val, m.dec)}${arrow ? ` <span style="font-size:11px">${arrow}</span>` : ''}</td>`;
     };
     const bp = (Number.isFinite(v.systolic) || Number.isFinite(v.diastolic))
       ? `${Number.isFinite(v.systolic) ? v.systolic : '—'}/${Number.isFinite(v.diastolic) ? v.diastolic : '—'}`
@@ -531,96 +556,97 @@ function renderVitals() {
     const bpRowBad = ['H', 'L'].includes(vitalFlag('systolic', v.systolic, v)) || ['H', 'L'].includes(vitalFlag('diastolic', v.diastolic, v));
     const glucoseTagTxt = Number.isFinite(v.glucose) ? (GLUCOSE_TAGS.find(t => t[0] === v.glucoseTag) || ['', ''])[1] : '';
     return `<tr>
-      <td class="date">${esc(v.date)}</td>
-      <td class="num" style="color:${bpRowBad ? '#B4553F' : 'inherit'};font-weight:${bpRowBad ? 600 : 400}">${bp}</td>
-      ${cell('pulse')}
-      ${cell('temperature')}
-      ${cell('spo2')}
-      <td class="num" style="color:${['H', 'L'].includes(vitalFlag('glucose', v.glucose, v)) ? '#B4553F' : 'inherit'}">${Number.isFinite(v.glucose) ? num(v.glucose, 1) + (glucoseTagTxt ? `<span style="font-size:9px;color:var(--muted-3)"> ${glucoseTagTxt}</span>` : '') : '<span style="color:var(--muted-3)">—</span>'}</td>
-      <td style="color:var(--muted);font-size:10.5px">${esc(v.note || '—')}</td>
+      <td class="date" data-label="日期">${esc(v.date)}</td>
+      <td class="num" data-label="血压" style="color:${bpRowBad ? 'var(--st-abnormal-fg)' : 'inherit'};font-weight:${bpRowBad ? 600 : 400}">${bp}</td>
+      ${cell('pulse', '心率')}
+      ${cell('temperature', '体温')}
+      ${cell('spo2', '血氧')}
+      <td class="num" data-label="血糖" style="color:${['H', 'L'].includes(vitalFlag('glucose', v.glucose, v)) ? 'var(--st-abnormal-fg)' : 'inherit'}">${Number.isFinite(v.glucose) ? num(v.glucose, 1) + (glucoseTagTxt ? `<span style="font-size:11px;color:var(--ink-4)"> ${glucoseTagTxt}</span>` : '') : '<span style="color:var(--ink-4)">—</span>'}</td>
+      <td data-label="备注" style="color:var(--ink-4);font-size:12px">${esc(v.note || '—')}</td>
       <td class="act"><button data-act="vital-edit" data-id="${esc(v.id)}">编辑</button><button class="danger" data-act="vital-del" data-id="${esc(v.id)}">删除</button></td>
     </tr>`;
   }).join('');
 
-  $('#view').innerHTML = `
-    <div class="stack">
-      <section class="card">
-        <div class="card-head"><h2>最近一次</h2><span class="link">按最近记录</span></div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px">
-          ${bpTile}
-          ${metricTile('pulse')}
-          ${metricTile('temperature')}
-          ${metricTile('spo2')}
-          ${metricTile('glucose')}
-        </div>
-      </section>
+  const html = `
+    <section class="card">
+      <div class="card-head"><h2>最近一次</h2><span class="link">按最近记录</span></div>
+      <div class="vital-grid">
+        ${bpTile}
+        ${metricTile('pulse')}
+        ${metricTile('temperature')}
+        ${metricTile('spo2')}
+        ${metricTile('glucose')}
+      </div>
+    </section>
 
-      <section class="card chart-card">
-        <div class="chart-head">
-          <div class="chart-title"><h2>${metric.label}趋势</h2><p>共 ${vitalPoints(metric.k).length} 条记录　·　阴影为一般参考区间，越界点标红</p></div>
-          <div class="chart-tools"><label class="select"><select id="vitalMetricSelect">${VITAL_METRICS.map(m => `<option value="${m.k}" ${m.k === ui.vitalMetric ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label></div>
-        </div>
-        <div class="chart-box" id="vitalsChart"></div>
-      </section>
+    <section class="card chart-card">
+      <div class="chart-head">
+        <div class="chart-title"><h2>${metric.label}趋势</h2><p>共 ${vitalPoints(metric.k).length} 条记录　·　底色为一般参考区间（仅供观察）</p></div>
+        <div class="chart-tools"><label class="select"><select id="vitalMetricSelect" aria-label="选择体征指标">${VITAL_METRICS.map(m => `<option value="${m.k}" ${m.k === ui.vitalMetric ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label></div>
+      </div>
+      <div class="chart-box" id="vitalsChart"></div>
+    </section>
 
-      ${detailFold('vitals', '记录明细', list.length, `
-        <div class="table-wrap">
-          <table class="data">
-            <thead><tr><th>日期</th><th>血压</th><th>心率</th><th>体温</th><th>血氧</th><th>血糖</th><th>备注</th><th></th></tr></thead>
-            <tbody>${rows}</tbody>
-          </table>
-        </div>
-      `)}
-    </div>`;
+    ${detailFold('vitals', '记录明细', list.length, `
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th>日期</th><th>血压</th><th>心率</th><th>体温</th><th>血氧</th><th>血糖</th><th>备注</th><th></th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    `)}
 
-  const sel = $('#vitalMetricSelect');
-  if (sel) sel.addEventListener('change', () => { ui.vitalMetric = sel.value; renderVitals(); });
+    <section class="card">${detailFold('vitals-note', '参考区间与说明（仅供观察）', noteHTML)}</section>`;
 
-  const host = $('#vitalsChart');
-  if (host) {
-    const pts = vitalPoints(metric.k);
-    if (!pts.length) {
-      host.innerHTML = '<div class="empty">这项还没有记录</div>';
-    } else {
-      let low = null, high = null;
-      if (metric.k === 'glucose') {
-        const lastRec = pts[pts.length - 1].rec;
-        [low, high] = vitalRange('glucose', lastRec);
+  const mount = () => {
+    const sel = $('#vitalMetricSelect');
+    if (sel) sel.addEventListener('change', () => { ui.vitalMetric = sel.value; renderDaily(); });
+    const host = $('#vitalsChart');
+    if (host) {
+      const pts = vitalPoints(metric.k);
+      if (!pts.length) {
+        host.innerHTML = '<div class="empty">这项还没有记录</div>';
       } else {
-        [low, high] = vitalRange(metric.k);
+        let low = null, high = null;
+        if (metric.k === 'glucose') {
+          const lastRec = pts[pts.length - 1].rec;
+          [low, high] = vitalRange('glucose', lastRec);
+        } else {
+          [low, high] = vitalRange(metric.k);
+        }
+        echartsChart(host, {
+          series: [{ name: metric.label, points: pts.map(p => ({ date: p.date, value: p.value })) }],
+          low, high, unit: metric.unit,
+          height: window.innerWidth < 700 ? 220 : 260
+        });
       }
-      echartsChart(host, {
-        series: [{ name: metric.label, points: pts.map(p => ({ date: p.date, value: p.value })) }],
-        low, high, unit: metric.unit,
-        height: window.innerWidth < 700 ? 220 : 260
-      });
     }
-  }
+  };
+  return { html, mount };
 }
 
-/* ======================= 渲染：睡眠 ======================= */
+/* ======================= 分段：睡眠 ======================= */
 function sleepMetricPoints() {
   return sleepLogs.filter(s => Number.isFinite(s.hours))
     .slice().sort((a, b) => a.date.localeCompare(b.date))
     .map(s => ({ date: s.date, value: Math.round(s.hours * 10) / 10 }));
 }
-function renderSleep() {
+function buildSleepSeg() {
   const list = sleepLogsSorted();
-  setHead('SLEEP　睡眠', '睡眠',
-    '小米手环睡眠汇总，一天一条；导入后按日看时长趋势',
-    `<button class="btn btn-primary" data-act="sleep-import">${I.upload}导入设备数据</button>`);
+  const noteHTML = `<p class="hint" style="margin:0">支持小米运动健康导出的睡眠汇总 CSV（*_hlth_center_aggregated_fitness_data.csv）。数据仅在本机解析，7–9 小时为成人一般参考区间，仅供参考，不能替代医生解读。</p>`;
 
   if (!list.length) {
-    $('#view').innerHTML = `
-      <section class="card">
-        <div class="card-head"><h2>还没有睡眠记录</h2><span class="link">0 条</span></div>
-        <div class="empty" style="display:flex;flex-direction:column;gap:12px;align-items:flex-start;padding:22px 6px">
-          <p style="margin:0;color:var(--muted)">从小米运动健康 App 导出睡眠 CSV，在这里导入后，能按天看睡眠时长走势。数据只在本机解析，不上传。</p>
-          <button class="btn btn-primary" data-act="sleep-import">${I.upload}导入设备数据</button>
-        </div>
-        <p class="hint">支持文件：小米运动健康导出的「*_hlth_center_aggregated_fitness_data.csv」（睡眠汇总）。</p>
-      </section>`;
-    return;
+    return {
+      html: `
+        <section class="card">${emptyGuide({
+          icon: 'clock',
+          title: '还没有睡眠记录',
+          desc: '还没有睡眠记录。可以用设备导入，也可以手动补一次。',
+          actions: `<button class="btn btn-ghost" data-act="go" data-to="me?sec=device">${I.upload}导入设备数据</button>`
+        })}</section>
+        <section class="card">${detailFold('sleep-note', '睡眠记录说明', noteHTML)}</section>`,
+      mount: null
+    };
   }
 
   const withH = list.filter(s => Number.isFinite(s.hours));
@@ -634,12 +660,12 @@ function renderSleep() {
 
   const pgSleep = paginate(list, 'sleep');
   const rows = pgSleep.rows.map(s => `<tr>
-      <td class="date">${esc(s.date)}</td>
-      <td class="num">${Number.isFinite(s.hours) ? num(s.hours, 1) + '<span style="color:var(--muted-3);font-size:9px"> h</span>' : '<span style="color:var(--muted-3)">—</span>'}</td>
-      <td class="ref" style="text-align:left">${Number.isFinite(s.minutes) ? Math.round(s.minutes) + ' 分钟' : '—'}</td>
-      <td class="num">${Number.isFinite(s.score) ? s.score : '<span style="color:var(--muted-3)">—</span>'}</td>
-      <td style="color:var(--muted);font-size:10.5px">${esc([s.bedtime, s.wake].filter(Boolean).join(' → ') || '—')}</td>
-      <td style="color:var(--muted);font-size:10.5px">${esc(s.note || (s.source === 'mi-band' ? '小米手环' : '—'))}</td>
+      <td class="date" data-label="日期">${esc(s.date)}</td>
+      <td class="num" data-label="睡眠时长">${Number.isFinite(s.hours) ? num(s.hours, 1) + '<span style="color:var(--ink-4);font-size:12px"> h</span>' : '<span style="color:var(--ink-4)">—</span>'}</td>
+      <td class="ref" data-label="折算" style="text-align:left">${Number.isFinite(s.minutes) ? Math.round(s.minutes) + ' 分钟' : '—'}</td>
+      <td class="num" data-label="评分">${Number.isFinite(s.score) ? s.score : '<span style="color:var(--ink-4)">—</span>'}</td>
+      <td data-label="入睡/起床" style="color:var(--ink-4);font-size:12px">${esc([s.bedtime, s.wake].filter(Boolean).join(' → ') || '—')}</td>
+      <td data-label="来源" style="color:var(--ink-4);font-size:12px">${esc(s.note || (s.source === 'mi-band' ? '小米手环' : '—'))}</td>
       <td class="act"><button class="danger" data-act="sleep-del" data-id="${esc(s.id)}">删除</button></td>
     </tr>`).join('');
 
@@ -655,80 +681,79 @@ function renderSleep() {
   })();
 
   const tiles = `
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px">
-      <div style="border:1px solid var(--line-2);border-radius:10px;padding:12px 14px">
-        <div style="font-size:10px;letter-spacing:.08em;color:var(--muted-2)">最近一晚</div>
-        <div style="font:600 20px/1.25 var(--serif);margin-top:6px">${last ? num(last.hours, 1) : '—'}<span style="font-size:10px;font-weight:400;color:var(--muted-3)"> h</span></div>
-        <div style="font-size:10px;color:var(--muted-3);margin-top:4px">${last ? esc(last.date) : '未记录'}</div>
+    <div class="vital-grid">
+      <div class="vital-tile">
+        <div class="vt-k">最近一晚</div>
+        <div class="vt-v">${last ? num(last.hours, 1) : '—'}<small> h</small></div>
+        <div class="vt-s">${last ? esc(last.date) : '未记录'}</div>
       </div>
-      <div style="border:1px solid var(--line-2);border-radius:10px;padding:12px 14px">
-        <div style="font-size:10px;letter-spacing:.08em;color:var(--muted-2)">近 7 天均值</div>
-        <div style="font:600 20px/1.25 var(--serif);margin-top:6px">${avg7.h != null ? num(avg7.h, 1) : '—'}<span style="font-size:10px;font-weight:400;color:var(--muted-3)"> h</span></div>
-        <div style="font-size:10px;color:var(--muted-3);margin-top:4px">${avg7.n ? avg7.n + ' 晚' : '近 7 天无记录'}</div>
+      <div class="vital-tile">
+        <div class="vt-k">近 7 天均值</div>
+        <div class="vt-v">${avg7.h != null ? num(avg7.h, 1) : '—'}<small> h</small></div>
+        <div class="vt-s">${avg7.n ? avg7.n + ' 晚' : '近 7 天无记录'}</div>
       </div>
-      <div style="border:1px solid var(--line-2);border-radius:10px;padding:12px 14px">
-        <div style="font-size:10px;letter-spacing:.08em;color:var(--muted-2)">最近睡眠评分</div>
-        <div style="font:600 20px/1.25 var(--serif);margin-top:6px">${lastScore != null ? lastScore : '—'}</div>
-        <div style="font-size:10px;color:var(--muted-3);margin-top:4px">${lastScore != null ? '设备自评' : '设备未提供'}</div>
+      <div class="vital-tile">
+        <div class="vt-k">最近睡眠评分</div>
+        <div class="vt-v">${lastScore != null ? lastScore : '—'}</div>
+        <div class="vt-s">${lastScore != null ? '设备自评' : '设备未提供'}</div>
       </div>
     </div>`;
 
-  $('#view').innerHTML = `
-    <div class="stack">
-      <section class="card">
-        <div class="card-head"><h2>最近睡眠</h2><span class="link">按最近记录</span></div>
-        ${tiles}
-      </section>
-      <section class="card chart-card">
-        <div class="chart-head">
-          <div class="chart-title"><h2>睡眠时长趋势</h2><p>共 ${withH.length} 条记录　·　阴影为 7–9 小时一般参考区间</p></div>
-        </div>
-        <div class="chart-box" id="sleepChart"></div>
-      </section>
-      ${detailFold('sleep', '记录明细', list.length, `
-        ${sleepStats}
-        <div class="table-wrap">
-          <table class="data">
-            <thead><tr><th>日期</th><th>睡眠时长</th><th>折算</th><th>评分</th><th>入睡/起床</th><th>来源</th><th></th></tr></thead>
-            <tbody>${rows}</tbody>
-          </table>
-        </div>
-        ${pagerHTML('sleep', pgSleep)}
-      `)}
-    </div>`;
+  const html = `
+    <section class="card">
+      <div class="card-head"><h2>最近睡眠</h2><span class="link">按最近记录</span></div>
+      ${tiles}
+    </section>
+    <section class="card chart-card">
+      <div class="chart-head">
+        <div class="chart-title"><h2>睡眠时长趋势</h2><p>共 ${withH.length} 条记录　·　底色为 7–9 小时一般参考区间</p></div>
+      </div>
+      <div class="chart-box" id="sleepChart"></div>
+    </section>
+    ${detailFold('sleep', '记录明细', list.length, `
+      ${sleepStats}
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th>日期</th><th>睡眠时长</th><th>折算</th><th>评分</th><th>入睡/起床</th><th>来源</th><th></th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+      ${pagerHTML('sleep', pgSleep)}
+    `)}
+    <section class="card">${detailFold('sleep-note', '睡眠记录说明', noteHTML)}</section>`;
 
-  const host = $('#sleepChart');
-  if (host) {
-    const pts = sleepMetricPoints();
-    if (!pts.length) host.innerHTML = '<div class="empty">这项还没有记录</div>';
-    else echartsChart(host, {
-      series: [{ name: '睡眠时长', points: pts }],
-      low: 7, high: 9, unit: 'h',
-      height: window.innerWidth < 700 ? 220 : 260
-    });
-  }
+  const mount = () => {
+    const host = $('#sleepChart');
+    if (host) {
+      const pts = sleepMetricPoints();
+      if (!pts.length) host.innerHTML = '<div class="empty">这项还没有记录</div>';
+      else echartsChart(host, {
+        series: [{ name: '睡眠时长', points: pts }],
+        low: 7, high: 9, unit: 'h',
+        height: window.innerWidth < 700 ? 220 : 260
+      });
+    }
+  };
+  return { html, mount };
 }
 
-/* ======================= 渲染：症状日记 ======================= */
-function renderSymptoms() {
+/* ======================= 分段：症状日记 ======================= */
+function buildSymptomsSeg() {
   const all = symptomsSorted();
-  setHead('SYMPTOMS　症状日记', '症状日记',
-    '按日记录干眼、鼻炎、踝痛等主观不适，可按部位回看变化',
-    `<button class="btn btn-primary" data-act="symptom-add">${I.plus}记录症状</button>`);
+  const noteHTML = `<p class="hint" style="margin:0">程度为自评分 1–10（1 很轻、10 难以忍受）。记录的是主观感受，不能替代医生诊断；若症状持续或加重，请就医。</p>`;
 
   if (!all.length) {
-    $('#view').innerHTML = `
-      <section class="card">
-        <div class="card-head"><h2>还没有症状记录</h2><span class="link">0 条</span></div>
-        <div class="empty" style="display:flex;flex-direction:column;gap:12px;align-items:flex-start;padding:22px 6px">
-          <p style="margin:0;color:var(--muted)">干眼、鼻炎、踝痛这类主观不适，都可以在这里按日记一条：部位、程度、诱因、备注。之后能按部位筛出来看有没有变化，不必为每个病单独建页。</p>
-          <button class="btn btn-primary" data-act="symptom-add">${I.plus}记录第一条症状</button>
-        </div>
-        <p class="hint">记录的是你的主观感受，不是诊断；程度 1–10 为自评分（1 很轻、10 难以忍受），仅作自我观察，不替代医生判断。</p>
-      </section>`;
-    return;
+    return `
+      <section class="card">${emptyGuide({
+        icon: 'info',
+        title: '还没有症状记录',
+        desc: '哪里不舒服、多久了，写一句就够。之后可按部位回看变化。',
+        actions: `<button class="btn btn-ghost" data-act="symptom-add">${I.plus}记录症状</button>`
+      })}</section>
+      <section class="card">${detailFold('sym-note', '症状记录说明', noteHTML)}</section>`;
   }
 
+  const last = all[0];
   const parts = symptomParts();
   if (ui.symptomTheme && !parts.includes(ui.symptomTheme)) ui.symptomTheme = '';
   const list = ui.symptomTheme ? all.filter(s => s.part === ui.symptomTheme) : all;
@@ -738,36 +763,38 @@ function renderSymptoms() {
     const sev = severityMeta(s.severity);
     const sevCell = sev.n != null
       ? `<span class="chip chip-sm ${sev.tone}">${sev.label} ${sev.n}/10</span>`
-      : '<span style="color:var(--muted-3)">—</span>';
+      : '<span style="color:var(--ink-4)">—</span>';
     return `<tr>
-      <td class="date">${esc(s.date)}</td>
-      <td><b>${esc(s.part)}</b></td>
-      <td>${sevCell}</td>
-      <td style="color:var(--muted-2)">${esc(s.trigger || '—')}</td>
-      <td style="color:var(--muted-2)">${esc(s.note || '—')}</td>
+      <td class="date" data-label="日期">${esc(s.date)}</td>
+      <td data-label="部位 / 主题"><b>${esc(s.part)}</b></td>
+      <td data-label="程度">${sevCell}</td>
+      <td data-label="诱因" style="color:var(--ink-3)">${esc(s.trigger || '—')}</td>
+      <td data-label="备注" style="color:var(--ink-3)">${esc(s.note || '—')}</td>
       <td class="act"><button data-act="symptom-edit" data-id="${esc(s.id)}">编辑</button><button class="danger" data-act="symptom-del" data-id="${esc(s.id)}">删除</button></td>
     </tr>`;
   }).join('');
 
-  $('#view').innerHTML = `
-    <div class="stack">
-      <div class="filter-row">
-        ${filters.map(([k, label, n]) => `<button class="filter-chip ${ui.symptomTheme === k ? 'on' : ''}" data-act="symptom-filter" data-k="${esc(k)}">${esc(label)} ${n}</button>`).join('')}
+  return `
+    <section class="card daily-latest">
+      <span class="dl-label">最近记录</span>
+      <span class="dl-main">${esc(last.date)} · <b>${esc(last.part)}</b>${last.note ? ' · ' + esc(last.note) : ''}</span>
+    </section>
+    <div class="filter-row">
+      ${filters.map(([k, label, n]) => `<button class="filter-chip ${ui.symptomTheme === k ? 'on' : ''}" data-act="symptom-filter" data-k="${esc(k)}">${esc(label)} ${n}</button>`).join('')}
+    </div>
+    <section class="card">
+      <div class="card-head"><h2>${ui.symptomTheme ? esc(ui.symptomTheme) : '全部症状'}</h2><span class="link">${list.length} 条</span></div>
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th>日期</th><th>部位 / 主题</th><th>程度</th><th>诱因</th><th>备注</th><th></th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
       </div>
-      <section class="card">
-        <div class="card-head"><h2>${ui.symptomTheme ? esc(ui.symptomTheme) : '全部症状'}</h2><span class="link">${list.length} 条</span></div>
-        <div class="table-wrap">
-          <table class="data">
-            <thead><tr><th>日期</th><th>部位 / 主题</th><th>程度</th><th>诱因</th><th>备注</th><th></th></tr></thead>
-            <tbody>${rows}</tbody>
-          </table>
-        </div>
-        <p class="hint" style="margin-top:12px">程度为自评分 1–10（1 很轻、10 难以忍受）。记录只是自我观察，不能替代诊断；若症状持续或加重，请就医。</p>
-      </section>
-    </div>`;
+    </section>
+    <section class="card">${detailFold('sym-note', '症状记录说明', noteHTML)}</section>`;
 }
 
-/* ======================= 渲染：减重执行（每日记录 / 每周复盘） ======================= */
+/* ======================= 减重执行辅助函数 ======================= */
 function dietTrendPoints(key) {
   return dietDaysSorted()
     .filter(d => Number.isFinite(d[key]) && d[key] > 0)
@@ -787,12 +814,6 @@ function dietReminders(days, weeks) {
   if (!weeks.length) msgs.push('还没有每周复盘——每 7 天填一次，回看晨重均值与平均摄入。');
   return msgs;
 }
-function renderDiet() {
-  /* 兼容旧调用点与旧 #/diet 链接：统一切到「减重」聚合页的「饮食执行」段渲染。
-     每日记录 / 周复盘的增删改保存后都走这里，确保改完能在饮食执行段看到结果。 */
-  if (ui.slImSeg !== 'diet') ui.slImSeg = 'diet';
-  renderWeight();
-}
 
 /* ---------- 每日记录表单 ---------- */
 const DIET_DAY_NUMS = ['morningWeight', 'waist', 'sleep', 'kcalCenter', 'kcalLow', 'kcalHigh', 'budget'];
@@ -803,20 +824,20 @@ function dietDayFormHTML(rec, presetDate) {
     <form id="dietDayForm" data-id="${rec ? esc(rec.id) : ''}">
       <div class="form-grid">
         <div class="field"><label>日期 <b>*</b></label><input type="date" name="date" value="${esc(r.date)}" required></div>
-        <div class="field"><label>标准晨重 <small style="color:var(--muted-3);font-weight:400">kg</small></label><input type="number" step="0.1" min="0" name="morningWeight" value="${r.morningWeight ?? ''}" placeholder="晨起排尿后、进食前、同秤"></div>
+        <div class="field"><label>标准晨重 <small style="color:var(--ink-4);font-weight:400">kg</small></label><input type="number" step="0.1" min="0" name="morningWeight" value="${r.morningWeight ?? ''}" placeholder="晨起排尿后、进食前、同秤"></div>
         <div class="field wide"><label>称重条件 / 其他体重</label><input name="weightNote" maxlength="120" value="${esc(r.weightNote || '')}" placeholder="如 是否晨起排尿后、进食前、同一台秤；其他条件体重单独记"></div>
-        <div class="field"><label>腰围 <small style="color:var(--muted-3);font-weight:400">cm</small></label><input type="number" step="0.1" min="0" name="waist" value="${r.waist ?? ''}"></div>
-        <div class="field"><label>睡眠 <small style="color:var(--muted-3);font-weight:400">小时</small></label><input type="number" step="0.5" min="0" max="24" name="sleep" value="${r.sleep ?? ''}"></div>
+        <div class="field"><label>腰围 <small style="color:var(--ink-4);font-weight:400">cm</small></label><input type="number" step="0.1" min="0" name="waist" value="${r.waist ?? ''}"></div>
+        <div class="field"><label>睡眠 <small style="color:var(--ink-4);font-weight:400">小时</small></label><input type="number" step="0.5" min="0" max="24" name="sleep" value="${r.sleep ?? ''}"></div>
         <div class="field wide"><label>饥饿 / 精神状态</label><input name="hunger" maxlength="120" value="${esc(r.hunger || '')}" placeholder="如 下午饿、精力一般"></div>
         <div class="field wide"><label>右踝反应</label><input name="ankle" maxlength="120" value="${esc(r.ankle || '')}" placeholder="活动前 / 中 / 当晚 / 翌日、有无肿胀"></div>
         <div class="field wide"><label>早餐（食物、份量、做法）</label><input name="breakfast" maxlength="300" value="${esc(r.breakfast || '')}" placeholder="未吃写“未吃”，没记写“未记录”"></div>
         <div class="field wide"><label>午餐（食物、份量、做法）</label><input name="lunch" maxlength="300" value="${esc(r.lunch || '')}" placeholder="同上"></div>
         <div class="field wide"><label>晚餐（食物、份量、做法）</label><input name="dinner" maxlength="300" value="${esc(r.dinner || '')}" placeholder="同上"></div>
         <div class="field wide"><label>饮料 / 零食 / 加餐</label><input name="snack" maxlength="300" value="${esc(r.snack || '')}" placeholder="含奶糖饮料、酒也要记；未记录不能视作未摄入"></div>
-        <div class="field"><label>摄入中心值 <small style="color:var(--muted-3);font-weight:400">kcal</small></label><input type="number" step="1" min="0" name="kcalCenter" value="${r.kcalCenter ?? ''}"></div>
-        <div class="field"><label>摄入下限 <small style="color:var(--muted-3);font-weight:400">kcal</small></label><input type="number" step="1" min="0" name="kcalLow" value="${r.kcalLow ?? ''}"></div>
-        <div class="field"><label>摄入上限 <small style="color:var(--muted-3);font-weight:400">kcal</small></label><input type="number" step="1" min="0" name="kcalHigh" value="${r.kcalHigh ?? ''}"></div>
-        <div class="field"><label>当日预算 <small style="color:var(--muted-3);font-weight:400">kcal</small></label><input type="number" step="1" min="0" name="budget" value="${r.budget ?? ''}" placeholder="当前起步 1800"></div>
+        <div class="field"><label>摄入中心值 <small style="color:var(--ink-4);font-weight:400">kcal</small></label><input type="number" step="1" min="0" name="kcalCenter" value="${r.kcalCenter ?? ''}"></div>
+        <div class="field"><label>摄入下限 <small style="color:var(--ink-4);font-weight:400">kcal</small></label><input type="number" step="1" min="0" name="kcalLow" value="${r.kcalLow ?? ''}"></div>
+        <div class="field"><label>摄入上限 <small style="color:var(--ink-4);font-weight:400">kcal</small></label><input type="number" step="1" min="0" name="kcalHigh" value="${r.kcalHigh ?? ''}"></div>
+        <div class="field"><label>当日预算 <small style="color:var(--ink-4);font-weight:400">kcal</small></label><input type="number" step="1" min="0" name="budget" value="${r.budget ?? ''}" placeholder="当前起步 1800"></div>
         <div class="field"><label>完整度</label><select name="completeness"><option value="" ${!r.completeness ? 'selected' : ''}>未填</option>${compOpts}</select></div>
         <div class="field wide"><label>当天小结 / 明日只调整一件事</label><input name="summary" maxlength="300" value="${esc(r.summary || '')}"></div>
         <div class="field wide"><label>备注</label><input name="note" maxlength="200" value="${esc(r.note || '')}"></div>
@@ -902,14 +923,14 @@ function dietWeekFormHTML(rec) {
         <div class="field"><label>周起始 <b>*</b></label><input type="date" name="weekStart" value="${esc(r.weekStart || '')}" required></div>
         <div class="field"><label>周结束</label><input type="date" name="weekEnd" value="${esc(r.weekEnd || '')}"></div>
         <div class="field"><label>复盘日期</label><input type="date" name="reviewDate" value="${esc(r.reviewDate || '')}"></div>
-        <div class="field"><label>标准晨重记录数 <small style="color:var(--muted-3);font-weight:400">天</small></label><input type="number" min="0" max="7" step="1" name="weightDays" value="${r.weightDays ?? ''}"></div>
-        <div class="field"><label>晨重均值 <small style="color:var(--muted-3);font-weight:400">kg</small></label><input type="number" step="0.1" min="0" name="weightAvg" value="${r.weightAvg ?? ''}"></div>
-        <div class="field"><label>上周均值 <small style="color:var(--muted-3);font-weight:400">kg</small></label><input type="number" step="0.1" min="0" name="weightPrevAvg" value="${r.weightPrevAvg ?? ''}"></div>
-        <div class="field"><label>腰围 <small style="color:var(--muted-3);font-weight:400">cm</small></label><input type="number" step="0.1" min="0" name="waist" value="${r.waist ?? ''}"></div>
-        <div class="field"><label>完整饮食天数 <small style="color:var(--muted-3);font-weight:400">天</small></label><input type="number" min="0" max="7" step="1" name="completeDays" value="${r.completeDays ?? ''}"></div>
-        <div class="field"><label>完整日平均摄入中心 <small style="color:var(--muted-3);font-weight:400">kcal</small></label><input type="number" step="1" min="0" name="kcalCenter" value="${r.kcalCenter ?? ''}"></div>
-        <div class="field"><label>平均范围下限 <small style="color:var(--muted-3);font-weight:400">kcal</small></label><input type="number" step="1" min="0" name="kcalLow" value="${r.kcalLow ?? ''}"></div>
-        <div class="field"><label>平均范围上限 <small style="color:var(--muted-3);font-weight:400">kcal</small></label><input type="number" step="1" min="0" name="kcalHigh" value="${r.kcalHigh ?? ''}"></div>
+        <div class="field"><label>标准晨重记录数 <small style="color:var(--ink-4);font-weight:400">天</small></label><input type="number" min="0" max="7" step="1" name="weightDays" value="${r.weightDays ?? ''}"></div>
+        <div class="field"><label>晨重均值 <small style="color:var(--ink-4);font-weight:400">kg</small></label><input type="number" step="0.1" min="0" name="weightAvg" value="${r.weightAvg ?? ''}"></div>
+        <div class="field"><label>上周均值 <small style="color:var(--ink-4);font-weight:400">kg</small></label><input type="number" step="0.1" min="0" name="weightPrevAvg" value="${r.weightPrevAvg ?? ''}"></div>
+        <div class="field"><label>腰围 <small style="color:var(--ink-4);font-weight:400">cm</small></label><input type="number" step="0.1" min="0" name="waist" value="${r.waist ?? ''}"></div>
+        <div class="field"><label>完整饮食天数 <small style="color:var(--ink-4);font-weight:400">天</small></label><input type="number" min="0" max="7" step="1" name="completeDays" value="${r.completeDays ?? ''}"></div>
+        <div class="field"><label>完整日平均摄入中心 <small style="color:var(--ink-4);font-weight:400">kcal</small></label><input type="number" step="1" min="0" name="kcalCenter" value="${r.kcalCenter ?? ''}"></div>
+        <div class="field"><label>平均范围下限 <small style="color:var(--ink-4);font-weight:400">kcal</small></label><input type="number" step="1" min="0" name="kcalLow" value="${r.kcalLow ?? ''}"></div>
+        <div class="field"><label>平均范围上限 <small style="color:var(--ink-4);font-weight:400">kcal</small></label><input type="number" step="1" min="0" name="kcalHigh" value="${r.kcalHigh ?? ''}"></div>
         <div class="field wide"><label>活动与踝部反应</label><input name="ankle" maxlength="200" value="${esc(r.ankle || '')}" placeholder="时长、舒适度、当晚 / 翌日有无加重"></div>
         <div class="field wide"><label>饥饿 / 精力 / 睡眠</label><input name="energy" maxlength="200" value="${esc(r.energy || '')}" placeholder="是否能持续执行"></div>
         <div class="field wide"><label>最易漏记的食物 / 份量</label><input name="observeMiss" maxlength="200" value="${esc(r.observeMiss || '')}"></div>

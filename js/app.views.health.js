@@ -71,10 +71,18 @@ function statusChip(key, small = false) {
   return `<span class="chip ${s.tone}${small ? ' chip-sm' : ''}">${s.label}</span>`;
 }
 
-/* ======================= 渲染：健康问题 ======================= */
-function renderIssues() {
+/* ======================= 渲染：健康主题（027 §7） ======================= */
+function themeRelatedCounts(issue) {
+  const kw = String(issue.name || '').trim();
+  const vs = visits.filter(v => [v.chief, v.diagnosis, v.summary, v.department].join(' ').includes(kw));
+  const rps = reports.filter(r => [r.title, r.panel, r.note].join(' ').includes(kw));
+  const syms = symptoms.filter(s => s.issueId === issue.id || (kw && String(s.text || '').includes(kw)));
+  return { visits: vs, reports: rps, symptoms: syms };
+}
+
+function renderThemes() {
   const counts = { all: ARCHIVE.issues.length };
-  ARCHIVE.issues.forEach(i => counts[i.status] = (counts[i.status] || 0) + 1);
+  ARCHIVE.issues.forEach(i => { counts[i.status] = (counts[i.status] || 0) + 1; });
   const filters = [
     ['', '全部', counts.all],
     ['active', '记录中', counts.active || 0],
@@ -83,70 +91,216 @@ function renderIssues() {
     ['history', '历史记录', counts.history || 0],
     ['pending', '待补充', counts.pending || 0],
     ['stub', '仅目录', counts.stub || 0]
-  ];
+  ].filter(([k, , n]) => k === '' || n > 0);
+
   const list = ARCHIVE.issues.filter(i => !ui.issueFilter || i.status === ui.issueFilter);
-  if (!list.some(i => i.id === ui.issue)) ui.issue = list[0] ? list[0].id : '';
-  const cur = ARCHIVE.issues.find(i => i.id === ui.issue) || list[0];
+  const back = encodeURIComponent(location.hash || '#/themes');
 
   setHead('', '健康主题',
-    `${ARCHIVE.issues.length} 个主题　·　医院报告、本人描述与辅助分析分开标注`,
-    `<a class="btn btn-ghost" href="#/labs">检验指标 →</a>
-     <button class="btn btn-primary" data-act="newissue">${I.plus}新增主题</button>`, false);
+    '长期回看某个问题：相关的就诊、报告、症状和计划',
+    `<button class="btn btn-primary" data-act="newissue">${I.plus}新建主题</button>`, false);
+
+  const labsEntry = `
+    <section class="card theme-labs-card">
+      <div class="tlc-main">
+        <div class="tlc-icon">${I.pulse}</div>
+        <div>
+          <h2>检验指标</h2>
+          <p class="hint">按指标看趋势，或查看全部检验结果${labs.length ? `（已录 ${labs.length} 条）` : ''}</p>
+        </div>
+      </div>
+      <div class="tlc-acts">
+        <button class="btn btn-ghost" data-act="go" data-to="labs">趋势</button>
+        <button class="btn btn-ghost" data-act="go" data-to="labs-all">全部记录</button>
+      </div>
+    </section>`;
+
+  const cardsHTML = list.length ? `
+    <div class="theme-grid">
+      ${list.map(i => {
+    const rel = themeRelatedCounts(i);
+    const metaCounts = [
+      rel.visits.length ? `就诊 ${rel.visits.length}` : '',
+      rel.reports.length ? `报告 ${rel.reports.length}` : '',
+      rel.symptoms.length ? `症状 ${rel.symptoms.length}` : ''
+    ].filter(Boolean).join(' · ');
+    return `
+        <a class="card theme-card" href="#/theme?id=${encodeURIComponent(i.id)}&back=${back}">
+          <div class="tc-top">
+            <h3>${esc(i.name)}</h3>
+            ${statusChip(i.status, true)}
+          </div>
+          <p class="tc-recent">最近记录 ${esc(i.lastDate || '未记录')}${i.lastLabel ? ' · ' + esc(i.lastLabel) : ''}</p>
+          ${i.head ? `<p class="tc-head">${esc(i.head)}</p>` : ''}
+          ${metaCounts ? `<p class="tc-rel">关联 ${esc(metaCounts)}</p>` : ''}
+        </a>`;
+  }).join('')}
+    </div>` : emptyGuide({
+    icon: 'check',
+    title: '还没有主题',
+    desc: '主题用来长期回看某个问题，第一次记录时不用先建。',
+    actions: `<button class="btn btn-primary" data-act="newissue">${I.plus}新建主题</button>`
+  });
 
   $('#view').innerHTML = `
-    <div class="filter-row">
-      ${filters.map(([k, label, n]) => `<button class="filter-chip ${ui.issueFilter === k ? 'on' : ''}" data-act="filter" data-k="${k}">${label} ${n}</button>`).join('')}
-    </div>
-    <div class="issues-layout">
-      <div class="card issue-list">
-        <div class="list-head"><span>${ui.issueFilter ? (ARCHIVE.statuses[ui.issueFilter] || {}).label : '全部主题'}</span><small>按最近记录排序</small></div>
-        ${list.map(i => `
-          <button class="issue-item ${i.id === ui.issue ? 'on' : ''}" data-act="issue" data-id="${i.id}">
-            <span class="dot ${ARCHIVE.statuses[i.status].tone}"></span>
-            <span class="nm">${esc(i.name)}</span>
-            <span class="mt">${esc(i.lastDate === '未记录' ? '未记录' : i.lastDate.slice(5))} · ${esc(i.lastLabel)}</span>
-          </button>`).join('') || '<div class="empty" style="margin:10px">该筛选下暂无主题</div>'}
-      </div>
-      ${cur ? issueDetail(cur) : '<div class="card empty">请选择一个主题</div>'}
+    <div class="stack">
+      ${labsEntry}
+      ${ARCHIVE.issues.length ? `<div class="filter-row">
+        ${filters.map(([k, label, n]) => `<button class="filter-chip ${ui.issueFilter === k ? 'on' : ''}" data-act="filter" data-k="${k}">${esc(label)} ${n}</button>`).join('')}
+      </div>` : ''}
+      ${cardsHTML}
     </div>`;
 }
+function renderIssues() { return renderThemes(); }
 
-function issueDetail(i) {
-  return `
-    <div class="card issue-detail">
-      <div class="detail-head">
-        <div>
-          <h2>${esc(i.name)} ${statusChip(i.status)}</h2>
-          <p class="meta">${esc(i.head)}</p>
+function renderThemeDetail(id) {
+  const qs = new URLSearchParams((location.hash || '').split('?')[1] || '');
+  const tid = id || qs.get('id') || '';
+  const back = qs.get('back') || '';
+  const i = ARCHIVE.issues.find(x => x.id === tid);
+
+  if (!i) {
+    setHead('健康主题', '健康主题', '', '', false);
+    $('#view').innerHTML = `<section class="card">${emptyGuide({
+      icon: 'info',
+      title: '这条记录不在了，可能已被删除。',
+      actions: `<button class="btn btn-primary" data-act="go" data-to="themes">回到健康主题</button>`
+    })}</section>`;
+    return;
+  }
+
+  const rel = themeRelatedCounts(i);
+  const backHref = back ? decodeURIComponent(back) : '#/themes';
+  const curHref = encodeURIComponent(location.hash || `#/theme?id=${encodeURIComponent(i.id)}`);
+
+  setHead('', i.name,
+    `最近记录 ${i.lastDate || '未记录'}${i.lastLabel ? ' · ' + i.lastLabel : ''}`,
+    `<button class="btn btn-ghost" data-act="issue-edit" data-id="${esc(i.id)}">编辑状态 / 备注</button>`, false);
+
+  /* 2. 相关记录（统一时间线：结构化就诊/报告 + 档案近期记录，倒序） */
+  const recItems = [
+    ...rel.visits.map(v => ({
+      date: v.date || '', kind: '就诊', title: [v.department, v.hospital].filter(Boolean).join(' · ') || '就诊记录',
+      text: v.diagnosis || v.summary || v.chief || '',
+      href: `#/visit?id=${encodeURIComponent(v.id)}&back=${curHref}`
+    })),
+    ...rel.reports.map(r => ({
+      date: r.date || '', kind: '报告', title: r.title || '未命名报告',
+      text: [r.panel, r.hospital, r.note].filter(Boolean).join(' · '),
+      reportId: r.id
+    })),
+    ...(i.timeline || []).map(t => ({
+      date: t.date || '', kind: '档案记录', title: t.text || '', text: ''
+    }))
+  ].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+  const recordsHTML = recItems.length ? `<div class="theme-tl">
+    ${recItems.map(r => `<div class="tl-row">
+      <time>${esc(r.date || '日期未确认')}</time>
+      <div class="tl-main">
+        <span class="chip chip-sm">${esc(r.kind)}</span>
+        ${r.href ? `<a href="${esc(r.href)}">${esc(r.title)}</a>`
+      : r.reportId ? `<button class="link-btn" data-act="viewreport" data-id="${esc(r.reportId)}">${esc(r.title)}</button>`
+        : `<span>${esc(r.title)}</span>`}
+        ${r.text ? `<p class="hint" style="margin-top:2px">${esc(r.text)}</p>` : ''}
+      </div>
+    </div>`).join('')}
+  </div>` : `<p class="hint">这个主题还没有关联记录。</p>`;
+
+  /* 3. 相关症状 */
+  const symHTML = rel.symptoms.length ? `<div class="stack" style="gap:8px">
+    ${rel.symptoms.slice().sort((a, b) => (b.date || '').localeCompare(a.date || '')).map(s => `
+      <div class="tl-row"><time>${esc(s.date || '—')}</time><p>${esc(s.text || '—')}${s.severity ? ` <span class="chip chip-sm">${esc(s.severity)}</span>` : ''}</p></div>
+    `).join('')}
+  </div>` : `<p class="hint">未添加症状记录。</p>`;
+
+  /* 4. 计划与待办 */
+  const kw = String(i.name || '').trim();
+  const relTodos = allTodos().filter(t => (kw && [t.text, t.groupName, t.meta].join(' ').includes(kw)));
+  const todosHTML = relTodos.length ? `<div class="stack" style="gap:8px">
+    ${relTodos.map(t => `<div class="task ${state.done[t.id] ? 'done' : ''}">
+      <button class="check ${state.done[t.id] ? 'on' : ''}" data-act="todo" data-id="${esc(t.id)}" aria-label="${state.done[t.id] ? '取消完成' : '标记完成'}">${I.check2}</button>
+      <div class="task-body">
+        <p class="task-text">${esc(t.text)} ${followTypeChip(t.followType)}</p>
+        <p class="task-meta">${esc(t.dueDate ? '到期 ' + t.dueDate : '未定日期')}${t.meta ? ' · ' + esc(t.meta) : ''}</p>
+      </div>
+    </div>`).join('')}
+  </div>` : `<p class="hint">未添加计划。</p>`;
+
+  /* 5. 证据与不确定性（可折叠，默认展开） */
+  const evList = i.evidence || [];
+  const evHTML = evList.length ? evList.map(e => `
+    <div class="evidence">
+      <span class="tag ${e.type === '医院报告' ? 'report' : e.type === '本人描述' ? 'self' : e.type === '建议计划' ? 'plan' : 'analysis'}">${esc(e.type)}</span>
+      <p>${esc(e.text)}</p>
+    </div>`).join('') : `<p class="hint">暂无整理证据。</p>`;
+
+  /* 7. 可以补充的信息（默认折叠，027 §7.2） */
+  const needSection = i.need ? `<section class="card">
+    ${detailFold('theme-need-' + i.id, '可以补充的信息', `<p class="hint" style="margin:0 0 8px">以下信息还没有记录，需要时再补。</p><p style="color:var(--ink-2);line-height:1.6">${esc(i.need)}</p>`)}
+  </section>` : '';
+
+  /* 8. 相关资料 */
+  const filesHTML = (i.files && i.files.length)
+    ? i.files.map(f => `<a class="file-row" href="${esc(f.href)}" target="_blank" rel="noopener">${I.file}<span>${esc(f.name)}</span><span class="fm">${esc(f.meta)}</span></a>`).join('')
+    : `<p class="hint">未添加资料。</p>`;
+
+  $('#view').innerHTML = `
+    <div class="stack">
+      <div><button class="back-btn" data-act="back" data-back="${esc(encodeURIComponent(backHref))}" aria-label="返回健康主题">← 健康主题</button></div>
+
+      <!-- 1. 概况 -->
+      <section class="card">
+        <div class="card-head">
+          <h2>概况 ${statusChip(i.status, true)}</h2>
+          <span class="hint">${esc(i.lastDate || '未记录')}${i.lastLabel ? ' · ' + esc(i.lastLabel) : ''}</span>
         </div>
-        <button class="detail-edit chip ghost" data-act="issue-edit" data-id="${esc(i.id)}">编辑状态 / 备注</button>
-      </div>
-      <div class="divider"></div>
-      <div>
-        <p class="block-label">证据与不确定性　EVIDENCE</p>
-        ${i.evidence.map(e => `
-          <div class="evidence">
-            <span class="tag ${e.type === '医院报告' ? 'report' : e.type === '本人描述' ? 'self' : e.type === '建议计划' ? 'plan' : 'analysis'}">${esc(e.type)}</span>
-            <p>${esc(e.text)}</p>
-          </div>`).join('')}
-      </div>
-      <div class="need-box"><b>仍需补充</b><p>${esc(i.need)}</p></div>
-      ${i.userNote ? `<div class="need-box" style="background:#F1ECE0"><b>我的备注</b><p>${esc(i.userNote)}</p></div>` : ''}
-      ${i.files.length ? `
-      <div>
-        <p class="block-label">关联资料　FILES</p>
-        ${i.files.map(f => `<a class="file-row" href="${esc(f.href)}">${I.file}<span>${esc(f.name)}</span><span class="fm">${esc(f.meta)}</span></a>`).join('')}
-      </div>` : ''}
-      ${i.timeline.length ? `
-      <div>
-        <p class="block-label">近期检查　TIMELINE</p>
-        ${i.timeline.map(t => `<div class="tl-row"><time>${esc(t.date)}</time><p>${esc(t.text)}</p></div>`).join('')}
-      </div>` : ''}
-      <div class="detail-actions">
-        <button class="btn btn-primary" data-act="record" data-kind="weight">记录一次</button>
-        <button class="btn btn-ghost" data-act="issue-recheck" data-id="${i.id}">标记为已复诊</button>
-        <span class="hint" style="align-self:center">勾选只同步待办清单，不改变病历文件</span>
-      </div>
+        <p style="color:var(--ink-2);line-height:1.65">${esc(i.head || '暂无概述。')}</p>
+      </section>
+
+      <!-- 2. 相关记录 -->
+      <section class="card">
+        <div class="card-head"><h2>相关记录</h2><span class="hint">${recItems.length} 条</span></div>
+        ${recordsHTML}
+      </section>
+
+      <!-- 3. 相关症状 -->
+      <section class="card">
+        <div class="card-head"><h2>相关症状</h2><span class="hint">${rel.symptoms.length} 条</span></div>
+        ${symHTML}
+      </section>
+
+      <!-- 4. 计划与待办 -->
+      <section class="card">
+        <div class="card-head">
+          <h2>计划与待办</h2>
+          <button class="btn btn-mini" data-act="todo-add-for-theme" data-name="${esc(i.name)}">${I.plus}加提醒</button>
+        </div>
+        ${todosHTML}
+      </section>
+
+      <!-- 5. 证据与不确定性（默认展开） -->
+      <section class="card">
+        <details class="detail-fold" data-fold="theme-ev-${esc(i.id)}" open>
+          <summary><span>证据与不确定性</span><span class="df-count">${evList.length} 条</span></summary>
+          <div class="df-body">${evHTML}</div>
+        </details>
+      </section>
+
+      <!-- 6. 我的备注 -->
+      ${i.userNote ? `<section class="card">
+        <div class="card-head"><h2>我的备注</h2><button class="link-btn" data-act="issue-edit" data-id="${esc(i.id)}">编辑</button></div>
+        <p style="color:var(--ink-2);line-height:1.65;white-space:pre-wrap">${esc(i.userNote)}</p>
+      </section>` : ''}
+
+      <!-- 7. 可以补充的信息（默认折叠） -->
+      ${needSection}
+
+      <!-- 8. 相关资料 -->
+      <section class="card">
+        <div class="card-head"><h2>相关资料</h2><span class="hint">整理材料，非原始报告</span></div>
+        ${filesHTML}
+      </section>
     </div>`;
 }
 
@@ -183,7 +337,7 @@ const DEMO_POINTS = [
 ];
 
 function renderLabs() {
-  setHead('LAB RESULTS　检验记录', '检验指标',
+  setHead('健康主题 · 检验指标', '检验指标',
     '只连接同名、同单位的结果；不同检测方法之间不作比较',
     `<div class="segmented">
        <button data-act="range" data-v="all" class="${ui.labsRange === 'all' ? 'on' : ''}">全部</button>
@@ -302,13 +456,13 @@ function renderLabs() {
           const rep = r.reportId ? reportById(r.reportId) : null;
           return `
                   <tr>
-                    <td class="date">${esc(r.date)}</td>
-                    <td>${esc(r.name)}<span class="cat-tag"> ${esc(r.category)}</span>${rep ? `<span class="r-m">　${esc(reportShort(rep.title))}</span>` : ''}</td>
-                    <td class="num${isAbnormal(r) ? ' over' : ''}">${labValueText(r)}<span class="u-m"> ${esc(r.unit)}</span></td>
-                    <td class="flag">${labFlagCell(r)}</td>
-                    <td class="unit-col" style="color:var(--muted-2);font-size:10px">${esc(r.unit)}</td>
-                    <td class="ref">${esc(labRange(r))}</td>
-                    <td class="report-col">${rep
+                    <td class="date" data-label="日期">${esc(r.date)}</td>
+                    <td data-label="指标">${esc(r.name)}<span class="cat-tag"> ${esc(r.category)}</span>${rep ? `<span class="r-m">　${esc(reportShort(rep.title))}</span>` : ''}</td>
+                    <td class="num${isAbnormal(r) ? ' over' : ''}" data-label="结果">${labValueText(r)}<span class="u-m"> ${esc(r.unit)}</span></td>
+                    <td class="flag" data-label="提示">${labFlagCell(r)}</td>
+                    <td class="unit-col" data-label="单位" style="color:var(--ink-4);font-size:12px">${esc(r.unit)}</td>
+                    <td class="ref" data-label="参考">${esc(labRange(r))}</td>
+                    <td class="report-col" data-label="报告">${rep
               ? `<button class="rp-link" data-act="viewreport" data-id="${esc(rep.id)}" title="查看报告原件：${esc(rep.title)}">${esc(reportShort(rep.title))}</button>`
               : '<span class="na">—</span>'}</td>
                     <td class="act"><button data-act="editlab" data-id="${esc(r.id)}">编辑</button><button class="danger" data-act="dellab" data-id="${esc(r.id)}">删除</button></td>
@@ -333,7 +487,7 @@ function renderLabs() {
             ${metrics.map(m => `<button class="metric-row" data-act="pick" data-k="${esc(m.key)}">
               <span>${esc(m.name)}<span>${esc(m.unit)}</span></span><b>${esc(m.value)}</b>
             </button>`).join('')}
-          </div>` : '<div class="empty">还没有可用于比较的指标。<br>录入带单位与参考范围的数值结果后，这里可按指标切换查看。<br><button class="link-btn" style="margin-top:8px;color:var(--pine-2)" data-act="newlab">录入一条结果 →</button></div>'}
+          </div>` : '<div class="empty">还没有可用于比较的指标。<br>录入带单位与参考范围的数值结果后，这里可按指标切换查看。<br><button class="link-btn" style="margin-top:8px;color:var(--pine-500)" data-act="newlab">录入一条结果 →</button></div>'}
         </section>
       </div>
 
@@ -346,7 +500,7 @@ function renderLabs() {
           </div>
         </div>
         ${reports.length ? `<div class="report-list">
-          ${reports.slice().sort((a, b) => b.date.localeCompare(a.date)).map(r => {
+          ${reports.slice().sort((a, b) => (b.date || '').localeCompare(a.date || '')).map(r => {
         const n = labCountOf(r.id);
         return `<div class="report-item">
               <button class="rp-thumb" data-act="viewreport" data-id="${esc(r.id)}" aria-label="查看原件">
@@ -358,7 +512,7 @@ function renderLabs() {
               </button>
               <div class="rp-main">
                 <div class="rp-title">${esc(r.title)}${r.panel ? `<span class="cat-tag"> ${esc(r.panel)}</span>` : ''}${r.specimen ? `<span class="cat-tag spec"> ${esc(r.specimen)}</span>` : ''}<span class="chip chip-sm${n ? ' green' : ' mute'}">${n ? `${n} 项结果` : '未关联'}</span></div>
-                <div class="rp-meta">${esc(r.date)}${r.hospital ? `　·　${esc(r.hospital)}` : ''}${r.note ? `　·　${esc(r.note)}` : ''}${reportFileMissing(r) ? `　·　<em style="color:var(--warn)">原件缺失：${esc(r.file)}</em>` : ''}</div>
+                <div class="rp-meta">${esc(r.date || '日期未确认')}${r.hospital ? `　·　${esc(r.hospital)}` : ''}${r.note ? `　·　${esc(r.note)}` : ''}${reportFileMissing(r) ? `　·　<em style="color:var(--st-abnormal-fg)">原件缺失：${esc(r.file)}</em>` : ''}</div>
               </div>
               <div class="rp-acts">
                 <button data-act="viewreport" data-id="${esc(r.id)}">查看</button>
@@ -395,15 +549,6 @@ function renderLabs() {
               </div>
             </div>`).join('')}
           </div>`))}
-      </section>
-
-      <section class="card">
-        <div class="card-head"><h2>备份与恢复</h2><span class="link">${storageOK ? '本机存储可用' : '本机存储不可用'}</span></div>
-        <p class="hint" style="margin-bottom:12px">备份包含检验结果、体重记录和待办勾选状态；原始病历、报告与影像文件请另行备份。导入按记录 ID 合并，同 ID 以备份内容更新。</p>
-        <div class="form-actions" style="margin:0">
-          <button class="btn btn-ghost" data-act="export">${I.download}导出 JSON 备份</button>
-          <button class="btn btn-ghost" data-act="import">${I.upload}导入数据</button>
-        </div>
       </section>
     </div>`;
 
@@ -455,7 +600,7 @@ function renderLabAll() {
   });
   const reps = reports.slice().sort((a, b) => b.date.localeCompare(a.date));
 
-  setHead('LAB ARCHIVE　检验记录', '全部检验记录',
+  setHead('健康主题 · 检验指标', '全部检验记录',
     '不按“最近”截断：全部结果都在这里，逐条可改',
     `<div class="segmented">
        <button data-act="laball-range" data-v="all" class="${f.range === 'all' ? 'on' : ''}">全部时间</button>
@@ -610,30 +755,30 @@ function renderMeds() {
         <div class="card-head"><h2>历史对照（只读）</h2><span class="chip warn chip-sm">旧档案</span></div>
         <p class="hint" style="margin:0 0 10px">以下为既有静态档案整理，仅为对照参考，已并入上方结构化用药表管理，不再单独编辑。</p>
         ${detailFold('medArchive', '既有档案整理（最近自述 / 历史记录）', (m.current.length + m.history.length), `
-          <h3 style="margin:12px 0 8px;font:600 12px/1.4 var(--sans);color:var(--muted-2)">最近自述使用 <span class="chip warn chip-sm">待核对</span></h3>
+          <h3 style="margin:12px 0 8px;font:600 12px/1.4 var(--font-sans);color:var(--ink-3)">最近自述使用 <span class="chip warn chip-sm">待核对</span></h3>
           <div class="table-wrap">
             <table class="data">
               <thead><tr><th>药物</th><th>已记录用法</th><th>信息日期</th><th>当前状态／待核对</th></tr></thead>
               <tbody>
                 ${m.current.map(x => `<tr>
-                  <td><p class="med-name">${esc(x.name)}</p></td>
-                  <td><p class="med-use">${esc(x.use)}</p></td>
-                  <td class="date">${esc(x.date)}</td>
-                  <td><p class="med-use" style="color:var(--warn)">${esc(x.status)}</p></td>
+                  <td data-label="药物"><p class="med-name">${esc(x.name)}</p></td>
+                  <td data-label="已记录用法"><p class="med-use">${esc(x.use)}</p></td>
+                  <td class="date" data-label="信息日期">${esc(x.date)}</td>
+                  <td data-label="当前状态"><p class="med-use" style="color:var(--st-abnormal-fg)">${esc(x.status)}</p></td>
                 </tr>`).join('')}
               </tbody>
             </table>
           </div>
-          <h3 style="margin:16px 0 8px;font:600 12px/1.4 var(--sans);color:var(--muted-2)">历史记录（${m.history.length} 条）</h3>
+          <h3 style="margin:16px 0 8px;font:600 12px/1.4 var(--font-sans);color:var(--ink-3)">历史记录（${m.history.length} 条）</h3>
           <div class="table-wrap">
             <table class="data">
               <thead><tr><th>日期</th><th>药物</th><th>原记录用法</th><th>当前状态</th></tr></thead>
               <tbody>
                 ${m.history.map(x => `<tr>
-                  <td class="date">${esc(x.date)}</td>
-                  <td><p class="med-name">${esc(x.name)}</p></td>
-                  <td><p class="med-use">${esc(x.use)}</p></td>
-                  <td><p class="med-use">${esc(x.status)}</p></td>
+                  <td class="date" data-label="日期">${esc(x.date)}</td>
+                  <td data-label="药物"><p class="med-name">${esc(x.name)}</p></td>
+                  <td data-label="原记录用法"><p class="med-use">${esc(x.use)}</p></td>
+                  <td data-label="当前状态"><p class="med-use">${esc(x.status)}</p></td>
                 </tr>`).join('')}
               </tbody>
             </table>
@@ -652,69 +797,115 @@ function renderMeds() {
       ['开始／停止日期', '停用也要留痕'],
       ['疗效／不适', '有没有效果、副作用'],
       ['处方或包装路径', '方便下次核对']
-    ].map(([t, d]) => `<div class="need-box" style="background:#fff;border-color:var(--line-2)"><b style="color:var(--muted-2)">${t}</b><p style="color:var(--muted);font-size:10.5px">${d}</p></div>`).join('')}
+    ].map(([t, d]) => `<div class="need-box" style="background:var(--bg-raise);border-color:var(--line)"><b style="color:var(--ink-3)">${t}</b><p style="color:var(--ink-4);font-size:12px">${d}</p></div>`).join('')}
         </div>
         <p class="hint" style="margin-top:12px">滴眼液另记开封日期及说明书的开封后期限；保健品、蛋白粉或减重相关产品也纳入记录。</p>
       </section>
     </div>`;
 }
 
-/* ======================= 渲染：待办 ======================= */
+/* ======================= 渲染：待办与提醒（027 §11） ======================= */
 /* 随访类型 chip：复诊(默认色) / 定期检查(green) / 复查化验(amber) / 其他(mute) */
 function followTypeChip(k) {
   const tone = k === 'exam' ? 'green' : k === 'lab' ? 'amber' : k === 'other' ? 'mute' : '';
   return `<span class="chip chip-sm ${tone}">${esc(followTypeLabel(k))}</span>`;
 }
-function renderTodos() {
-  const total = allTodos().length, open = openTodos().length;
+function renderTodosPage() {
+  const qs = new URLSearchParams((location.hash || '').split('?')[1] || '');
+  const visitId = qs.get('visit') || '';
+  const visitObj = visitId ? visitById(visitId) : null;
+  const visitGrp = visitObj ? visitGroupName(visitObj) : '';
+  const today = todayISO();
+
   setHead('', '待办与提醒',
-    '有日期按到期排，没日期不算逾期；未勾选不代表已预约',
-    `<button class="btn btn-primary" data-act="todo-add">${I.plus}添加提醒</button>`, false);
+    '有日期按到期排，没日期不算逾期',
+    `<button class="btn btn-primary" data-act="${visitObj ? 'todo-add-for-visit' : 'todo-add'}"${visitObj ? ` data-id="${esc(visitObj.id)}"` : ''}>${I.plus}添加提醒</button>`, false);
+
+  /* 合并静态待办与用户新增待办，标记 isUser 便于编辑/删除 */
+  const userIds = new Set(todoItems.map(x => x.id));
+  let items = allTodos().map(t => Object.assign({}, t, { isUser: userIds.has(t.id) }));
+  if (visitGrp) items = items.filter(t => t.groupName === visitGrp);
+
+  const justDone = ui.justDoneTodos || new Set();
+  const stayActive = t => !state.done[t.id] || justDone.has(t.id);
+
+  const nearList = items
+    .filter(t => stayActive(t) && ((t.dueDate && t.dueDate <= today) || t.flag))
+    .sort((a, b) => (a.dueDate || '9999-99-99').localeCompare(b.dueDate || '9999-99-99') || (b.flag ? 1 : 0) - (a.flag ? 1 : 0));
+
+  const nearIds = new Set(nearList.map(t => t.id));
+  const scheduledList = items
+    .filter(t => stayActive(t) && !nearIds.has(t.id) && t.dueDate && t.dueDate > today)
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+
+  const undatedList = items
+    .filter(t => stayActive(t) && !nearIds.has(t.id) && !t.dueDate)
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+  const doneList = items.filter(t => state.done[t.id] && !justDone.has(t.id));
+
+  const rowHTML = (t, { allowOverdue = true } = {}) => {
+    const isDone = !!state.done[t.id];
+    const isJust = isDone && justDone.has(t.id);
+    const diff = t.dueDate ? daysFromToday(t.dueDate) : null;
+    const overdueTag = (allowOverdue && !isDone && diff !== null && diff < 0)
+      ? `<span class="todo-overdue">已过期 ${Math.abs(diff)} 天</span>`
+      : '';
+    const datePart = t.dueDate ? `日期 ${esc(t.dueDate)}` : '未定日期';
+    const grpPart = t.groupName && t.groupName !== '我新增的待办'
+      ? `关联 ${esc(t.groupName)}`
+      : '';
+    const metaLine = [datePart, grpPart, t.meta ? esc(t.meta) : ''].filter(Boolean).join(' · ');
+    return `
+      <div class="task ${isDone ? 'done' : ''}${isJust ? ' just-done' : ''}">
+        <button class="check ${isDone ? 'on' : ''}" data-act="todo" data-id="${esc(t.id)}" aria-label="${isDone ? '取消完成' : '标记完成'}">${I.check2}</button>
+        <div class="task-body">
+          <p class="task-text">${esc(t.text)} ${followTypeChip(t.followType)} ${overdueTag}</p>
+          <p class="task-meta ${!isDone && t.flag ? 'flag' : ''}">${metaLine}</p>
+        </div>
+        <div class="task-acts">
+          ${isJust ? `<button class="btn-plain todo-undo" data-act="todo-undo" data-id="${esc(t.id)}">撤销</button>` : ''}
+          ${t.isUser ? `<button class="btn-plain" data-act="todo-edit" data-id="${esc(t.id)}">编辑</button>
+            <button class="btn-plain danger" data-act="todo-del" data-id="${esc(t.id)}">删除</button>` : ''}
+        </div>
+      </div>`;
+  };
+
+  const visitBanner = visitObj ? `
+    <div class="todo-filter-bar">
+      <span>只显示这次就诊（${esc(visitObj.date)} ${esc(visitObj.department || '')}）的提醒</span>
+      <button class="link-btn" data-act="go" data-to="todos">显示全部</button>
+    </div>` : '';
+
+  if (!items.length) {
+    $('#view').innerHTML = `<div class="stack">${visitBanner}<section class="card">${emptyGuide({
+      icon: 'todo',
+      title: '还没有待办',
+      desc: '把复查、取报告这类事记下来，有日期的会出现在首页。',
+      actions: `<button class="btn btn-primary" data-act="${visitObj ? 'todo-add-for-visit' : 'todo-add'}"${visitObj ? ` data-id="${esc(visitObj.id)}"` : ''}>${I.plus}添加提醒</button>`
+    })}</section></div>`;
+    return;
+  }
+
+  const groupCard = (title, list, opt) => list.length ? `
+    <section class="card">
+      <div class="card-head"><h2>${esc(title)}</h2><span class="hint">${list.length} 项</span></div>
+      ${list.map(t => rowHTML(t, opt)).join('')}
+    </section>` : '';
+
+  const doneCard = doneList.length ? `
+    <section class="card">
+      ${detailFold('todos-done', `已完成 ${doneList.length} 项`, doneList.map(t => rowHTML(t, { allowOverdue: false })).join(''))}
+    </section>` : '';
 
   $('#view').innerHTML = `
     <div class="stack">
-      <p class="hint">共 ${total} 项，未完成 ${open} 项　·　勾选只保存在本机，不会写入就医记录</p>
-      <div class="todo-grid">
-      ${ARCHIVE.todos.map(g => `
-        <section class="card">
-          <div class="card-head"><h2>${esc(g.group)}</h2><span class="link">${g.items.filter(i => state.done[i.id]).length}/${g.items.length}</span></div>
-          ${g.items.map(t => `
-            <div class="task ${state.done[t.id] ? 'done' : ''}">
-              <button class="check ${state.done[t.id] ? 'on' : ''}" data-act="todo" data-id="${t.id}" aria-label="${state.done[t.id] ? '取消完成' : '标记完成'}">${I.check2}</button>
-              <div class="task-body">
-                <p class="task-text">${esc(t.text)} ${followTypeChip(t.followType)}</p>
-                <p class="task-meta ${t.flag ? 'flag' : ''}">${esc(t.meta)}</p>
-              </div>
-            </div>`).join('')}
-        </section>`).join('')}
-      </div>
-
-      <section class="card">
-        <div class="card-head" style="margin:0 0 8px">
-          <h2>我新增的待办</h2>
-          <div style="display:flex;gap:8px;align-items:center">
-            <span class="link">${todoItems.length ? todoItems.filter(t => state.done[t.id]).length + '/' + todoItems.length : '0 条'}</span>
-            <button class="btn btn-mini" data-act="todo-add">${I.plus}添加</button>
-          </div>
-        </div>
-        ${todoItems.length ? todoItems.map(t => `
-          <div class="task ${state.done[t.id] ? 'done' : ''}">
-            <button class="check ${state.done[t.id] ? 'on' : ''}" data-act="todo" data-id="${esc(t.id)}" aria-label="${state.done[t.id] ? '取消完成' : '标记完成'}">${I.check2}</button>
-            <div class="task-body">
-              <p class="task-text">${esc(t.text)} ${followTypeChip(t.followType)}</p>
-              <p class="task-meta ${t.flag ? 'flag' : ''}">${esc(t.groupName || '我新增的待办')}${t.meta ? '　·　' + esc(t.meta) : ''}${t.dueDate ? '　·　到期 ' + esc(t.dueDate) : ''}${!state.done[t.id] && t.dueDate && daysFromToday(t.dueDate) < 0 ? '　·　已逾期' : ''}</p>
-            </div>
-            <div style="display:flex;gap:4px;align-items:center;flex:0 0 auto">
-              <button class="btn-plain" data-act="todo-edit" data-id="${esc(t.id)}">编辑</button>
-              <button class="btn-plain" style="color:#B4553F" data-act="todo-del" data-id="${esc(t.id)}">删除</button>
-            </div>
-          </div>`).join('') : emptyGuide({
-            icon: 'todo', title: '还没有自己新增的待办',
-            desc: '把要跟进的事（预约、检查、化验、取药等）记下来；到期会在首页提醒。勾选只保存于本机浏览器。',
-            actions: `<button class="btn btn-primary" data-act="todo-add">${I.plus}添加待办</button>`
-          })}
-      </section>
-
-      <p class="hint">勾选表示“这件事已经处理”，不会写入就医记录；实际就诊后请把结果补到对应主题与时间线。</p>
+      ${visitBanner}
+      ${groupCard('近期待处理', nearList, { allowOverdue: true })}
+      ${groupCard('已安排', scheduledList, { allowOverdue: false })}
+      ${groupCard('未定日期', undatedList, { allowOverdue: false })}
+      ${doneCard}
+      <p class="hint">勾选只保存在本机，不会写入就医记录；实际就诊后请把结果补到对应记录。</p>
     </div>`;
 }
+function renderTodos() { return renderTodosPage(); }
