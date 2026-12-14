@@ -20,6 +20,10 @@ if str(_SERVER) not in sys.path:
     sys.path.insert(0, str(_SERVER))
 
 import health_server as legacy  # noqa: E402
+from . import db as _db  # noqa: E402
+
+# 与 backend/app/db.py 同步数据库路径（支持 HEALTH_DB_PATH 隔离测试，绝不误碰真库）
+legacy.DB_PATH = _db.DB_PATH
 
 # 常用函数直出，供 router 直接调用
 get_all = legacy.get_all

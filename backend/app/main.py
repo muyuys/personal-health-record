@@ -53,19 +53,19 @@ def health(pid: str = Depends(resolve_profile)):
     """服务健康检查与富状态（对齐旧版 /ping 返回字段）。"""
     payload: dict = {"ok": True, "service": "fastapi-upgrade"}
     try:
-        from . import legacy
         from .routers import features as feat_router
+        hs = feat_router.hs
         with profile_context(pid):
             model = feat_router.hf.ai_status()
-            bdir = legacy._backup_dir()
+            bdir = hs._backup_dir()
             try:
                 backups = sorted(x.name for x in bdir.glob("health-*.db"))
             except OSError:
                 backups = []
-            st = legacy.export_status()
+            st = hs.export_status()
             payload.update({
-                "db": str(legacy.db_path()),
-                "root": str(legacy.ROOT),
+                "db": str(hs.db_path()),
+                "root": str(hs.ROOT),
                 "engine": model.get("model", ""),
                 "local": bool(model.get("local", False)),
                 "connectionLabel": model.get("connectionLabel", ""),

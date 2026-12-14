@@ -1,16 +1,49 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>README · 个人健康档案</title><style>:root{color-scheme:light;--ink:#203831;--muted:#63746e;--accent:#276c59;--line:#dce7df}*{box-sizing:border-box}body{margin:0;background:#f3f7f2;color:var(--ink);font:16px/1.75 system-ui,'Microsoft YaHei',sans-serif}header{background:#163f34;color:#fff;padding:22px max(5vw,24px)}header a{color:#d8f1e5;text-decoration:none;font-weight:600}header span{display:block;font-size:12px;letter-spacing:.16em;color:#aed3c1}main{max-width:1050px;margin:32px auto;padding:36px 48px;background:white;border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 35px #194f3010}h1{font-size:2em;line-height:1.3;margin:0 0 14px}h2{border-top:1px solid var(--line);padding-top:24px;margin-top:32px;font-size:1.4em}h3{margin-top:24px}a{color:var(--accent);overflow-wrap:anywhere}p,li{overflow-wrap:anywhere}table{border-collapse:collapse;width:100%;font-size:.93em}th,td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:top}th{background:#edf5ef} .table-wrap{overflow-x:auto}blockquote{margin:20px 0;padding:1px 18px;border-left:4px solid #91bda7;background:#f1f7f2;color:#415c4e}img{max-width:100%;height:auto}footer{max-width:1050px;margin:auto;padding:0 24px 32px;color:var(--muted);font-size:.85em}@media(max-width:600px){main{margin:12px;padding:24px 20px;border-radius:10px}header{padding:16px 20px}h1{font-size:1.65em}}@media print{body{background:white}main{box-shadow:none;border:0;margin:0;padding:0}header{background:white;color:black}header a{color:black}}</style></head><body><header><span>PERSONAL HEALTH RECORD</span><a href="index.html">个人健康档案 / 首页</a></header><main><h1>个人健康档案</h1>
-<p>整理更新：2026-10-30（香港时间）。<strong>页面入口：<a href="index.html">index.html</a></strong>（档案应用，需用浏览器打开）。第一次用先看 <strong><a href="docs/%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97.html">docs/使用指南.md</a></strong>（怎么打开、怎么录入、数据在哪、出问题怎么办）。不想看 Markdown 就双击 <code>README.html</code>，是这一页的渲染版。</p>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>README · 个人健康档案</title><style>:root{color-scheme:light;--ink:#203831;--muted:#63746e;--accent:#276c59;--line:#dce7df}*{box-sizing:border-box}body{margin:0;background:#f3f7f2;color:var(--ink);font:16px/1.75 system-ui,'Microsoft YaHei',sans-serif}header{background:#163f34;color:#fff;padding:22px max(5vw,24px)}header a{color:#d8f1e5;text-decoration:none;font-weight:600}header span{display:block;font-size:12px;letter-spacing:.16em;color:#aed3c1}main{max-width:1050px;margin:32px auto;padding:36px 48px;background:white;border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 35px #194f3010}h1{font-size:2em;line-height:1.3;margin:0 0 14px}h2{border-top:1px solid var(--line);padding-top:24px;margin-top:32px;font-size:1.4em}h3{margin-top:24px}a{color:var(--accent);overflow-wrap:anywhere}p,li{overflow-wrap:anywhere}table{border-collapse:collapse;width:100%;font-size:.93em}th,td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:top}th{background:#edf5ef} .table-wrap{overflow-x:auto}blockquote{margin:20px 0;padding:1px 18px;border-left:4px solid #91bda7;background:#f1f7f2;color:#415c4e}img{max-width:100%;height:auto}footer{max-width:1050px;margin:auto;padding:0 24px 32px;color:var(--muted);font-size:.85em}@media(max-width:600px){main{margin:12px;padding:24px 20px;border-radius:10px}header{padding:16px 20px}h1{font-size:1.65em}}@media print{body{background:white}main{box-shadow:none;border:0;margin:0;padding:0}header{background:white;color:black}header a{color:black}}</style></head><body><header><span>PERSONAL HEALTH RECORD</span><a href="README.html">个人健康档案 / 说明主页</a></header><main><h1>个人健康档案</h1>
+<p>整理更新：2026-11-15（香港时间）。</p>
+<blockquote>
+<h2>⚠️ 技术栈升级：旧版 WebUI 已下线</h2>
+<p>旧的「单文件网页」技术栈（根目录 <code>index.html</code> + <code>assets/</code> + <code>js/</code>，后端 <code>server/health_server.py</code>，端口 <code>127.0.0.1:8765</code>）<strong>已于 2026-11-15 下线，不再启动、不再作为页面入口</strong>。</p>
+<p>现用「新版技术栈」，由两部分组成：</p>
+<ul>
+<li><strong>前端</strong>：React + Vite + TypeScript，目录 <a href="frontend/"><code>frontend/</code></a>，开发服务 <code>127.0.0.1:5173</code>。</li>
+<li><strong>后端</strong>：FastAPI（<code>uvicorn</code>），目录 <a href="backend/"><code>backend/</code></a>，监听 <code>127.0.0.1:8001</code>；前端经 Vite 代理把 <code>/api</code>、<code>/files</code> 转发到后端。两者复用同一个 <code>data/health.db</code>。</li>
+</ul>
+<p><strong>启动新版（两个进程都要起）</strong>：</p>
+<ul>
+<li>后端：<code>cd backend</code> → <code>.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8001</code></li>
+<li>前端：<code>cd frontend</code> → <code>pnpm run dev</code>（默认 <code>http://127.0.0.1:5173/</code>）</li>
+</ul>
+<p>浏览器打开 <strong><a href="http://127.0.0.1:5173/">http://127.0.0.1:5173/</a></strong> 即为新版界面。后端健康检查：<code>GET http://127.0.0.1:8001/api/health</code> 返回 <code>{&quot;ok&quot;:true,...}</code>。</p>
+<p>下文「目录结构」「界面」「数据」「服务文件」等章节中凡提到 <code>index.html</code>、<code>assets/</code>、<code>server/health_server.py</code>、端口 <code>8765</code> 的描述，均为<strong>旧版技术栈</strong>的历史说明，仅作归档参考，不代表当前运行方式。当前以 <code>frontend/</code>（React+Vite）与 <code>backend/</code>（FastAPI）为准。</p>
+</blockquote>
+<p>第一次用先看 <strong><a href="docs/%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97.md">docs/使用指南.md</a></strong>（怎么打开、怎么录入、数据在哪、出问题怎么办）。不想看 Markdown 就双击 <code>README.html</code>，是这一页的渲染版。</p>
+<h2>AI 问答、MCP 与多人档案</h2>
+<p>现支持家庭成员独立档案、带来源的 AI 问答和本机 MCP agent 读写。模型配置、数据范围、成员隔离与备份说明见 <a href="docs/AI%E4%B8%8E%E5%A4%9A%E4%BA%BA%E6%A1%A3%E6%A1%88.md">AI 与多人档案</a>。</p>
+<h2>设置与版本</h2>
+<p>「设置」集中管理平台地址、模型连接和 MCP 配置；「关于」显示应用版本和版本记录，当前为 v0.1.2。完整改动见 <a href="docs/%E6%9B%B4%E6%96%B0%E6%97%A5%E5%BF%97.md">更新日志</a>。版本信息统一维护在 <code>assets/release.json</code>，发布时更新版本号、日期并追加记录。</p>
+<h2>指标趋势</h2>
+<p>新增「指标趋势」入口，按同名、同单位、同样本汇总检验，亦支持日常健康指标；可搜索指标、筛选日期，查看原始变化曲线与逐次来源。报告关联项目可直接跳转到相应指标历史。</p>
 <h2>目录结构</h2>
-<p>2026-10-30 做过一次目录整理，现在只有两个内容根：</p>
+<p>2026-10-30 做过一次目录整理，2026-11 再次调整，把「个人健康数据」「工程文档」「界面设计稿」彻底分开。现在内容根如下：</p>
 <pre><code>F:/Health/
-├─ index.html        档案应用入口（双击打开）
-├─ assets/           应用代码：样式、档案数据、解析引擎、路由
-├─ server/           可选的图片识别服务（本机 127.0.0.1:8765）
+├─ frontend/         新版前端（React 18 + Vite + TypeScript，开发端口 127.0.0.1:5173）
+├─ backend/          新版后端（FastAPI + Uvicorn，监听 127.0.0.1:8001）
+├─ server/           共享数据/AI/MCP 核心模块（`health_server.py` / `health_features.py` / `health_mcp.py`）
 ├─ Tools/            脚本：解析回归、端到端测试、影像分析、链接检查
-├─ docs/             文档：Markdown 底稿 + 生成的 HTML 页面
-└─ data/             数据：报告照片、影像、导出的 CSV —— 不进 Git
+├─ docs/             工程文档：Markdown 底稿 + 生成的 HTML 页面（可进 Git）
+├─ design/           界面设计稿：原型图、空态设计稿（工程产物，可进 Git）
+├─ index.html        （旧版归档）单文件静态入口
+├─ assets/ &amp; js/     （旧版归档）旧前端样式、解析引擎与脚本
+├─ private_data/     个人健康记录：病历、就诊、检验转写、减重记录等（不进 Git）
+└─ data/             健康数据根：数据库、报告原件照片、影像、导出的 CSV —— 不进 Git
 </code></pre>
-<p><code>docs/</code> 与 <code>data/</code> 分开的理由：<strong>文档可以进版本库、可以发给别人看；数据不行</strong>。放在同一个目录里，一次误提交就会把照片和原始导出带上。<code>.gitignore</code> 已默认忽略 <code>data/</code> 与根目录下一切未放行的条目。</p>
+<p>分开的理由：<strong>工程代码/文档/设计稿可以进版本库、可以发给别人看；个人健康数据不行</strong>。放在同一个目录里，一次误提交就会把照片和原始导出带上。</p>
+<ul>
+<li><code>data/</code> 是「健康数据根」：只放数据库、报告原件、影像、导出 CSV 这类实际健康数据与原件，<code>data/设计稿/</code> 已迁出。</li>
+<li><code>design/</code> 是「界面设计稿」，属于项目工程产物，与个人健康数据、工程文档都分离。</li>
+<li><code>private_data/</code> 是「个人健康记录」（病历、就诊、检验转写、减重记录等），不进 Git，仅放行 <code>_meta/</code> 结构配置。</li>
+<li><code>.gitignore</code> 已默认忽略根目录下一切未放行的条目（<code>data/</code>、<code>private_data/</code> 内容、杂项）。</li>
+</ul>
 <h2>文档：docs/</h2>
 <div class="table-wrap"><table>
 <thead>
@@ -24,24 +57,16 @@
 <td>界面怎么用、四条录入通道、数据存哪、常见问题</td>
 </tr>
 <tr>
+<td><code>docs/个人健康档案产品与技术规划.md</code></td>
+<td>当前能力评估、跨端技术路线、数据同步与迁移、分阶段交付及验收；可直接阅读同名 HTML</td>
+</tr>
+<tr>
 <td><code>docs/HANDOFF.md</code></td>
 <td>交接说明：架构、数据模型、关键决策、已知坑、待办与验收命令（给接手维护的人看）</td>
 </tr>
-<tr>
-<td><code>docs/健康档案/</code></td>
-<td>个人资料、健康问题总表、用药记录、检查与就诊时间线、复诊与待办、就诊记录模板；旧版检验录入页 <code>检验趋势.html</code>（与首页共享同一份数据）</td>
-</tr>
-<tr>
-<td><code>docs/减重记录/</code></td>
-<td>目标与计划、热量估算规则、每周复盘、每日记录</td>
-</tr>
-<tr>
-<td><code>docs/主题/&lt;主题&gt;/</code></td>
-<td>各主题的原始记录与整理分析，一个主题一个目录</td>
-</tr>
 </tbody></table></div>
+<p><code>docs/</code> 只放<strong>工程/产品文档</strong>：使用指南、规划、架构、更新日志、HANDOFF、数据表结构说明等。个人健康记录（个人资料、健康问题总表、用药记录、检查与就诊时间线、复诊与待办、减重记录、各主题原始记录与分析等）已全部迁到 <code>private_data/</code>，与工程文档分离，不进 Git。要看这些记录，直接打开 <code>private_data/</code> 下对应目录，或在页面里跳转。</p>
 <p>每个 <code>.md</code> 旁边有一份同名 <code>.html</code>，是给人直接看的渲染版（<code>Tools/生成HTML档案.cjs</code> 生成，已有 HTML 不覆盖）。改内容改 <code>.md</code>，需要时重新生成 HTML。</p>
-<p><code>docs/主题/</code> 下不列目录名——目录名本身就是健康信息。要看有哪些主题，直接打开文件夹，或在页面的时间线与健康问题视图里跳转。</p>
 <h2>数据：data/</h2>
 <div class="table-wrap"><table>
 <thead>
@@ -72,12 +97,12 @@
 <td>否</td>
 </tr>
 <tr>
-<td><code>data/影像/&lt;部位&gt;/检查/</code></td>
+<td><code>data/右脚踝/检查/</code></td>
 <td>医院给的原片（DICOM），一次检查一个目录</td>
 <td>否</td>
 </tr>
 <tr>
-<td><code>data/影像/&lt;部位&gt;/&lt;分析&gt;/</code></td>
+<td><code>data/右脚踝/&lt;分析&gt;/</code></td>
 <td>由原片渲染出的切片图、序列汇总 JSON、关键图</td>
 <td>否</td>
 </tr>
@@ -88,41 +113,30 @@
 </tr>
 </tbody></table></div>
 <p><code>data/</code> 里的东西是<strong>原件、数据库与派生物</strong>，不是档案结论。结论写在 <code>docs/</code> 的 Markdown 里，指向这里的具体文件。删掉 <code>data/报告原件/</code> 里的照片，页面记录还在但会失去可追溯的原件；删掉 <code>data/health.db</code> 则是记录本身没了。</p>
-<h2>界面</h2>
-<p><code>index.html</code> 是单页档案应用，左侧目录对应七个视图：总览、健康问题、检验指标、检查时间线、用药记录、复诊待办、减重记录；个人资料与备份在左下角“数据仅存本机”卡片里，移动端在底部“更多”。</p>
-<p>检验指标页下面还有一个子页「全部记录」（<code>#/labs-all</code>）：检验页的「最近录入」只放 8 条，这里才是全部结果，按日期分组，可按项目/备注/医院搜索、按类别与来源报告筛选，每条都能编辑或删除。入口在检验页页头「全部记录」与「最近录入」右上角。</p>
+<h2>界面与数据存储</h2>
+<p>新版前端位于 <code>frontend/</code>（React 18 + Vite + TypeScript），侧栏（移动端为底栏）提供首页、就医记录、指标趋势、日常健康、健康主题、AI 问答与设置。点击「我的」可打开档案浮层切换或新增家庭成员，并进入成员管理、个人资料与数据管理。</p>
+<p>检验指标页下方保留子页「全部记录」（<code>#/labs-all</code>）：可按日期分组浏览全部结果，支持按项目/备注/医院搜索、按类别与来源报告筛选，逐条编辑或删除。</p>
 <ul>
-<li>只读内容（主题、证据、时间线、用药）来自 <code>assets/data.js</code>，它是 <code>docs/</code> 下 Markdown 的结构化摘要。改内容要两边都动：先改 Markdown，再同步 <code>data.js</code>。</li>
-<li>可写内容（检验结果、体重记录、身体围度、待办勾选、报告原件）存在<strong>本机 SQLite 数据库</strong> <code>data/health.db</code>，报告照片存成 <code>data/报告原件/files/</code> 下的真实文件。启动方式：双击根目录 <code>启动健康档案.bat</code>，浏览器会打开 <code>http://127.0.0.1:8765/</code>。</li>
-<li>为什么不再用浏览器存储：localStorage 上限约 5 MB，报告照片一多就撑爆；换浏览器、清站点数据就全没了。数据库没有这个限制，换浏览器也不影响。</li>
-<li>只有一份数据：不在浏览器里留副本。反过来，删掉 <code>data/health.db</code> 就真的没了——请定期用「导出完整备份」或在磁盘层面备份 <code>data/</code> 目录。</li>
-<li>降级行为：服务没启动时页面仍能打开，但会退回浏览器存储并明确提示（侧栏显示「浏览器存储模式」）。这不是同一份数据，只是应急；连上服务后可在「个人资料 → 数据存储」里点「合并浏览器数据」把它并进库里（按日期｜类别｜项目｜单位去重，点两次不会翻倍）。</li>
-<li><code>?offline=1</code> 参数强制浏览器存储模式，自动化测试用它避免把测试数据写进真库。</li>
-<li>备份（<code>health-archive</code> v2）含检验、体重、围度、勾选状态与报告原件图片；服务模式下由 <code>/api/export</code> 生成，把磁盘上的图片读回 base64。导入按记录 ID 合并，再按项目去重，也兼容只有 <code>labs</code> 的 v1 备份。</li>
-<li>界面文件：<code>assets/styles.css</code>、<code>assets/data.js</code>（档案内容数据）、<code>assets/parse.js</code>（报告解析）、<code>assets/app.js</code>（路由与交互）。</li>
-<li>服务文件：<code>server/health_server.py</code>（页面 + 数据库 + 识别）、<code>server/ocr_server.py</code>（识别逻辑，被前者复用）、<code>server/.venv/</code>（依赖，不进 Git）。只监听 <code>127.0.0.1</code>，不对外。</li>
+<li><strong>唯一数据真相</strong>：可写内容（检验结果、报告原件索引、就诊、用药、体重/围度/体成分、饮食、睡眠、体征、症状、待办与勾选）统一存入本机 SQLite 数据库 <code>data/health.db</code>；报告原件与饮食照片落盘至 <code>data/报告原件/files/</code> 等真实文件，不受浏览器存储上限限制。</li>
+<li><strong>备份与恢复</strong>：备份格式 <code>health-archive</code> v2 包含各表记录与报告原件图片（base64），由 <code>GET /api/export</code> 生成、<code>POST /api/import</code> 按记录 ID 合并并去重，同时兼容 v1 备份。请定期导出完整备份或在磁盘层面备份 <code>data/</code> 目录。</li>
+<li><strong>前端工程</strong>：<code>frontend/src/</code> 按功能模块划分（<code>home</code>、<code>records</code>、<code>visits</code>、<code>reports</code>、<code>meds</code>、<code>metrics</code>、<code>daily</code>、<code>themes</code>、<code>todos</code>、<code>assistant</code>、<code>me</code>、<code>members</code>、<code>settings</code>、<code>about</code>、<code>summary</code>），通过 Vite 代理访问 <code>127.0.0.1:8001</code> 的 <code>/api</code> 与 <code>/files</code>。</li>
+<li><strong>后端服务</strong>：<code>backend/app/</code>（FastAPI）复用 <code>server/health_server.py</code> 与 <code>server/health_features.py</code> 的存储与多模态/问答/成员能力，提供 <code>/api/health</code>、<code>/api/all</code>、<code>/api/visits</code>（逐条 CRUD + 乐观锁）、<code>/api/ai/*</code>、<code>/api/agent</code>、<code>/api/mcp/config</code>、<code>/files/*</code> 等接口，只监听 <code>127.0.0.1</code>，不对外暴露。</li>
 </ul>
 <h2>导入数据</h2>
-<p>四个通道（都在弹层里，解析全程在本机，不联网）：</p>
+<p>四个通道（都在弹层里；文本与 CSV 解析在本机完成，图片解析连接配置的多模态模型）：</p>
 <ul>
 <li>粘贴文本：把医院 App 或体检报告的文字复制进来，自动识别项目名、数值、单位、参考范围和日期；识别结果先进预览表，逐行确认后才写入。</li>
-<li>图片识别：选报告照片，交给本机的识别服务转成文字（见下）。识别结果会填进文字框，可以改错字再解析。</li>
+<li>图片识别：选报告照片，直接交给配置的多模态模型解析（见下）。识别结果会填进文字框，可以改错字再解析。</li>
 <li>CSV 文件：体检中心导出的表格，需含「项目」和「结果」两列表头（Excel 请先另存为 CSV）。</li>
 <li>JSON 备份：整库恢复或只导入其中一部分。先按记录 ID 合并，再按「日期｜类别｜项目｜单位」去重——同一项以文件里的为准，重复导入不会翻倍。</li>
 </ul>
 <p>预览表里低置信度的行（缺单位、缺参考范围）默认不勾选，需人工看过再勾。同一天、同项目、同单位的记录会按“更新”处理，重复导入不会翻倍。报告没印单位时，勾选后按 <code>—</code> 记录（不编造单位）；没印参考区间就留空，趋势图不画色带，图例写「N 次无参考区间」而不是「均正常」。</p>
-<p>已适配医院报告的常见形态：行首序号、<code>*</code> 互认标记、方法学括注（<code>项目名(酶法)</code>）、尾部英文缩写（<code>项目名 ENG</code>）、双横线区间（<code>下限--上限</code>）、页脚两位年份采样时间（<code>YY-MM-DD</code>，自动补全世纪）。正文日期优先于弹层里填的默认日期。报告写「标本类型」时会据此判类别——尿里的白细胞、红细胞归到「其他」，不会混进血常规。定性结果（阴性/阳性/normal）不进数值库，会列在「跳过」清单里说明原因。</p>
-<p>解析引擎在 <code>assets/parse.js</code>（纯函数，可独立测试）。回归用例：<code>Tools/test-parse.cjs</code>（70 项）、<code>Tools/e2e-import.js</code>（25 项）、<code>Tools/e2e-report.js</code>（24 项，报告原件）、<code>Tools/e2e-ocr.js</code>（19 项，图片识别）。</p>
-<h2>图片识别服务（可选）</h2>
-<p>装在 <code>server/</code>，不装也能用其它三个通道。</p>
-<ul>
-<li>用途只有一个：把报告照片认成文字行。它不判断哪个数字是哪个指标，识别结果一律进「导入数据」的预览表由人确认。</li>
-<li>启动：双击 <code>启动健康档案.bat</code>，窗口显示「引擎 就绪」即可；用完关掉窗口。首次或换电脑先跑 <code>server/安装依赖.bat</code>。</li>
-<li>只监听 <code>127.0.0.1:8765</code>，照片在内存里过一遍就丢，不落盘、不上传、不写日志。页面仍是双击打开的 <code>file://</code>，<strong>存储位置不变</strong>（不会因为用了服务就变成另一份数据）。</li>
-<li>引擎是 RapidOCR（PP-OCRv6 的 ONNX 模型，纯 CPU），一张全页报告约 1–3 秒；识别时会把同一行里的多个单元格用制表符拼回一行，正好是解析器要吃的格式。</li>
-<li>容易认错的类型（都在文字框里改掉即可）：方法学括注、带斜杠的单位、希腊字母、英文缩写里多出的空格、上下箭头。置信度低的行会在文字框下方提示行数。</li>
-<li>不想装服务时的替代：用手机系统取字（iOS 实况文本、安卓长按提取文字）后粘贴；或把图片给助手，由助手读图转成可粘贴的文本（<code>docs/健康档案/</code> 下有这么来的转写稿，文件名带日期）。</li>
-</ul>
+<p>已适配医院报告的常见形态：行首序号、<code>*</code> 互认标记、方法学括注（<code>项目名(酶法)</code>）、尾部英文缩写（<code>项目名 ENG</code>）、双横线区间（<code>下限--上限</code>）、页脚两位年份采样时间（<code>YY-MM-DD</code>，自动补全世纪）。正文日期优先于弹层里填的默认日期。报告写「标本类型」时会据此判类别——尿里的白细胞、红细胞归到「其他」，不会混进血常规。定性结果（阴性/阳性/弱阳性等）支持结构化落库（<code>qualitative</code> 字段），不折算为数值。</p>
+<p>解析引擎在 <code>assets/parse.js</code>（纯函数，可独立测试）。回归用例：<code>Tools/test-parse.cjs</code>（75 项全绿）；前端类型与构建验证：<code>cd frontend &amp;&amp; npm run build</code>。</p>
+<h2>多模态报告解析（可选）</h2>
+<p>报告图片直接交给配置的多模态模型读取，主服务不再加载 RapidOCR 或 ONNX Runtime。启动只需 Python 标准库，无须安装本地 OCR 依赖。历史 OCR 脚本仅留作旧版本参考。</p>
+<p>在「设置 → 模型连接」选择 Magpie 或自定义 API，保存后立即生效。也支持通过 <code>HEALTH_AI_URL</code>、<code>HEALTH_AI_MODEL</code> 与可选密钥设置启动默认值。模型须支持 Chat Completions 的 <code>image_url</code> 输入。使用远程服务时，报告图片会发送至该服务；界面会明确提示。未配置模型时，其余手工录入、文本/CSV 导入和档案功能仍可使用。</p>
+<p>模型输出经本机预览表核对后保存，不自动当成确诊或可信测量值。「存一份报告」页可保留模型解析文字；AI 问答也能直接查看当前成员最多 3 张相关报告图片，不要求先转成文字。详细数据范围见 <a href="docs/AI%E4%B8%8E%E5%A4%9A%E4%BA%BA%E6%A1%A3%E6%A1%88.md">AI 与多人档案</a>。</p>
 <h2>报告原件</h2>
 <p>检验页「报告原件」卡：</p>
 <ul>
