@@ -35,7 +35,17 @@ export function TodoRow({ todo, done, onToggle, editable, onEdit }: Props) {
         </i>
       </button>
       <div style={{ minWidth: 0, flex: 1 }}>
-        <p className="todo-text">{todo.text}</p>
+        <p className="todo-text">
+          {todo.flag ? (
+            <span
+              className="chip chip-sm"
+              style={{ marginRight: 6, color: 'var(--st-danger, #B4553F)', borderColor: 'rgba(180,85,63,0.35)', background: 'rgba(180,85,63,0.08)' }}
+            >
+              重点
+            </span>
+          ) : null}
+          {todo.text}
+        </p>
         <p className="todo-meta">
           {dateNode}
           {typeLabel ? '　·　' + typeLabel : ''}

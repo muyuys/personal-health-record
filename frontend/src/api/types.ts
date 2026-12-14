@@ -224,7 +224,7 @@ export interface TodoItem {
   text: string;
   groupName: string;
   meta: string;
-  flag: string;
+  flag: boolean | string | number;
   createdAt: number;
   dueDate: string;
   followType: string;

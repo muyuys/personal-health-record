@@ -8,6 +8,7 @@ import { useModal } from '../../components/Modal';
 import { useReportModal } from '../reports/ReportModal';
 import { ReportPicker } from '../reports/ReportPicker';
 import { useMedModal } from '../meds/MedModal';
+import { useTodoModal } from '../todos/TodoModal';
 import { TodoRow } from '../common/TodoRow';
 import type { FlatTodo } from '../../lib/todos';
 
@@ -63,6 +64,7 @@ export function VisitDetail({ id, onBack, onEdit, go, back }: Props) {
   const { closeModal, openModal } = useModal();
   const reportModal = useReportModal();
   const medModal = useMedModal();
+  const todoModal = useTodoModal();
   const [visit, setVisit] = useState<Visit | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -160,6 +162,16 @@ export function VisitDetail({ id, onBack, onEdit, go, back }: Props) {
       onSaved: () => void store.reload(),
     });
   const addMed = () => medModal({ mode: 'edit', presetVisitId: v.id, onSaved: () => void store.reload() });
+  const addTodo = () =>
+    todoModal({
+      presetGroupName: visitGroupName(v),
+      presetMeta: [v.department, v.hospital].filter(Boolean).join(' · '),
+      onSaved: () => void store.reload(),
+    });
+  const editTodo = (tid: string) => {
+    const found = todoItems.find((x) => x.id === tid);
+    if (found) todoModal({ todo: found, lockGroup: true, onSaved: () => void store.reload(), onDeleted: () => void store.reload() });
+  };
   // 关联已有报告：老版用 prompt 手填报告 id，这里开列表选择器（一次就诊只关联 1 份）
   const openReportPicker = () => openModal(<ReportPicker visit={v} close={closeModal} />, 'wide');
   const del = async () => {
@@ -279,13 +291,16 @@ export function VisitDetail({ id, onBack, onEdit, go, back }: Props) {
         {todosThis.length ? (
           <div style={{ display: 'flex', flexDirection: 'column' }}>
             {todosThis.map((t) => (
-              <TodoRow key={t.id} todo={todoFlat(t)} done={!!done[t.id]} onToggle={toggleTodo} />
+              <TodoRow key={t.id} todo={todoFlat(t)} done={!!done[t.id]} onToggle={toggleTodo} editable onEdit={editTodo} />
             ))}
           </div>
         ) : (
           <p className="hint">未添加下一步安排。</p>
         )}
-        <div className="form-actions"><button className="btn btn-ghost" type="button" onClick={() => go?.('todos')}>查看全部提醒 →</button></div>
+        <div className="form-actions">
+          <button className="btn btn-secondary" type="button" onClick={addTodo}><Icon name="plus" />添加提醒</button>
+          <button className="btn btn-ghost" type="button" onClick={() => go?.('todos')}>查看全部提醒 →</button>
+        </div>
         <p className="hint" style={{ marginTop: 'var(--sp-2)' }}>提醒按「{visitGroupName(v)}」分组自动归到这次就诊；同一天两次就诊会共用一个分组。</p>
       </section>
 

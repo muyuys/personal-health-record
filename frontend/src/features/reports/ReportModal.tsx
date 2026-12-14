@@ -137,6 +137,19 @@ function ReportModalBody({
   const removeOcrLab = (i: number) => {
     setOcr((prev) => (prev ? { ...prev, labs: prev.labs.filter((_, j) => j !== i) } : prev));
   };
+  const applyOcrToNote = () => {
+    if (!ocr || !ocr.lines.length) return;
+    const text = ocr.lines.join('\n').trim();
+    if (!text) return;
+    const cur = draft.note.trim();
+    if (cur && cur.includes(text)) {
+      setImportMsg('备注里已包含这段识别原文。');
+      return;
+    }
+    const nextNote = cur ? `${cur}\n${text}` : text;
+    setDraft((d) => ({ ...d, note: nextNote.slice(0, 4000) }));
+    setImportMsg('已将识别原文写入备注，点击下方「保存」后生效。');
+  };
   const numOrNull = (s: string): number | null => {
     if (s === '' || s == null) return null;
     const n = parseFloat(s);
@@ -293,7 +306,7 @@ function ReportModalBody({
             <div className="hint">（无原件图片）</div>
           )}
           <div style={{ flex: 1, minWidth: 200 }}>
-            {report.note ? <p className="hint" style={{ margin: '0 0 8px' }}>备注：{report.note}</p> : null}
+            {report.note ? <p className="hint" style={{ margin: '0 0 8px', whiteSpace: 'pre-wrap' }}>备注：{report.note}</p> : null}
             <p style={{ margin: '0 0 6px', fontSize: 13 }}><b>关联检验指标</b></p>
             {metricNames.length === 0 ? (
               <p className="hint" style={{ margin: 0 }}>（暂无关联的检验指标）</p>
@@ -355,9 +368,16 @@ function ReportModalBody({
         <div style={{ marginTop: 'var(--sp-4)', padding: 12, background: 'var(--bg-sunken)', borderRadius: 'var(--r-sm)' }}>
           {ocr.busy ? <p className="hint" style={{ margin: 0 }}>正在识别（需要多模态模型）…</p> : ocr.err ? <p className="hint" style={{ margin: 0, color: 'var(--st-danger)' }}>{ocr.err}</p> : (
             <>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
                 <b style={{ fontSize: 13 }}>识别结果 · 检验项 {ocr.labs.length} 条 · 原文 {ocr.lines.length} 行</b>
-                <button className="btn-plain" type="button" style={{ fontSize: 12 }} onClick={() => setOcr(null)}>关闭</button>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  {ocr.lines.length > 0 && (
+                    <button className="btn btn-secondary btn-mini" type="button" onClick={applyOcrToNote}>
+                      {draft.note.trim() ? '追加原文到备注' : '一键写入备注'}
+                    </button>
+                  )}
+                  <button className="btn-plain" type="button" style={{ fontSize: 12 }} onClick={() => setOcr(null)}>关闭</button>
+                </div>
               </div>
               {ocr.labs.length > 0 ? (
                 <>
@@ -391,7 +411,7 @@ function ReportModalBody({
               ) : (
                 <p className="hint" style={{ margin: 0 }}>未识别到结构化检验项。原文见下方，可手动录入。</p>
               )}
-              <details style={{ marginTop: 8 }}>
+              <details style={{ marginTop: 8 }} open={ocr.labs.length === 0 && ocr.lines.length > 0}>
                 <summary className="hint" style={{ cursor: 'pointer', margin: 0 }}>查看识别原文（{ocr.lines.length} 行）</summary>
                 <pre style={{ margin: '6px 0 0', whiteSpace: 'pre-wrap', fontSize: 12, maxHeight: 200, overflow: 'auto' }}>{ocr.lines.join('\n')}</pre>
               </details>
@@ -407,7 +427,7 @@ function ReportModalBody({
         <label className="field"><span>医院 / 机构</span><input maxLength={60} value={draft.hospital} onChange={(e) => setDraft((d) => ({ ...d, hospital: e.target.value }))} /></label>
         <label className="field"><span>项目组套</span><input list="rpPanelsModal" value={draft.panel} onChange={(e) => setDraft((d) => ({ ...d, panel: e.target.value }))} /><datalist id="rpPanelsModal">{PANELS.map((p) => <option key={p} value={p} />)}</datalist></label>
         <label className="field"><span>检验样本</span><input list="rpSpecimensModal" value={draft.specimen} onChange={(e) => setDraft((d) => ({ ...d, specimen: e.target.value }))} /><datalist id="rpSpecimensModal">{SPECIMENS.map((s) => <option key={s} value={s} />)}</datalist></label>
-        <label className="field"><span>备注</span><input maxLength={300} value={draft.note} onChange={(e) => setDraft((d) => ({ ...d, note: e.target.value }))} /></label>
+        <label className="field wide"><span>备注</span><textarea rows={3} maxLength={4000} value={draft.note} onChange={(e) => setDraft((d) => ({ ...d, note: e.target.value }))} placeholder="可手动填写，或识别报告后点上方「一键写入备注」" /></label>
         <label className="field wide">
           <span>关联就诊</span>
           <select value={visitId} onChange={(e) => setVisitId(e.target.value)}>

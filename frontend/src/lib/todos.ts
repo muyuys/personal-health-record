@@ -7,7 +7,7 @@ export interface FlatTodo {
   id: string;
   text: string;
   meta: string;
-  flag?: boolean | string;
+  flag?: boolean | string | number;
   followType: string;
   group: string;
   dueDate?: string;

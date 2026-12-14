@@ -167,7 +167,7 @@ export function VitalsSeg() {
               </label></div>
             </div>
             <div className="chart-box">
-              <TrendChart points={points} low={vitalRange(metric).slice(0, 1)[0]} high={vitalRange(metric)[1]} unit={m.unit} emptyText="这项还没有记录" />
+              <TrendChart points={points} low={vitalRange(metric).slice(0, 1)[0]} high={vitalRange(metric)[1]} unit={m.unit} name={m.label} emptyText="这项还没有记录" />
             </div>
           </section>
 
