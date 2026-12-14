@@ -2,7 +2,7 @@
 // 统一的时间线：就诊 + 报告 + 无报告归属的检验 + 用药；
 // 顶部 全部/就诊/报告/用药 分段筛选（带计数）+ 搜索/日期筛选面板；
 // 结果按年份分组、每页 20 条；页头四按钮（指标趋势 / 搜索 / 存一份报告 / 记一次就诊）。
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
@@ -11,6 +11,7 @@ import { api } from '../../api/client';
 import { RecCard } from './RecCard';
 import { useReportModal } from '../reports/ReportModal';
 import { useMedModal } from '../meds/MedModal';
+import { useGlobalSearchModal } from '../common/GlobalSearchModal';
 import {
   REC_TYPES,
   filterEvents,
@@ -24,19 +25,56 @@ import {
 } from './recordsEvents';
 
 const REC_PAGE_SIZE = 20;
+const VALID_TYPES = new Set<RecType>(['all', 'visit', 'report', 'med']);
+
+function parseRecordsQuery(query?: Record<string, string>, fallbackType?: RecType): RecordsQuery {
+  const rawT = query?.t as RecType | undefined;
+  const t: RecType = rawT && VALID_TYPES.has(rawT) ? rawT : fallbackType || 'all';
+  const p = Math.max(1, parseInt(query?.p || '1', 10) || 1);
+  return {
+    t,
+    q: query?.q || '',
+    from: query?.from || '',
+    to: query?.to || '',
+    p,
+  };
+}
+
+function buildRecordsPath(state: RecordsQuery): string {
+  const params = new URLSearchParams();
+  if (state.t && state.t !== 'all') params.set('t', state.t);
+  if (state.q) params.set('q', state.q);
+  if (state.from) params.set('from', state.from);
+  if (state.to) params.set('to', state.to);
+  if (state.p > 1) params.set('p', String(state.p));
+  const qs = params.toString();
+  return qs ? `records?${qs}` : 'records';
+}
 
 interface Props {
   go: (to: string) => void;
-  onOpenVisit: (id: string) => void;
+  onOpenVisit: (id: string, back?: string) => void;
   onNewVisit: () => void;
   flash?: { kind: string; id: string } | null;
+  initialType?: RecType;
+  initialAction?: 'new-report';
+  routeQuery?: Record<string, string>;
 }
 
-export function RecordsView({ go, onOpenVisit, onNewVisit, flash }: Props) {
+export function RecordsView({
+  go,
+  onOpenVisit,
+  onNewVisit,
+  flash,
+  initialType,
+  initialAction,
+  routeQuery,
+}: Props) {
   const { setHead } = useHead();
   const { data, loading, error, reload } = useStore();
   const openReport = useReportModal();
   const openMed = useMedModal();
+  const openSearch = useGlobalSearchModal(go);
 
   const goMetric = (name: string) => {
     void name;
@@ -57,9 +95,61 @@ export function RecordsView({ go, onOpenVisit, onNewVisit, flash }: Props) {
     openMed({ mode: 'edit', onSaved: () => void reload() });
   };
 
-  const [q, setQ] = useState<RecordsQuery>({ t: 'all', q: '', from: '', to: '', p: 1 });
+  const searchRef = useRef(openSearch);
+  const openReportNewRef = useRef(openReportNew);
+  const onNewVisitRef = useRef(onNewVisit);
+  searchRef.current = openSearch;
+  openReportNewRef.current = openReportNew;
+  onNewVisitRef.current = onNewVisit;
+
+  const [q, setQ] = useState<RecordsQuery>(() => parseRecordsQuery(routeQuery, initialType));
   const [panelOpen, setPanelOpen] = useState(false);
   const [memberName, setMemberName] = useState('我的档案');
+
+  // 路由切换（如 #/reports、#/meds 或带 query 返回）时同步筛选态
+  const routeKey = JSON.stringify({
+    t: routeQuery?.t || '',
+    q: routeQuery?.q || '',
+    from: routeQuery?.from || '',
+    to: routeQuery?.to || '',
+    p: routeQuery?.p || '',
+    initialType: initialType || '',
+  });
+  const prevRouteKeyRef = useRef(routeKey);
+  useEffect(() => {
+    if (prevRouteKeyRef.current === routeKey) return;
+    prevRouteKeyRef.current = routeKey;
+    const next = parseRecordsQuery(routeQuery, initialType);
+    setQ((prev) =>
+      prev.t === next.t &&
+      prev.q === next.q &&
+      prev.from === next.from &&
+      prev.to === next.to &&
+      prev.p === next.p
+        ? prev
+        : next,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeKey]);
+
+  // 筛选条件与页码同步到 URL hash（用 replaceState 避免触发 hashchange 死循环）
+  useEffect(() => {
+    const nextHash = '#/' + buildRecordsPath(q);
+    if (typeof window !== 'undefined' && window.location.hash !== nextHash) {
+      window.history.replaceState(null, '', nextHash);
+    }
+  }, [q]);
+
+  // 路由为 #/new-report 时自动拉起新建报告弹层
+  const newReportHandledRef = useRef(false);
+  useEffect(() => {
+    if (initialAction === 'new-report' && !newReportHandledRef.current) {
+      newReportHandledRef.current = true;
+      openReportNewRef.current();
+    } else if (initialAction !== 'new-report') {
+      newReportHandledRef.current = false;
+    }
+  }, [initialAction]);
 
   useEffect(() => {
     let alive = true;
@@ -99,15 +189,16 @@ export function RecordsView({ go, onOpenVisit, onNewVisit, flash }: Props) {
             className="icon-btn"
             type="button"
             aria-label="搜索档案"
-            onClick={() => go('records')}
+            title="搜索档案（/）"
+            onClick={() => searchRef.current()}
           >
             <Icon name="search" />
           </button>
-          <button className="btn btn-secondary" type="button" onClick={openReportNew}>
+          <button className="btn btn-secondary" type="button" onClick={() => openReportNewRef.current()}>
             <Icon name="file" />
             存一份报告
           </button>
-          <button className="btn btn-primary" type="button" onClick={onNewVisit}>
+          <button className="btn btn-primary" type="button" onClick={() => onNewVisitRef.current()}>
             <Icon name="plus" />
             记一次就诊
           </button>
@@ -159,7 +250,7 @@ export function RecordsView({ go, onOpenVisit, onNewVisit, flash }: Props) {
   const summaryText = q.q || q.from || q.to || q.t !== 'all' ? `已筛选 · 共 ${tierCount} 条` : '';
 
   const openEvent = (ev: RecEvent) => {
-    if (ev.kind === 'visit') onOpenVisit(ev.id);
+    if (ev.kind === 'visit') onOpenVisit(ev.id, buildRecordsPath(q));
     else if (ev.kind === 'med') openMedView(ev.id);
     else if (ev.kind === 'report') openReportView(ev.id);
     else if (ev.kind === 'lab') go('labs-all');
@@ -195,13 +286,15 @@ export function RecordsView({ go, onOpenVisit, onNewVisit, flash }: Props) {
         </div>
         <div className="seg-tools">
           <button
-            className="icon-btn"
+            className={'btn ' + (filtered ? 'btn-primary' : 'btn-secondary')}
             type="button"
-            aria-label="搜索与日期筛选"
+            aria-label="按关键词与日期筛选"
             aria-expanded={panelShown}
+            aria-controls="recFilterPanel"
+            aria-pressed={filtered}
             onClick={() => setPanelOpen((v) => !v)}
           >
-            <Icon name="search" />
+            筛选
           </button>
         </div>
       </div>

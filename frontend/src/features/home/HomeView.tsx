@@ -1,12 +1,16 @@
 // 首页：复刻旧前端 renderHome（js/app.views.records.js:325）。
 // 结构：危急过敏横幅 → 三张快捷卡 → 接下来要做（todo 行）→ 最近记录（RecCard 紧凑）。
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
 import { RecCard } from '../records/RecCard';
 import { homeRecent, type RecEvent } from '../records/recordsEvents';
 import { TodoRow } from '../common/TodoRow';
+import { useRecordPickerModal } from '../common/RecordPickerModal';
+import { useGlobalSearchModal } from '../common/GlobalSearchModal';
+import { useReportModal } from '../reports/ReportModal';
+import { useMedModal } from '../meds/MedModal';
 import { nextUpTodos, openTodos, overdueCount } from '../../lib/todos';
 import { api } from '../../api/client';
 import type { Allergy } from '../../api/types';
@@ -14,6 +18,15 @@ import type { Allergy } from '../../api/types';
 export function HomeView({ go }: { go: (to: string) => void }) {
   const { setHead } = useHead();
   const { data, loading, error, reload, setData } = useStore();
+  const openReport = useReportModal();
+  const openMed = useMedModal();
+  const openRecordPicker = useRecordPickerModal(go, () => void reload());
+  const openSearch = useGlobalSearchModal(go);
+
+  const searchRef = useRef(openSearch);
+  const pickerRef = useRef(openRecordPicker);
+  searchRef.current = openSearch;
+  pickerRef.current = openRecordPicker;
 
   const lastDate = data
     ? [
@@ -38,10 +51,20 @@ export function HomeView({ go }: { go: (to: string) => void }) {
       sub: lastDate ? `最近更新 ${lastDate}　·　数据存在本机，随时可以补` : '从第一次记录开始',
       actions: (
         <>
-          <button className="icon-btn" type="button" aria-label="搜索档案" onClick={() => go('records')}>
+          <button
+            className="icon-btn"
+            type="button"
+            aria-label="搜索档案"
+            title="搜索档案（/）"
+            onClick={() => searchRef.current()}
+          >
             <Icon name="search" />
           </button>
-          <button className="btn btn-primary" type="button" onClick={() => go('new-visit')}>
+          <button
+            className="btn btn-primary only-desktop"
+            type="button"
+            onClick={() => pickerRef.current()}
+          >
             <Icon name="plus" />
             记一笔
           </button>
@@ -64,7 +87,7 @@ export function HomeView({ go }: { go: (to: string) => void }) {
   if (!data) return null;
 
   const critical: Allergy[] = data.allergies.filter((a) => a.severity === 'critical');
-  const tasks = nextUpTodos(data, 5);
+  const tasks = nextUpTodos(data, 3);
   const recent = homeRecent(data, 3);
   const openCount = openTodos(data).length;
   const overdue = overdueCount(data);
@@ -80,6 +103,39 @@ export function HomeView({ go }: { go: (to: string) => void }) {
   };
 
   const openEvent = (ev: RecEvent) => {
+    if (ev.kind === 'report') {
+      const rep = data.reports.find((r) => r.id === ev.id) || null;
+      if (rep) {
+        openReport({
+          mode: 'view',
+          report: rep,
+          onSaved: () => void reload(),
+          onDeleted: () => void reload(),
+          goMetric: () => go('metrics'),
+        });
+      }
+      return;
+    }
+    if (ev.kind === 'med') {
+      const med = data.medications.find((m) => m.id === ev.id) || null;
+      if (med) {
+        openMed({
+          mode: 'view',
+          med,
+          onSaved: () => void reload(),
+          onDeleted: () => void reload(),
+        });
+      }
+      return;
+    }
+    if (ev.kind === 'visit') {
+      go('visit/' + ev.id);
+      return;
+    }
+    if (ev.kind === 'lab') {
+      go('labs-all');
+      return;
+    }
     if (ev.href) {
       const target = ev.href.replace(/^#\//, '');
       go(target);
@@ -116,7 +172,11 @@ export function HomeView({ go }: { go: (to: string) => void }) {
             <span className="qc-desc">日期 + 一段记录</span>
           </span>
         </button>
-        <button className="quick-card" type="button" onClick={() => go('new-report')}>
+        <button
+          className="quick-card"
+          type="button"
+          onClick={() => openReport({ mode: 'edit', onSaved: () => void reload() })}
+        >
           <span className="qc-icon"><Icon name="file" /></span>
           <span className="qc-body">
             <span className="qc-title">存一份报告</span>

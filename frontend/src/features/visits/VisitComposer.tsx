@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../../api/client';
 import { ConflictError, type Visit, type Report } from '../../api/types';
 import { useHead } from '../../components/head';
+import { useModal } from '../../components/Modal';
 import { useStore } from '../../store/useStore';
 import { Icon } from '../../components/icons';
 import { shrinkImage } from '../../lib/image';
@@ -54,16 +55,36 @@ function Fold({ title, note, children }: { title: string; note: string; children
 export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
   const store = useStore();
   const reports = store.data?.reports || [];
-  const [draft, setDraft] = useState<Draft>(edit ? stripMeta(edit) : empty(presetDate, '门诊'));
+  const initialDraftRef = useRef<Draft>(edit ? stripMeta(edit) : empty(presetDate, '门诊'));
+  const savedRef = useRef(false);
+  const [draft, setDraft] = useState<Draft>(() => ({ ...initialDraftRef.current }));
   const [files, setFiles] = useState<File1[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { setHead } = useHead();
+  const { openModal, closeModal } = useModal();
   const camRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   // 页头按钮需要拿到最新的 onSave（否则会闭包住首次渲染的空 draft）
   const saveRef = useRef<() => void>(() => {});
   const cancelRef = useRef<() => void>(() => {});
+
+  const isDirty =
+    !savedRef.current &&
+    (files.length > 0 ||
+      (Object.keys(initialDraftRef.current) as (keyof Draft)[]).some(
+        (k) => String(draft[k] ?? '') !== String(initialDraftRef.current[k] ?? ''),
+      ));
+
+  useEffect(() => {
+    if (!isDirty || saving) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDirty, saving]);
 
   useEffect(() => {
     setHead({
@@ -141,9 +162,11 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
       const payload = { ...draft, reportId };
       if (edit) {
         const res = await api.updateVisit({ ...edit, ...payload });
+        savedRef.current = true;
         onSaved(res.item.id);
       } else {
         const res = await api.createVisit(payload);
+        savedRef.current = true;
         onSaved(res.item.id);
       }
     } catch (e) {
@@ -192,9 +215,45 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
     ? '已填 诊断'
     : [['chief', '就诊原因'], ['note', '医嘱']].filter(([k]) => has(k as keyof Draft)).map(([, l]) => l).join('、') || '未记录';
 
+  const handleCancel = () => {
+    if (!isDirty) {
+      onCancel();
+      return;
+    }
+    openModal(
+      <>
+        <div className="modal-head">
+          <div>
+            <h2>放弃未保存的就诊记录？</h2>
+            <p>已填写的内容尚未保存，现在离开将丢失本次修改。</p>
+          </div>
+          <button className="modal-close" type="button" aria-label="关闭" onClick={closeModal}>
+            <Icon name="close" />
+          </button>
+        </div>
+        <div className="form-actions" style={{ justifyContent: 'flex-end' }}>
+          <button
+            className="btn btn-danger-ghost"
+            type="button"
+            onClick={() => {
+              savedRef.current = true;
+              closeModal();
+              onCancel();
+            }}
+          >
+            放弃本次内容
+          </button>
+          <button className="btn btn-primary" type="button" onClick={closeModal}>
+            继续填写
+          </button>
+        </div>
+      </>,
+    );
+  };
+
   // 每次渲染都把最新的回调挂到 ref，页头按钮经 ref 调用，避免闭包住旧 draft
   saveRef.current = () => void onSave();
-  cancelRef.current = onCancel;
+  cancelRef.current = handleCancel;
 
   return (
     <div className="stack">
@@ -293,9 +352,20 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
           </div>
         )}
 
-        <div className="form-actions only-mobile" style={{ marginTop: 'var(--sp-5)' }}>
-          <button className="btn btn-primary" type="button" onClick={() => void onSave()} disabled={saving}>{saving ? '保存中…' : '保存记录'}</button>
-          <button className="btn btn-secondary" type="button" onClick={onCancel}>取消</button>
+        <div
+          className="form-actions"
+          style={{
+            marginTop: 'var(--sp-5)',
+            paddingTop: 'var(--sp-4)',
+            borderTop: '1px solid var(--line-soft)',
+          }}
+        >
+          <button className="btn btn-primary" type="button" onClick={() => void onSave()} disabled={saving}>
+            {saving ? '保存中…' : '保存记录'}
+          </button>
+          <button className="btn btn-secondary" type="button" onClick={handleCancel}>
+            取消
+          </button>
         </div>
         <p className="hint" style={{ marginTop: 'var(--sp-4)' }}>以后随时可以补充</p>
 

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { api } from '../../api/client';
 import type { Visit } from '../../api/types';
 import { useHead } from '../../components/head';
@@ -16,6 +16,8 @@ interface Props {
   onBack: () => void;
   onEdit: (v: Visit) => void;
   go?: (to: string) => void;
+  /** 从列表带筛选进入时的返回目标（保留筛选与页码） */
+  back?: string;
 }
 
 function fmtWhen(ms: number): string {
@@ -54,7 +56,7 @@ function Fold({ id, title, note, children, open }: { id: string; title: string; 
   );
 }
 
-export function VisitDetail({ id, onBack, onEdit, go }: Props) {
+export function VisitDetail({ id, onBack, onEdit, go, back }: Props) {
   const store = useStore();
   const { data } = store;
   const { setHead } = useHead();
@@ -64,6 +66,14 @@ export function VisitDetail({ id, onBack, onEdit, go }: Props) {
   const [visit, setVisit] = useState<Visit | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+
+  const handleBack = useCallback(() => {
+    if (back && go) {
+      go(back.replace(/^#\//, ''));
+      return;
+    }
+    onBack();
+  }, [back, go, onBack]);
 
   // 先从 store 里找，找不到再单独拉（逐条 CRUD）
   useEffect(() => {
@@ -109,12 +119,12 @@ export function VisitDetail({ id, onBack, onEdit, go }: Props) {
       sub: [v.date, v.visitType, v.department].filter(Boolean).join('　·　'),
       actions: (
         <>
-          <button className="btn btn-secondary" type="button" onClick={onBack}>← 就医记录</button>
+          <button className="btn btn-secondary" type="button" onClick={handleBack}>← 就医记录</button>
           <button className="btn btn-primary" type="button" onClick={() => onEdit(v)}><Icon name="plus" />编辑记录</button>
         </>
       ),
     });
-  }, [v, setHead, onBack, onEdit]);
+  }, [v, setHead, handleBack, onEdit]);
 
   if (!v) {
     if (error)
@@ -131,7 +141,7 @@ export function VisitDetail({ id, onBack, onEdit, go }: Props) {
           <h3>这条记录不在了</h3>
           <p>可能已被删除。回到就医记录可以看其它记录。</p>
           <div className="empty-actions">
-            <button className="btn btn-primary" type="button" onClick={onBack}>回到就医记录</button>
+            <button className="btn btn-primary" type="button" onClick={handleBack}>回到就医记录</button>
           </div>
         </div>
       </div>
@@ -159,7 +169,7 @@ export function VisitDetail({ id, onBack, onEdit, go }: Props) {
       await api.deleteVisit(v.id, cur?.revision ?? 0);
       closeModal();
       await store.reload();
-      onBack();
+      handleBack();
     } catch (e) {
       alert('删除失败：' + (e instanceof Error ? e.message : String(e)));
     }
@@ -261,7 +271,7 @@ export function VisitDetail({ id, onBack, onEdit, go }: Props) {
             ))}
           </div>
         ) : <p className="hint">没有状态为「在服」的用药。</p>}
-        <div className="form-actions"><button className="btn btn-ghost" type="button" onClick={() => go?.('records')}>查看全部用药 →</button></div>
+        <div className="form-actions"><button className="btn btn-ghost" type="button" onClick={() => go?.('meds')}>查看全部用药 →</button></div>
       </section>
 
       <section className="card">

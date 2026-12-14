@@ -1,9 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { HeadProvider } from './components/head';
 import { ModalProvider } from './components/Modal';
 import { Shell } from './components/Shell';
 import { useRoute } from './store/useRoute';
-import { useStore } from './store/useStore';
 import { HomeView } from './features/home/HomeView';
 import { RecordsView } from './features/records/RecordsView';
 import { VisitDetail } from './features/visits/VisitDetail';
@@ -20,12 +19,41 @@ import { MeView } from './features/me/MeView';
 import { SettingsView } from './features/settings/SettingsView';
 import { AssistantView } from './features/assistant/AssistantView';
 import { MembersView } from './features/members/MembersView';
+import { useGlobalSearchModal } from './features/common/GlobalSearchModal';
 import type { Visit } from './api/types';
 
 function Views() {
   const { route, go } = useRoute();
-  const store = useStore();
   const [editing, setEditing] = useState<Visit | undefined>(undefined);
+  const openSearch = useGlobalSearchModal(go);
+  const searchRef = useRef(openSearch);
+  searchRef.current = openSearch;
+
+  // 全局 `/` 快捷键唤起全局搜索弹层（输入框内与弹层已打开时除外）
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('.modal-root')) return;
+      e.preventDefault();
+      searchRef.current();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const openVisit = (id: string, back?: string) => {
+    go(back ? `visit/${id}?back=${encodeURIComponent(back)}` : `visit/${id}`);
+  };
 
   const render = () => {
     switch (route.name) {
@@ -35,7 +63,8 @@ function Views() {
         return (
           <RecordsView
             go={go}
-            onOpenVisit={(id) => go('visit/' + id)}
+            routeQuery={route.query}
+            onOpenVisit={openVisit}
             onNewVisit={() => {
               setEditing(undefined);
               go('new-visit');
@@ -47,7 +76,8 @@ function Views() {
           <VisitDetail
             id={route.param!}
             go={go}
-            onBack={() => go('records')}
+            back={route.query.back}
+            onBack={() => go(route.query.back ? route.query.back.replace(/^#\//, '') : 'records')}
             onEdit={(v) => {
               setEditing(v);
               go('new-visit');
@@ -87,12 +117,38 @@ function Views() {
       case 'summary':
         return <SummaryView go={go} presetVisit={route.query.visit} />;
       case 'meds':
+        return (
+          <RecordsView
+            go={go}
+            initialType="med"
+            routeQuery={route.query}
+            onOpenVisit={openVisit}
+            onNewVisit={() => {
+              setEditing(undefined);
+              go('new-visit');
+            }}
+          />
+        );
       case 'reports':
+        return (
+          <RecordsView
+            go={go}
+            initialType="report"
+            routeQuery={route.query}
+            onOpenVisit={openVisit}
+            onNewVisit={() => {
+              setEditing(undefined);
+              go('new-visit');
+            }}
+          />
+        );
       case 'new-report':
         return (
           <RecordsView
             go={go}
-            onOpenVisit={(id) => go('visit/' + id)}
+            initialAction="new-report"
+            routeQuery={route.query}
+            onOpenVisit={openVisit}
             onNewVisit={() => {
               setEditing(undefined);
               go('new-visit');
@@ -114,15 +170,6 @@ function Views() {
         return <HomeView go={go} />;
     }
   };
-
-  // store 尚未就绪时（首页依赖全量），给出加载态
-  if (route.name === 'home' && store.loading && !store.data) {
-    return (
-      <Shell route={route} go={go}>
-        <p className="hint">加载中…</p>
-      </Shell>
-    );
-  }
 
   return (
     <Shell route={route} go={go}>
