@@ -11,6 +11,7 @@
 
 import { useEffect, useState } from 'react';
 import { api } from '../api/client';
+import { getActiveProfile } from '../api/profile';
 import type { Snapshot } from '../api/types';
 
 export interface Store {
@@ -28,39 +29,115 @@ interface State {
   error: string | null;
 }
 
-let state: State = { data: null, loading: true, error: null };
-let seq = 0; // 每次 reload 自增；只允许最后一次发起的响应写入 state
+const SNAP_CACHE_PREFIX = 'ph-snap-v1:';
+
+function readCache(pid: string): Snapshot | null {
+  try {
+    const raw = sessionStorage.getItem(SNAP_CACHE_PREFIX + pid);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Snapshot) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCache(pid: string, snap: Snapshot): void {
+  try {
+    sessionStorage.setItem(SNAP_CACHE_PREFIX + pid, JSON.stringify(snap));
+  } catch {
+    /* 隐私模式或超配额时静默降级 */
+  }
+}
+
+let activePid = getActiveProfile();
+const initialSnap = readCache(activePid);
+let state: State = { data: initialSnap, loading: !initialSnap, error: null };
+let seq = 0; // 每次请求自增；只允许最后一次发起的响应写入 state
+let initialized = false;
+let inflight: Promise<Snapshot | null> | null = null;
+let inflightPid: string | null = null;
 const listeners = new Set<() => void>();
 
 function emit() {
   listeners.forEach((l) => l());
 }
 
-async function reload(): Promise<Snapshot | null> {
-  const mine = ++seq;
-  if (!state.data) {
-    state = { ...state, loading: true };
+function syncProfileIfChanged(): string {
+  const pid = getActiveProfile();
+  if (pid !== activePid) {
+    activePid = pid;
+    initialized = false;
+    const cached = readCache(pid);
+    state = { data: cached, loading: !cached, error: null };
     emit();
   }
-  try {
-    const snap = await api.getAll();
-    if (mine === seq) {
-      state = { data: snap, loading: false, error: null };
-      emit();
-    }
-    return snap;
-  } catch (e) {
-    if (mine === seq) {
-      state = { data: state.data, loading: false, error: e instanceof Error ? e.message : String(e) };
-      emit();
-    }
-    return null;
+  return pid;
+}
+
+function fetchFresh(pid: string): Promise<Snapshot | null> {
+  const mine = ++seq;
+  if (!state.data) {
+    state = { ...state, loading: true, error: null };
+    emit();
   }
+  const p = (async (): Promise<Snapshot | null> => {
+    try {
+      const snap = await api.getAll();
+      writeCache(pid, snap);
+      if (mine === seq) {
+        state = { data: snap, loading: false, error: null };
+        emit();
+      }
+      return snap;
+    } catch (e) {
+      if (mine === seq) {
+        state = {
+          data: state.data,
+          loading: false,
+          error: e instanceof Error ? e.message : String(e),
+        };
+        emit();
+      }
+      return null;
+    } finally {
+      if (mine === seq) {
+        inflight = null;
+        inflightPid = null;
+      }
+    }
+  })();
+  inflight = p;
+  inflightPid = pid;
+  return p;
+}
+
+/** 显式强制刷新（保存/删除/重试按钮调用）：始终发起新请求并更新缓存。 */
+function reload(): Promise<Snapshot | null> {
+  const pid = syncProfileIfChanged();
+  initialized = true;
+  return fetchFresh(pid);
+}
+
+/** 视图挂载时调用：仅首次或成员变化时静默拉一次，并发复用 inflight，切页不重复请求。 */
+function ensureLoaded(): Promise<Snapshot | null> {
+  const pid = syncProfileIfChanged();
+  if (initialized) {
+    if (inflight && inflightPid === pid) return inflight;
+    return Promise.resolve(state.data);
+  }
+  if (inflight && inflightPid === pid) {
+    return inflight;
+  }
+  initialized = true;
+  return fetchFresh(pid);
 }
 
 function setData(updater: (prev: Snapshot) => Snapshot) {
   if (!state.data) return;
-  state = { ...state, data: updater(state.data) };
+  const next = updater(state.data);
+  state = { ...state, data: next };
+  writeCache(activePid, next);
   emit();
 }
 
@@ -75,10 +152,9 @@ export function useStore(): Store {
     };
   }, []);
 
-  // 挂载时拉一次（与旧行为一致：每个视图进来都拿最新数据）。
-  // 并发挂载会各发一次 GET，但只有最后一次响应落地，不会互相覆盖。
+  // 首次挂载拉取（含 SWR 静默刷新）；已有快照时切页直接复用内存态，不再重复请求 /api/all。
   useEffect(() => {
-    void reload();
+    void ensureLoaded();
   }, []);
 
   return { data: state.data, loading: state.loading, error: state.error, reload, setData };

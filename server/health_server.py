@@ -394,9 +394,12 @@ def get_meta(k, default=None):
     return row["v"] if row else default
 
 
-def export_status():
+_UNSET = object()
+
+
+def export_status(last_raw=_UNSET):
     """上次导出时间与是否需要提醒。lastExportAt 存纪元秒。"""
-    raw = get_meta("lastExportAt")
+    raw = get_meta("lastExportAt") if last_raw is _UNSET else last_raw
     try:
         last = int(raw) if raw not in (None, "") else None
     except (TypeError, ValueError):
@@ -476,10 +479,19 @@ def get_all():
             "FROM family_history ORDER BY relation, condition")]
         surgeries = [dict(r) for r in c.execute(
             "SELECT id,date,name,hospital,note,created_at AS createdAt FROM surgery ORDER BY date DESC")]
-        visits = [dict(r) for r in c.execute(
-            "SELECT id,date,visit_type AS visitType,department,hospital,doctor,chief,"
-            "diagnosis,summary,report_id AS reportId,note,created_at AS createdAt "
-            "FROM visit ORDER BY date DESC, created_at DESC")]
+        try:
+            visits = [dict(r) for r in c.execute(
+                "SELECT id,date,visit_type AS visitType,department,hospital,doctor,chief,"
+                "diagnosis,summary,report_id AS reportId,note,created_at AS createdAt,"
+                "COALESCE(revision,0) AS revision "
+                "FROM visit ORDER BY date DESC, created_at DESC")]
+        except sqlite3.OperationalError:
+            visits = [dict(r) for r in c.execute(
+                "SELECT id,date,visit_type AS visitType,department,hospital,doctor,chief,"
+                "diagnosis,summary,report_id AS reportId,note,created_at AS createdAt "
+                "FROM visit ORDER BY date DESC, created_at DESC")]
+            for v in visits:
+                v["revision"] = 0
         medications = [dict(r) for r in c.execute(
             "SELECT id,name,dose,frequency,route,start_date AS startDate,"
             "end_date AS endDate,purpose,status,note,visit_id AS visitId,created_at AS createdAt,"
@@ -521,8 +533,10 @@ def get_all():
             "FROM todo_item ORDER BY created_at, id")]
         profile_overrides = {r["k"]: _s(r["v"]) for r in c.execute(
             "SELECT k,v FROM profile_override")}
-        row = c.execute("SELECT v FROM meta WHERE k='savedAt'").fetchone()
-        saved_at = int(row["v"]) if row else None
+        meta_rows = {r["k"]: r["v"] for r in c.execute(
+            "SELECT k, v FROM meta WHERE k IN ('savedAt', 'lastExportAt')")}
+        saved_at = int(meta_rows["savedAt"]) if meta_rows.get("savedAt") not in (None, "") else None
+        last_export_raw = meta_rows.get("lastExportAt")
     if _profile_scope.get() != "default":
         for report in reports:
             if report.get("file"):
@@ -536,7 +550,7 @@ def get_all():
             "sleepLogs": sleep_logs,
             "issueStatus": issue_status, "todoItems": todo_items,
             # 上次导出状态：前端据此在首页提示「未备份」，不额外发通知
-            "export": export_status()}
+            "export": export_status(last_export_raw)}
 
 
 def _s(v):

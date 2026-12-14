@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from ..db import connect, _db_lock
 from ..models import Visit, VisitCreate, VisitUpdate, WriteResult
 from ..deps import profile_context, resolve_profile
+from .snapshot import invalidate_snapshot
 
 router = APIRouter(prefix="/api/visits", tags=["visits"])
 
@@ -69,7 +70,9 @@ def create_visit(body: VisitCreate, pid: str = Depends(resolve_profile)):
              body.chief, body.diagnosis, body.summary, body.reportId, body.note, created),
         )
         r = c.execute("SELECT * FROM visit WHERE id=?", (vid,)).fetchone()
-        return WriteResult(item=_row_to_visit(r), revision=0)
+        res = WriteResult(item=_row_to_visit(r), revision=0)
+    invalidate_snapshot(pid)
+    return res
 
 
 @router.put("/{vid}", response_model=WriteResult)
@@ -92,7 +95,9 @@ def update_visit(vid: str, body: VisitUpdate, pid: str = Depends(resolve_profile
              new_rev, vid, cur_rev),
         )
         r2 = c.execute("SELECT * FROM visit WHERE id=?", (vid,)).fetchone()
-        return WriteResult(item=_row_to_visit(r2), revision=new_rev)
+        res = WriteResult(item=_row_to_visit(r2), revision=new_rev)
+    invalidate_snapshot(pid)
+    return res
 
 
 def _conflict(cur_rev: int, current: dict):
@@ -111,4 +116,5 @@ def delete_visit(vid: str, expected_revision: int = Query(...), pid: str = Depen
             current = c.execute("SELECT * FROM visit WHERE id=?", (vid,)).fetchone()
             _conflict(cur_rev, _row_to_visit(current).model_dump())
         c.execute("DELETE FROM visit WHERE id=? AND revision=?", (vid, cur_rev))
-        return None
+    invalidate_snapshot(pid)
+    return None

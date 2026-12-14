@@ -13,6 +13,8 @@
 """
 from __future__ import annotations
 
+import threading
+
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from .. import legacy
@@ -22,22 +24,49 @@ from ..deps import profile_context, resolve_profile
 
 router = APIRouter(prefix="/api", tags=["snapshot"])
 
+# 按成员 pid 隔离的进程内快照缓存（单机 SQLite 热命中 <10ms）
+_SNAPSHOT_CACHE: dict[str, dict] = {}
+_SNAPSHOT_GEN: dict[str, int] = {}
+_SNAPSHOT_LOCK = threading.Lock()
+
+
+def invalidate_snapshot(pid: str | None = None) -> None:
+    """失效指定成员的快照缓存；pid 为 None 时清空全部成员缓存。"""
+    with _SNAPSHOT_LOCK:
+        if pid is None:
+            _SNAPSHOT_CACHE.clear()
+            for k in list(_SNAPSHOT_GEN.keys()):
+                _SNAPSHOT_GEN[k] = _SNAPSHOT_GEN.get(k, 0) + 1
+            _SNAPSHOT_GEN["*"] = _SNAPSHOT_GEN.get("*", 0) + 1
+        else:
+            _SNAPSHOT_CACHE.pop(pid, None)
+            _SNAPSHOT_GEN[pid] = _SNAPSHOT_GEN.get(pid, 0) + 1
+
 
 @router.get("/all")
 def get_all(pid: str = Depends(resolve_profile)):
+    with _SNAPSHOT_LOCK:
+        cached = _SNAPSHOT_CACHE.get(pid)
+        if cached is not None:
+            return cached
+        gen = (_SNAPSHOT_GEN.get(pid, 0), _SNAPSHOT_GEN.get("*", 0))
     with profile_context(pid):
         snap = legacy.get_all()
-        # visit.revision 是新栈的乐观并发版本，老 get_all 不返回它。
-        # 不补上的话前端只能按 0 提交，第二次写同一就诊必然 409。
-        try:
-            with connect() as c:
-                revs = {r["id"]: int(r["revision"] or 0) for r in c.execute("SELECT id, revision FROM visit")}
-            for v in snap.get("visits") or []:
-                v["revision"] = revs.get(v["id"], 0)
-        except Exception:  # noqa: BLE001  老库还没跑迁移时不应拖垮整个快照
-            pass
+        # legacy.get_all() 已合并读取 visit.revision；仅当老库/旧实现未返回时才回退补查
+        visits = snap.get("visits") or []
+        if visits and "revision" not in visits[0]:
+            try:
+                with connect() as c:
+                    revs = {r["id"]: int(r["revision"] or 0) for r in c.execute("SELECT id, revision FROM visit")}
+                for v in visits:
+                    v["revision"] = revs.get(v["id"], 0)
+            except Exception:  # noqa: BLE001  老库还没跑迁移时不应拖垮整个快照
+                pass
     # 检验指标标准化：为每条 lab 派生 analyteId/valueStd/lowStd/highStd/method/stdStatus
     snap["labs"] = lab_std.enrich_labs(snap.get("labs") or [])
+    with _SNAPSHOT_LOCK:
+        if (_SNAPSHOT_GEN.get(pid, 0), _SNAPSHOT_GEN.get("*", 0)) == gen:
+            _SNAPSHOT_CACHE[pid] = snap
     return snap
 
 
@@ -64,6 +93,8 @@ def labs_map(payload: dict = Body(...), pid: str = Depends(resolve_profile)):
         lab_std.map_override(name, aid)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    # lab_map_overrides.json 为全局生效，清空全部成员快照缓存
+    invalidate_snapshot(None)
     return {"ok": True}
 
 
@@ -109,6 +140,7 @@ def import_backup(data: dict = Body(...), pid: str = Depends(resolve_profile)):
                     if k in data}
             if hist:
                 legacy.replace_history(hist)
+            invalidate_snapshot(pid)
             return {"ok": True, "labs": len(labs), "reports": len(reports)}
         except Exception as e:  # noqa: BLE001
             raise HTTPException(400, f"导入失败：{e}")
@@ -118,6 +150,7 @@ def import_backup(data: dict = Body(...), pid: str = Depends(resolve_profile)):
 def put_labs(rows: list = Body(...), pid: str = Depends(resolve_profile)):
     with profile_context(pid):
         legacy.replace_labs(rows)
+    invalidate_snapshot(pid)
     return {"ok": True, "n": len(rows)}
 
 
@@ -125,6 +158,7 @@ def put_labs(rows: list = Body(...), pid: str = Depends(resolve_profile)):
 def put_reports(rows: list = Body(...), pid: str = Depends(resolve_profile)):
     with profile_context(pid):
         files = legacy.replace_reports(rows)
+    invalidate_snapshot(pid)
     return {"ok": True, "n": len(rows), "files": files}
 
 
@@ -134,6 +168,7 @@ def put_state(data: dict = Body(...), pid: str = Depends(resolve_profile)):
         legacy.replace_state(data.get("weights") or [], data.get("done") or {}, data.get("body"))
         if "profileOverrides" in data:
             legacy.replace_profile_overrides(data.get("profileOverrides") or {})
+    invalidate_snapshot(pid)
     return {"ok": True}
 
 
@@ -141,6 +176,7 @@ def put_state(data: dict = Body(...), pid: str = Depends(resolve_profile)):
 def put_history(data: dict = Body(...), pid: str = Depends(resolve_profile)):
     with profile_context(pid):
         counts = legacy.replace_history(data)
+    invalidate_snapshot(pid)
     return {"ok": True, "n": counts}
 
 
@@ -148,6 +184,7 @@ def put_history(data: dict = Body(...), pid: str = Depends(resolve_profile)):
 def put_vitals(rows: list = Body(...), pid: str = Depends(resolve_profile)):
     with profile_context(pid):
         legacy.replace_vitals(rows)
+    invalidate_snapshot(pid)
     return {"ok": True, "n": len(rows)}
 
 
@@ -155,6 +192,7 @@ def put_vitals(rows: list = Body(...), pid: str = Depends(resolve_profile)):
 def put_symptoms(rows: list = Body(...), pid: str = Depends(resolve_profile)):
     with profile_context(pid):
         legacy.replace_symptoms(rows)
+    invalidate_snapshot(pid)
     return {"ok": True, "n": len(rows)}
 
 
@@ -162,6 +200,7 @@ def put_symptoms(rows: list = Body(...), pid: str = Depends(resolve_profile)):
 def put_diet_days(rows: list = Body(...), pid: str = Depends(resolve_profile)):
     with profile_context(pid):
         legacy.replace_diet_days(rows)
+    invalidate_snapshot(pid)
     return {"ok": True, "n": len(rows)}
 
 
@@ -169,6 +208,7 @@ def put_diet_days(rows: list = Body(...), pid: str = Depends(resolve_profile)):
 def put_diet_weeks(rows: list = Body(...), pid: str = Depends(resolve_profile)):
     with profile_context(pid):
         legacy.replace_diet_weeks(rows)
+    invalidate_snapshot(pid)
     return {"ok": True, "n": len(rows)}
 
 
@@ -176,6 +216,7 @@ def put_diet_weeks(rows: list = Body(...), pid: str = Depends(resolve_profile)):
 def put_sleep_logs(rows: list = Body(...), pid: str = Depends(resolve_profile)):
     with profile_context(pid):
         legacy.replace_sleep_logs(rows)
+    invalidate_snapshot(pid)
     return {"ok": True, "n": len(rows)}
 
 
@@ -183,6 +224,7 @@ def put_sleep_logs(rows: list = Body(...), pid: str = Depends(resolve_profile)):
 def put_issue_status(data: dict = Body(...), pid: str = Depends(resolve_profile)):
     with profile_context(pid):
         n = legacy.replace_issue_status(data)
+    invalidate_snapshot(pid)
     return {"ok": True, "n": n}
 
 
@@ -190,4 +232,5 @@ def put_issue_status(data: dict = Body(...), pid: str = Depends(resolve_profile)
 def put_todos(rows: list = Body(...), pid: str = Depends(resolve_profile)):
     with profile_context(pid):
         legacy.replace_todo_items(rows)
+    invalidate_snapshot(pid)
     return {"ok": True, "n": len(rows)}

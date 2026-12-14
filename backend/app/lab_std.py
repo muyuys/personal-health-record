@@ -113,18 +113,40 @@ def _load() -> None:
     _LATIN_INDEX = latin
 
 
+_OVERRIDES_CACHE: dict[str, str] | None = None
+_OVERRIDES_MTIME_NS: int | None = None
+
+
 def _load_overrides() -> dict[str, str]:
-    if not _OVERRIDES.exists():
-        return {}
+    global _OVERRIDES_CACHE, _OVERRIDES_MTIME_NS
     try:
-        return json.loads(_OVERRIDES.read_text(encoding="utf-8"))
-    except (ValueError, OSError):
+        mtime_ns = _OVERRIDES.stat().st_mtime_ns
+    except OSError:
+        _OVERRIDES_CACHE = {}
+        _OVERRIDES_MTIME_NS = None
         return {}
+    if _OVERRIDES_CACHE is not None and _OVERRIDES_MTIME_NS == mtime_ns:
+        return _OVERRIDES_CACHE
+    try:
+        data = json.loads(_OVERRIDES.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            data = {}
+    except (ValueError, OSError):
+        data = {}
+    _OVERRIDES_CACHE = data
+    _OVERRIDES_MTIME_NS = mtime_ns
+    return data
 
 
 def _save_overrides(ov: dict[str, str]) -> None:
+    global _OVERRIDES_CACHE, _OVERRIDES_MTIME_NS
     _OVERRIDES.parent.mkdir(parents=True, exist_ok=True)
     _OVERRIDES.write_text(json.dumps(ov, ensure_ascii=False, indent=2), encoding="utf-8")
+    _OVERRIDES_CACHE = dict(ov)
+    try:
+        _OVERRIDES_MTIME_NS = _OVERRIDES.stat().st_mtime_ns
+    except OSError:
+        _OVERRIDES_MTIME_NS = None
 
 
 def analyte_by_id(aid: str) -> dict | None:
@@ -304,7 +326,7 @@ def enrich_labs(labs: list[dict]) -> list[dict]:
 
 def map_override(name: str, analyte_id: str) -> None:
     """人工把某原始项目名映射到标准指标（空字符串表示清除）。"""
-    ov = _load_overrides()
+    ov = dict(_load_overrides())
     key = _norm(name)
     if not key:
         raise ValueError("项目名为空")
