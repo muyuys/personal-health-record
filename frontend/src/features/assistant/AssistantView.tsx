@@ -23,8 +23,9 @@ function mdRender(s: string): string {
 }
 
 interface Msg { id?: string; question: string; answer: string; sources?: any[]; model?: string; createdAt?: number }
+interface SlashItem { type: 'cmd' | 'ref'; name?: string; ref?: any; title: string; hint: string; searchText: string }
 
-export function AssistantView({ go: _go }: { go: (to: string) => void }) {
+export function AssistantView({ go }: { go: (to: string) => void }) {
   const { setHead } = useHead();
   const [status, setStatus] = useState<any>(null);
   const [models, setModels] = useState<any[]>([]);
@@ -36,10 +37,13 @@ export function AssistantView({ go: _go }: { go: (to: string) => void }) {
   const [notice, setNotice] = useState('');
   const [picked, setPicked] = useState<{ kind: string; id: string; label: string; date: string }[]>([]);
   const [showSlash, setShowSlash] = useState(false);
+  const [slashIdx, setSlashIdx] = useState(0);
   const [members, setMembers] = useState<any[]>([]);
   const [activeId] = useState(getActiveProfile());
   const [archiveOpen, setArchiveOpen] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const slashListRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setHead({ title: 'AI 健康问答', sub: '结合已保存的健康记录整理信息，回答可核对来源' });
@@ -68,12 +72,37 @@ export function AssistantView({ go: _go }: { go: (to: string) => void }) {
   const activeName = (members.find((m) => m.id === activeId)?.name) || (activeId === 'default' ? '我的档案' : '成员档案');
   const isCommand = (t: string) => /^\/\s*(reset|clear|清空)\s*$/i.test(t.trim());
 
-  const slashItems = useMemo(() => {
-    const term = ''; // 简化：展示全部指令 + 引用
-    const items: any[] = [{ type: 'cmd', name: 'reset', title: '/reset', hint: '清空问答记录' }];
-    refs.forEach((r) => items.push({ type: 'ref', ref: r, title: [r.date, r.label].filter(Boolean).join(' · ') || '未命名记录', hint: [AI_SOURCE_KINDS[r.kind] || '记录', r.meta].filter(Boolean).join(' · ') }));
-    return items.filter((i) => !term || JSON.stringify(i).toLowerCase().includes(term));
-  }, [refs]);
+  const slashMatch = /(?:^|[\s\n])\/([^\s\n]*)$/.exec(question);
+  const slashTerm = slashMatch ? slashMatch[1].trim().toLowerCase() : '';
+
+  const slashItems = useMemo<SlashItem[]>(() => {
+    const items: SlashItem[] = [
+      { type: 'cmd', name: 'reset', title: '/reset', hint: '清空问答记录', searchText: 'reset clear /reset 清空问答记录' },
+    ];
+    refs.forEach((r) => {
+      const kindLabel = AI_SOURCE_KINDS[r.kind] || r.kind || '记录';
+      const title = [r.date, r.label].filter(Boolean).join(' · ') || '未命名记录';
+      const hint = [kindLabel, r.meta].filter(Boolean).join(' · ');
+      const searchText = [r.label, r.date, r.kind, kindLabel, r.meta, r.summary, r.excerpt, title, hint]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      items.push({ type: 'ref', ref: r, title, hint, searchText });
+    });
+    return items.filter((i) => !slashTerm || i.searchText.includes(slashTerm));
+  }, [refs, slashTerm]);
+
+  useEffect(() => {
+    setSlashIdx(0);
+  }, [slashTerm, showSlash]);
+
+  const activeSlashIdx = slashItems.length > 0 ? Math.min(slashIdx, slashItems.length - 1) : 0;
+
+  useEffect(() => {
+    if (!showSlash || !slashListRef.current) return;
+    const activeEl = slashListRef.current.querySelector<HTMLElement>('.ai-slash-item.is-active');
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [activeSlashIdx, showSlash]);
 
   const doReset = async () => {
     setBusy(true);
@@ -107,16 +136,63 @@ export function AssistantView({ go: _go }: { go: (to: string) => void }) {
 
   const onInput = (v: string) => {
     setQuestion(v);
-    const last = v.split(/[\s\n]/).pop() || '';
-    setShowSlash(v.includes('/') && last.startsWith('/'));
+    setShowSlash(/(?:^|[\s\n])\/([^\s\n]*)$/.test(v));
   };
   const addRef = (r: any) => {
     if (!picked.some((p) => p.kind === r.kind && p.id === r.id)) setPicked((prev) => [...prev, { kind: r.kind, id: r.id, label: r.label, date: r.date }]);
     // 移除触发用的 /xxx
-    setQuestion((q) => q.replace(/\/[^\s]*$/, ' ').replace(/\s+$/, ' ') );
+    setQuestion((q) => q.replace(/(^|[\s\n])\/[^\s\n]*$/, '$1'));
     setShowSlash(false);
   };
+  const selectSlashItem = (it: SlashItem) => {
+    if (it.type === 'cmd') {
+      setQuestion('/reset');
+      setShowSlash(false);
+    } else if (it.ref) {
+      addRef(it.ref);
+    }
+    inputRef.current?.focus();
+  };
+  const onQuestionKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (showSlash) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setShowSlash(false);
+        return;
+      }
+      if (slashItems.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setSlashIdx((idx) => (idx + 1) % slashItems.length);
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setSlashIdx((idx) => (idx - 1 + slashItems.length) % slashItems.length);
+          return;
+        }
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          const chosen = slashItems[activeSlashIdx];
+          if (chosen) selectSlashItem(chosen);
+          return;
+        }
+      }
+    }
+    if (e.key === 'Enter' && !e.shiftKey && isCommand(question)) {
+      e.preventDefault();
+      void submit();
+    }
+  };
   const removeRef = (i: number) => setPicked((prev) => prev.filter((_, j) => j !== i));
+  const onPickSuggestion = (s: string) => {
+    setQuestion(s);
+    setShowSlash(false);
+    if (!configured) {
+      setNotice('已填入推荐问题，请先完成模型配置后再提问');
+    }
+    inputRef.current?.focus();
+  };
 
   return (
     <div className="ai-page">
@@ -127,7 +203,35 @@ export function AssistantView({ go: _go }: { go: (to: string) => void }) {
               <div className="ai-empty">
                 <h2>从一条健康记录开始</h2>
                 <p>问题里带上日期、指标或报告名称，回答会更准。</p>
-                <div className="ai-suggest">{SUGGESTIONS.map((s) => <button key={s} className="ai-suggest-item" type="button" onClick={() => setQuestion(s)}>{s}</button>)}</div>
+                <div className="ai-suggest">{SUGGESTIONS.map((s) => <button key={s} className="ai-suggest-item" type="button" onClick={() => onPickSuggestion(s)}>{s}</button>)}</div>
+                {!configured && status !== null && (
+                  <div
+                    role="note"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: 8,
+                      marginTop: 12,
+                      padding: '8px 12px',
+                      borderRadius: 'var(--r-sm, 8px)',
+                      background: 'var(--bg-sunken, #f4f6f1)',
+                      border: '1px solid var(--line, #dfe4db)',
+                      fontSize: 13,
+                      color: 'var(--ink-2, #384b3c)',
+                    }}
+                  >
+                    <span>当前尚未配置 AI 模型，配置后即可基于档案记录提问。</span>
+                    <button
+                      type="button"
+                      className="link-btn"
+                      style={{ fontWeight: 600, color: 'var(--pine-600, #173f33)' }}
+                      onClick={() => go('settings?section=model')}
+                    >
+                      去配置模型 →
+                    </button>
+                  </div>
+                )}
                 <p className="ai-empty-hint">输入 <code>/</code> 可以挑选指令，或引用某份报告、就诊记录；对话变长后用 <code>/reset</code> 清空问答记录。</p>
               </div>
             ) : messages.map((m, i) => (
@@ -164,14 +268,25 @@ export function AssistantView({ go: _go }: { go: (to: string) => void }) {
               ))}
             </div>
           )}
-          <textarea id="aiQuestion" value={question} onChange={(e) => onInput(e.target.value)} rows={3} maxLength={4000} placeholder="例如：整理最近的检查记录，并注明来源（输入 / 选择指令或引用记录）" onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && isCommand(question)) { e.preventDefault(); void submit(); } }} />
+          <textarea ref={inputRef} id="aiQuestion" value={question} onChange={(e) => onInput(e.target.value)} rows={3} maxLength={4000} placeholder="例如：整理最近的检查记录，并注明来源（输入 / 选择指令或引用记录）" onKeyDown={onQuestionKeyDown} />
           {showSlash && (
-            <div className="ai-slash" role="listbox" style={{ border: '1px solid var(--line)', borderRadius: 'var(--r-sm)', maxHeight: 200, overflowY: 'auto', marginTop: 4 }}>
-              {slashItems.map((it, i) => (
-                <button key={i} className="ai-slash-item" type="button" onClick={() => { if (it.type === 'cmd') { setQuestion('/reset'); } else addRef(it.ref); }}>
+            <div ref={slashListRef} className="ai-slash" role="listbox" aria-label="快捷指令与可引用记录">
+              {slashItems.length > 0 ? slashItems.map((it, i) => (
+                <button
+                  key={it.type === 'cmd' ? `cmd-${it.name}` : `ref-${it.ref?.kind}-${it.ref?.id}-${i}`}
+                  className={`ai-slash-item${i === activeSlashIdx ? ' is-active' : ''}`}
+                  role="option"
+                  aria-selected={i === activeSlashIdx}
+                  type="button"
+                  onMouseEnter={() => setSlashIdx(i)}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => selectSlashItem(it)}
+                >
                   <span className="ai-slash-title">{it.title}</span><span className="ai-slash-hint">{it.hint}</span>
                 </button>
-              ))}
+              )) : (
+                <p className="ai-slash-empty">没有匹配「{slashTerm}」的指令或记录</p>
+              )}
             </div>
           )}
           <div className="ai-send">
@@ -232,7 +347,21 @@ export function AssistantView({ go: _go }: { go: (to: string) => void }) {
             </div>
             <button className="btn btn-primary" type="submit" disabled={busy || (!configured && !isCommand(question))}>{busy ? '正在整理…' : isCommand(question) ? '执行' : '提问'}</button>
           </div>
-          <p className="ai-compose-status" role="status">{notice || (configured ? '' : '请先在连接设置中配置模型')}</p>
+          {(notice || !configured) && (
+            <div className="ai-compose-status" role="status" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <span>{notice || '请先在连接设置中配置模型'}</span>
+              {!configured && (
+                <button
+                  type="button"
+                  className="link-btn"
+                  style={{ fontWeight: 600, color: 'var(--pine-600, #173f33)' }}
+                  onClick={() => go('settings?section=model')}
+                >
+                  去配置模型 →
+                </button>
+              )}
+            </div>
+          )}
         </form>
       </div>
     </div>

@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
+import { useRoute } from '../../store/useRoute';
 import { api } from '../../api/client';
 
 interface ReleaseItem {
@@ -20,6 +21,13 @@ interface Release {
 }
 
 type SectionId = 'general' | 'models' | 'mcp' | 'about';
+function normalizeSection(raw?: string): SectionId | null {
+  if (!raw) return null;
+  const s = raw.trim().toLowerCase();
+  if (s === 'model' || s === 'models') return 'models';
+  if (s === 'general' || s === 'mcp' || s === 'about') return s;
+  return null;
+}
 interface NavItem {
   id: SectionId;
   label: string;
@@ -75,8 +83,18 @@ function AboutContents({ release }: { release: Release | null }) {
 export function SettingsView({ go, initialSection }: { go: (to: string) => void; initialSection?: SectionId }) {
   const { data, reload } = useStore();
   const { setHead } = useHead();
-  const [section, setSection] = useState<SectionId>(initialSection || 'general');
+  const { route } = useRoute();
+  const querySection = normalizeSection(route.query.section);
+  const [section, setSection] = useState<SectionId>(querySection || initialSection || 'general');
   const [search, setSearch] = useState('');
+
+  useEffect(() => {
+    if (querySection) {
+      setSection(querySection);
+    } else if (initialSection) {
+      setSection(initialSection);
+    }
+  }, [querySection, initialSection]);
 
   // ---- 模型连接 ----
   const [conn, setConn] = useState<any>(null);
@@ -178,7 +196,7 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
                     href={`#/settings?section=${n.id}`}
                     className={section === n.id ? 'is-active' : ''}
                     aria-current={section === n.id ? 'page' : undefined}
-                    onClick={(e) => { e.preventDefault(); setSection(n.id); }}
+                    onClick={(e) => { e.preventDefault(); setSection(n.id); go(`settings?section=${n.id}`); }}
                   >
                     <Icon name={n.icon} />
                     <span>{n.label}</span>

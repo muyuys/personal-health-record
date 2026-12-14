@@ -1,7 +1,7 @@
 // 我的：个人资料全页。逐字复刻旧前端 renderProfile（js/app.views.profile.js）
 // 视觉与结构，数据派生逻辑对齐 js/app.derive.js 的 completeness / profileFields，
 // 保存时间格式对齐 js/app.core.js 的 fmtWhen，数值格式对齐 app.core.js 的 num。
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
@@ -65,6 +65,21 @@ interface PfRow {
   overridden?: boolean;
 }
 
+const HIST_FIELD_KIND: Record<string, 'allergy' | 'family' | 'surgery'> = {
+  '药物／食物过敏及反应': 'allergy',
+  '既往手术／住院史': 'surgery',
+  '其他确诊疾病与家族史': 'family',
+};
+
+interface MissingItem {
+  key: string;
+  label: string;
+  target:
+    | { type: 'field'; fieldKey: string }
+    | { type: 'history'; kind: 'allergy' | 'family' | 'surgery' }
+    | { type: 'theme'; id: string };
+}
+
 export function MeView({ go }: { go: (to: string) => void }) {
   const { data, reload } = useStore();
   const { setHead } = useHead();
@@ -86,6 +101,19 @@ export function MeView({ go }: { go: (to: string) => void }) {
   const [importMsg, setImportMsg] = useState('');
   const [addKind, setAddKind] = useState<'' | 'allergy' | 'family' | 'surgery'>('');
   const [histDraft, setHistDraft] = useState<Record<string, string>>({});
+  const [highlightKey, setHighlightKey] = useState<string | null>(null);
+  const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
+  const histRefs = useRef<Record<'allergy' | 'family' | 'surgery', HTMLDivElement | null>>({
+    allergy: null,
+    family: null,
+    surgery: null,
+  });
+
+  useEffect(() => {
+    if (!highlightKey) return;
+    const t = window.setTimeout(() => setHighlightKey(null), 2200);
+    return () => window.clearTimeout(t);
+  }, [highlightKey]);
 
   const doExport = () => { window.location.href = api.exportUrl(); };
 
@@ -178,29 +206,69 @@ export function MeView({ go }: { go: (to: string) => void }) {
     });
   }, [allergies, surgeries, family, medications, ov, waistRec, sleepSum, weights]);
 
-  // completeness：对齐 js/app.derive.js
+  // 档案概览与缺失项（按优先级排序，每项绑定可定位目标）
   const comp = useMemo(() => {
     const okP = pfs.filter((f) => f.ok).length;
     const totalP = pfs.length;
     const iss = ARCHIVE.issues || [];
     const okI = iss.filter((i) => !['pending', 'stub'].includes(i.status)).length;
     const totalI = iss.length;
-    const pct = Math.round(((totalP ? (okP / totalP) * 0.4 : 0) + (totalI ? (okI / totalI) * 0.4 : 0) + (labs.length ? 0.2 : 0)) * 100);
-    const missAll = [
-      ...pfs.filter((f) => !f.ok).map((f) => SHORT[f.k] || f.k),
-      ...iss.filter((i) => ['pending', 'stub'].includes(i.status)).map((i) => i.name),
+    const missAll: MissingItem[] = [
+      ...pfs.filter((f) => !f.ok).map((f): MissingItem => {
+        const label = SHORT[f.k] || f.k;
+        const histKind = HIST_FIELD_KIND[f.k];
+        return {
+          key: `pf-${f.k}`,
+          label,
+          target: histKind ? { type: 'history', kind: histKind } : { type: 'field', fieldKey: f.k },
+        };
+      }),
+      ...iss.filter((i) => ['pending', 'stub'].includes(i.status)).map((i): MissingItem => ({
+        key: `iss-${i.id}`,
+        label: i.name,
+        target: { type: 'theme', id: i.id },
+      })),
     ];
     missAll.sort((a, b) => {
-      const ia = PRIORITY.indexOf(a), ib = PRIORITY.indexOf(b);
-      const wa = a === '姓名' ? 999 : ia < 0 ? 500 : ia;
-      const wb = b === '姓名' ? 999 : ib < 0 ? 500 : ib;
+      const ia = PRIORITY.indexOf(a.label), ib = PRIORITY.indexOf(b.label);
+      const wa = a.label === '姓名' ? 999 : ia < 0 ? 500 : ia;
+      const wb = b.label === '姓名' ? 999 : ib < 0 ? 500 : ib;
       return wa - wb;
     });
-    const missing = missAll.slice(0, 5);
-    return { pct, missing, okP, totalP, okI, totalI };
-  }, [pfs, labs.length]);
+    const missing = missAll.slice(0, 6);
+    return { missing, okP, totalP, okI, totalI };
+  }, [pfs]);
 
   const pfPending = pfs.filter((f) => !f.ok).length;
+
+  const startEdit = (k: string) => {
+    setEditKey(k);
+    setFieldVal(ov[k] || '');
+  };
+
+  const focusHistory = (kind: 'allergy' | 'family' | 'surgery') => {
+    setAddKind(kind);
+    setHistDraft({});
+    setHighlightKey(`hist-${kind}`);
+    window.requestAnimationFrame(() => {
+      histRefs.current[kind]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  };
+
+  const onClickMissing = (item: MissingItem) => {
+    if (item.target.type === 'history') {
+      focusHistory(item.target.kind);
+      return;
+    }
+    if (item.target.type === 'field') {
+      const fk = item.target.fieldKey;
+      setHighlightKey(`field-${fk}`);
+      rowRefs.current[fk]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (EDITABLE.includes(fk)) startEdit(fk);
+      return;
+    }
+    go(`theme/${item.target.id}`);
+  };
 
   const saveField = async (k: string, val: string) => {
     setSaving(true);
@@ -284,38 +352,69 @@ export function MeView({ go }: { go: (to: string) => void }) {
 
   return (
     <div className="stack">
-      <nav className="profile-shortcuts" aria-label="档案快捷入口"><a href="#/assistant" onClick={(e) => { e.preventDefault(); go('assistant'); }}>AI 问答</a><a href="#/metrics" onClick={(e) => { e.preventDefault(); go('metrics'); }}>指标趋势</a></nav>
       <div className="grid-2">
         <section className="card">
-          <div className="card-head"><h2>基础资料</h2><span className="link" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>{comp.okP}/{comp.totalP} 项已填<button className="btn btn-mini" type="button" onClick={() => { setEditKey('姓名／称呼'); setFieldVal(ov['姓名／称呼'] || ''); }}><Icon name="edit" />编辑</button></span></div>
-          <p className="hint" style={{ margin: '0 0 8px' }}>共 {pfs.length} 项，其中 {pfPending} 项待填。<b style={{ color: 'var(--ink-2)' }}>年龄、体重、腰围、睡眠</b>会自动从出生日期与健康记录计算，无需手填；其余可点「编辑」修改。带 <span style={{ color: 'var(--pine-2)' }}>★</span> 为必填项。</p>
+          <div className="card-head"><h2>基础资料</h2><span className="link" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>{comp.okP}/{comp.totalP} 项已填<button className="btn btn-mini" type="button" onClick={() => startEdit('姓名／称呼')}><Icon name="edit" />编辑</button></span></div>
+          <p className="hint" style={{ margin: '0 0 8px' }}>共 {pfs.length} 项，其中 {pfPending} 项待填。<b style={{ color: 'var(--ink-2)' }}>年龄、体重、腰围、睡眠</b>会自动从出生日期与健康记录计算，无需手填；其余可点右侧「编辑」修改。带 <span style={{ color: 'var(--pine-2)' }}>★</span> 为必填项。</p>
           <table className="data" style={{ width: '100%' }}>
-            <thead><tr><th style={{ width: '38%' }}>项目</th><th>内容</th><th style={{ width: 96, textAlign: 'right' }}>状态</th></tr></thead>
+            <thead>
+              <tr>
+                <th style={{ width: '32%' }}>项目</th>
+                <th>内容</th>
+                <th style={{ width: 68, textAlign: 'center' }}>状态</th>
+                <th style={{ width: 76, textAlign: 'right' }}>操作</th>
+              </tr>
+            </thead>
             <tbody>
               {pfs.map((f) => {
                 const editable = EDITABLE.includes(f.k);
-                const req = REQUIRED_FIELDS.includes(f.k) ? <span style={{ color: 'var(--pine-2)' }} title="必填项">★</span> : null;
-                const tag = f.src === 'auto' ? <span className="chip chip-sm" title={f.srcNote || '自动派生'}>自动</span>
-                  : f.overridden ? <span className="chip chip-sm">已修改</span> : null;
-                let actCell: React.ReactNode;
-                if (f.src === 'auto') actCell = <span style={{ color: 'var(--muted-2)', fontSize: 11 }}>自动</span>;
-                else if (editable) actCell = <button className="link-btn" type="button" title={`编辑「${f.k}」`} onClick={() => { setEditKey(f.k); setFieldVal(ov[f.k] || ''); }}>编辑</button>;
-                else actCell = <span style={{ color: f.ok ? 'var(--muted-2)' : 'var(--muted-3)', fontSize: 11 }}>{f.ok ? '已填' : '待填'}</span>;
+                const isRequired = REQUIRED_FIELDS.includes(f.k);
+                const histKind = HIST_FIELD_KIND[f.k];
+                const req = isRequired ? <span style={{ color: 'var(--pine-2)', marginLeft: 2 }} title="必填项">★</span> : null;
+                const modTag = f.overridden ? <span className="chip chip-sm" style={{ marginLeft: 4 }}>已修改</span> : null;
+                const statusChip = f.src === 'auto'
+                  ? <span className="chip mute chip-sm" title={f.srcNote || '自动派生'}>自动</span>
+                  : f.ok
+                    ? <span className="chip green chip-sm">已填</span>
+                    : <span className={`chip ${isRequired ? 'amber' : 'ghost'} chip-sm`}>待填</span>;
+                const isHighlighted = highlightKey === `field-${f.k}`;
                 return (
-                  <tr key={f.k}>
-                    <td style={{ color: 'var(--muted)', fontSize: 11 }}>{f.k}{req}{tag}</td>
+                  <tr
+                    key={f.k}
+                    ref={(el) => { rowRefs.current[f.k] = el; }}
+                    style={isHighlighted ? { background: 'var(--bg-selected, #eef3ec)', transition: 'background .25s ease' } : undefined}
+                  >
+                    <td style={{ color: 'var(--muted)', fontSize: 11 }}>{f.k}{req}{modTag}</td>
                     <td style={{ color: f.ok ? 'var(--ink-2)' : 'var(--muted-3)' }}>
                       {editKey === f.k
-                        ? <input autoFocus value={fieldVal} onChange={(e) => setFieldVal(e.target.value)} style={{ width: '100%' }} />
+                        ? (
+                          <input
+                            autoFocus
+                            value={fieldVal}
+                            onChange={(e) => setFieldVal(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') { e.preventDefault(); void saveField(f.k, fieldVal); }
+                              else if (e.key === 'Escape') { e.preventDefault(); setEditKey(null); }
+                            }}
+                            style={{ width: '100%' }}
+                          />
+                        )
                         : f.v}
                     </td>
-                    <td style={{ textAlign: 'right' }}>
+                    <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>{statusChip}</td>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                       {editKey === f.k ? (
-                        <span style={{ whiteSpace: 'nowrap' }}>
+                        <span>
                           <button className="link-btn" type="button" disabled={saving} onClick={() => void saveField(f.k, fieldVal)}>保存</button>
                           <button className="link-btn" type="button" style={{ marginLeft: 8 }} onClick={() => setEditKey(null)}>取消</button>
                         </span>
-                      ) : actCell}
+                      ) : editable ? (
+                        <button className="link-btn" type="button" title={`编辑「${f.k}」`} onClick={() => startEdit(f.k)}>编辑</button>
+                      ) : histKind ? (
+                        <button className="link-btn" type="button" title={`补充「${f.k}」`} onClick={() => focusHistory(histKind)}>补充</button>
+                      ) : (
+                        <span style={{ color: 'var(--muted-3)', fontSize: 11 }}>—</span>
+                      )}
                     </td>
                   </tr>
                 );
@@ -324,17 +423,39 @@ export function MeView({ go }: { go: (to: string) => void }) {
           </table>
         </section>
         <section className="card">
-          <div className="card-head"><h2>档案完成度</h2><span className={`chip ${comp.pct > 60 ? 'green' : 'amber'} chip-sm`}>{comp.pct}%</span></div>
-          <div className="track" style={{ background: '#EDE8DC', height: 8 }}><i style={{ width: `${comp.pct}%`, background: 'var(--pine-2)' }} /></div>
-          <div style={{ marginTop: 14 }}>
+          <div className="card-head">
+            <h2>档案概览</h2>
+            <span className={`chip ${pfPending === 0 ? 'green' : 'amber'} chip-sm`}>
+              {pfPending === 0 ? '基础资料齐备' : `待补 ${pfPending} 项`}
+            </span>
+          </div>
+          <div style={{ marginTop: 4 }}>
             <div className="tl-row"><time>基础资料</time><p>{comp.okP} / {comp.totalP} 项已填写</p></div>
             <div className="tl-row"><time>健康主题</time><p>{comp.okI} / {comp.totalI} 个有记录</p></div>
-            <div className="tl-row"><time>检验记录</time><p>{labs.length ? `${labs.length} 条结果` : '尚无，录入后计入完整度'}</p></div>
+            <div className="tl-row"><time>检验记录</time><p>{labs.length ? `${labs.length} 条结果` : '尚无检验记录'}</p></div>
           </div>
-          <p className="hint" style={{ margin: '14px 0 10px' }}>仍缺信息</p>
-          <div className="band-missing"><div className="chips">{comp.missing.map((m) => <span className="chip" key={m}>{m}</span>)}</div></div>
+          <p className="hint" style={{ margin: '14px 0 10px' }}>仍缺关键信息{comp.missing.length > 0 ? '（点击可定位补充）' : ''}</p>
+          {comp.missing.length > 0 ? (
+            <div className="band-missing">
+              <div className="chips">
+                {comp.missing.map((m) => (
+                  <button
+                    type="button"
+                    className="chip"
+                    key={m.key}
+                    style={{ cursor: 'pointer', border: '1px solid var(--line, #e0dacd)' }}
+                    onClick={() => onClickMissing(m)}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <p className="hint">关键基础信息均已记录。</p>
+          )}
           <div className="divider" style={{ margin: '16px 0' }} />
-          <p className="hint">未记录的项目不会被自动补全，也不从文件名推测。补充后请同步更新对应主题文件。</p>
+          <p className="hint">未记录的项目不会被自动补全，也不从文件名推测。修改会直接保存在本机档案库，随时可以补充。</p>
         </section>
       </div>
 
@@ -342,7 +463,10 @@ export function MeView({ go }: { go: (to: string) => void }) {
         <div className="card-head"><h2>过敏 · 家族史 · 手术住院</h2><span className="link">就医与急救必读</span></div>
         {addForm}
         <div className="stack" style={{ gap: 16 }}>
-          <div>
+          <div
+            ref={(el) => { histRefs.current.allergy = el; }}
+            style={highlightKey === 'hist-allergy' ? { background: 'var(--bg-selected, #eef3ec)', borderRadius: 8, padding: 8, margin: -8, transition: 'background .25s ease' } : undefined}
+          >
             {histHead('过敏史', 'allergy')}
             {allergies.length ? (
               <table className="data" style={{ width: '100%' }}><thead><tr><th>过敏原</th><th>类别</th><th>反应 / 程度</th><th></th></tr></thead><tbody>
@@ -358,7 +482,10 @@ export function MeView({ go }: { go: (to: string) => void }) {
             ) : histEmpty('未记录过敏史；未记录不等于没有过敏，请据实补充。')}
           </div>
           <div className="divider" />
-          <div>
+          <div
+            ref={(el) => { histRefs.current.family = el; }}
+            style={highlightKey === 'hist-family' ? { background: 'var(--bg-selected, #eef3ec)', borderRadius: 8, padding: 8, margin: -8, transition: 'background .25s ease' } : undefined}
+          >
             {histHead('家族史', 'family')}
             {family.length ? (
               <table className="data" style={{ width: '100%' }}><thead><tr><th>亲属</th><th>疾病 / 状况</th><th>备注</th><th></th></tr></thead><tbody>
@@ -374,7 +501,10 @@ export function MeView({ go }: { go: (to: string) => void }) {
             ) : histEmpty('未记录家族史。')}
           </div>
           <div className="divider" />
-          <div>
+          <div
+            ref={(el) => { histRefs.current.surgery = el; }}
+            style={highlightKey === 'hist-surgery' ? { background: 'var(--bg-selected, #eef3ec)', borderRadius: 8, padding: 8, margin: -8, transition: 'background .25s ease' } : undefined}
+          >
             {histHead('手术 / 住院史', 'surgery')}
             {surgeries.length ? (
               <table className="data" style={{ width: '100%' }}><thead><tr><th>日期</th><th>手术 / 住院</th><th>医院</th><th></th></tr></thead><tbody>
