@@ -117,8 +117,8 @@ export function TodosView(_props: { go: (to: string) => void }) {
   const beginEdit = (t: TodoItem) => {
     setEditing(t);
     const grp = t.groupName || '我新增的待办';
-    // 由就诊自动归属的分组（形如「就诊 YYYY-MM-DD」）编辑时保持锁定，避免意外脱离对应就诊
-    setLockedGroup(/^就诊\s+\d{4}-\d{2}-\d{2}/.test(grp));
+    // 由就诊强绑定（visitId）或旧版「就诊 YYYY-MM-DD」分组的待办编辑时保持锁定，避免意外脱离对应就诊
+    setLockedGroup(Boolean(t.visitId) || /^就诊\s+\d{4}-\d{2}-\d{2}/.test(grp));
     setDraft({
       text: t.text,
       groupName: grp,
@@ -161,6 +161,7 @@ export function TodosView(_props: { go: (to: string) => void }) {
           createdAt: Date.now(),
           dueDate: draft.dueDate,
           followType: draft.followType,
+          visitId: '',
         },
       ];
     }

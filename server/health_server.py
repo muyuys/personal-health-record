@@ -267,7 +267,13 @@ def init_db():
         CREATE TABLE IF NOT EXISTS todo_item (
           id TEXT PRIMARY KEY, text TEXT NOT NULL, group_name TEXT DEFAULT '',
           meta TEXT DEFAULT '', flag INTEGER DEFAULT 0, created_at INTEGER,
-          due_date TEXT DEFAULT '', follow_type TEXT DEFAULT ''
+          due_date TEXT DEFAULT '', follow_type TEXT DEFAULT '', visit_id TEXT DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS visit_reports (
+          visit_id TEXT NOT NULL,
+          report_id TEXT NOT NULL,
+          created_at INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (visit_id, report_id)
         );
         -- 个人基础资料用户覆盖值：只存用户「页内编辑保存」的字段值，key = data.js 里
         -- ARCHIVE.profile.fields 的 k（如「姓名／称呼」「睡眠与作息」）。渲染时 profileFields()
@@ -280,6 +286,14 @@ def init_db():
         cols = {row[1] for row in c.execute("PRAGMA table_info(labs)")}
         if "qualitative" not in cols:
             c.execute("ALTER TABLE labs ADD COLUMN qualitative TEXT DEFAULT ''")
+        tcols = {row[1] for row in c.execute("PRAGMA table_info(todo_item)")}
+        if "visit_id" not in tcols:
+            c.execute("ALTER TABLE todo_item ADD COLUMN visit_id TEXT DEFAULT ''")
+        c.execute(
+            "INSERT OR IGNORE INTO visit_reports (visit_id, report_id, created_at) "
+            "SELECT id, TRIM(report_id), COALESCE(created_at, 0) FROM visit "
+            "WHERE TRIM(COALESCE(report_id, '')) != ''"
+        )
         if "flag" not in cols:
             c.execute("ALTER TABLE labs ADD COLUMN flag TEXT DEFAULT ''")
         # 增量迁移（幂等）：老库的 weights 补上体脂/肌肉量/BMI/内脏脂肪/基础代谢/骨量。
@@ -492,6 +506,21 @@ def get_all():
                 "FROM visit ORDER BY date DESC, created_at DESC")]
             for v in visits:
                 v["revision"] = 0
+        vr_map = {}
+        try:
+            for r in c.execute("SELECT visit_id, report_id FROM visit_reports ORDER BY created_at, report_id"):
+                rid = _s(r["report_id"]).strip()
+                if rid:
+                    vr_map.setdefault(r["visit_id"], []).append(rid)
+        except sqlite3.OperationalError:
+            pass
+        for v in visits:
+            rids = list(vr_map.get(v["id"], []))
+            legacy_rid = _s(v.get("reportId")).strip()
+            if legacy_rid and legacy_rid not in rids:
+                rids.insert(0, legacy_rid)
+            v["reportIds"] = rids
+            v["reportId"] = rids[0] if rids else ""
         medications = [dict(r) for r in c.execute(
             "SELECT id,name,dose,frequency,route,start_date AS startDate,"
             "end_date AS endDate,purpose,status,note,visit_id AS visitId,created_at AS createdAt,"
@@ -527,10 +556,19 @@ def get_all():
         issue_status = {r["id"]: {"status": _s(r["status"]), "note": _s(r["note"]),
                                   "updatedAt": int(r["updated_at"] or 0)}
                         for r in c.execute("SELECT id,status,note,updated_at FROM issue_status")}
-        todo_items = [dict(r) for r in c.execute(
-            "SELECT id,text,group_name AS groupName,meta,flag,created_at AS createdAt,"
-            "COALESCE(due_date,'') AS dueDate,COALESCE(follow_type,'') AS followType "
-            "FROM todo_item ORDER BY created_at, id")]
+        try:
+            todo_items = [dict(r) for r in c.execute(
+                "SELECT id,text,group_name AS groupName,meta,flag,created_at AS createdAt,"
+                "COALESCE(due_date,'') AS dueDate,COALESCE(follow_type,'') AS followType,"
+                "COALESCE(visit_id,'') AS visitId "
+                "FROM todo_item ORDER BY created_at, id")]
+        except sqlite3.OperationalError:
+            todo_items = [dict(r) for r in c.execute(
+                "SELECT id,text,group_name AS groupName,meta,flag,created_at AS createdAt,"
+                "COALESCE(due_date,'') AS dueDate,COALESCE(follow_type,'') AS followType "
+                "FROM todo_item ORDER BY created_at, id")]
+            for t in todo_items:
+                t["visitId"] = ""
         profile_overrides = {r["k"]: _s(r["v"]) for r in c.execute(
             "SELECT k,v FROM profile_override")}
         meta_rows = {r["k"]: r["v"] for r in c.execute(
@@ -599,15 +637,40 @@ def replace_history(data):
         if "visits" in data:
             rows = data.get("visits") or []
             c.execute("DELETE FROM visit")
+            c.execute("DELETE FROM visit_reports")
+            visit_tuples = []
+            vr_tuples = []
+            for i, r in enumerate(rows):
+                vid = _s(r.get("id")) or f"vis-{i}"
+                rids = []
+                seen = set()
+                for rid in (r.get("reportIds") or []):
+                    s = _s(rid).strip()
+                    if s and s not in seen:
+                        seen.add(s)
+                        rids.append(s)
+                legacy_rid = _s(r.get("reportId")).strip()
+                if legacy_rid and legacy_rid not in seen:
+                    rids.insert(0, legacy_rid)
+                primary_rid = rids[0] if rids else ""
+                created_at = int(r.get("createdAt") or 0)
+                visit_tuples.append((
+                    vid, _s(r.get("date")), _s(r.get("visitType")),
+                    _s(r.get("department")), _s(r.get("hospital")), _s(r.get("doctor")),
+                    _s(r.get("chief")), _s(r.get("diagnosis")), _s(r.get("summary")),
+                    primary_rid, _s(r.get("note")), created_at
+                ))
+                for idx, rid in enumerate(rids):
+                    vr_tuples.append((vid, rid, created_at + idx))
             c.executemany(
                 "INSERT OR REPLACE INTO visit (id,date,visit_type,department,hospital,doctor,"
                 "chief,diagnosis,summary,report_id,note,created_at) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                [(_s(r.get("id")) or f"vis-{i}", _s(r.get("date")), _s(r.get("visitType")),
-                  _s(r.get("department")), _s(r.get("hospital")), _s(r.get("doctor")),
-                  _s(r.get("chief")), _s(r.get("diagnosis")), _s(r.get("summary")),
-                  _s(r.get("reportId")), _s(r.get("note")), int(r.get("createdAt") or 0))
-                 for i, r in enumerate(rows)])
+                visit_tuples)
+            if vr_tuples:
+                c.executemany(
+                    "INSERT OR IGNORE INTO visit_reports (visit_id,report_id,created_at) VALUES (?,?,?)",
+                    vr_tuples)
             counts["visits"] = len(rows)
         if "medications" in data:
             rows = data.get("medications") or []
@@ -822,12 +885,13 @@ def replace_todo_items(rows):
                         _s(r.get("groupName") or r.get("group")), _s(r.get("meta")),
                         1 if r.get("flag") else 0,
                         int(r.get("createdAt") or 0) or int(time.time() * 1000),
-                        _s(r.get("dueDate")), _s(r.get("followType"))))
+                        _s(r.get("dueDate")), _s(r.get("followType")),
+                        _s(r.get("visitId"))))
     with _db_lock, connect() as c:
         c.execute("DELETE FROM todo_item")
         c.executemany(
-            "INSERT OR REPLACE INTO todo_item (id,text,group_name,meta,flag,created_at,due_date,follow_type) "
-            "VALUES (?,?,?,?,?,?,?,?)", cleaned)
+            "INSERT OR REPLACE INTO todo_item (id,text,group_name,meta,flag,created_at,due_date,follow_type,visit_id) "
+            "VALUES (?,?,?,?,?,?,?,?,?)", cleaned)
         c.execute("INSERT OR REPLACE INTO meta (k,v) VALUES ('savedAt',?)", (str(int(time.time() * 1000)),))
     return len(cleaned)
 

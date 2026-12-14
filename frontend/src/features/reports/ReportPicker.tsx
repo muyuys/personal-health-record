@@ -1,6 +1,5 @@
-// 「关联已有报告」选择器：把一次就诊挂到某份已存在的报告上（老版 app.boot.js 的 visit-link-report）。
-// 老版用 prompt() 让用户手填报告 id，这里改成列表选择 —— 一次就诊只关联 1 份报告，
-// 已被其它就诊占用的报告会标出来，选中后照样允许关联（老版不禁止重复关联）。
+// 「关联已有报告」选择器（Task 034）：支持一次就诊关联多份报告（visit.reportIds）。
+// 已被其它就诊占用的报告会标出来，选中后照样允许关联；可逐份添加或取消关联。
 import { useState } from 'react';
 import { Icon } from '../../components/icons';
 import { api } from '../../api/client';
@@ -12,6 +11,21 @@ interface Props {
   close: () => void;
 }
 
+export function visitReportIds(v: Visit): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const rid of v.reportIds || []) {
+    const s = String(rid || '').trim();
+    if (s && !seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  }
+  const legacy = String(v.reportId || '').trim();
+  if (legacy && !seen.has(legacy)) out.unshift(legacy);
+  return out;
+}
+
 export function ReportPicker({ visit, close }: Props) {
   const { data, reload } = useStore();
   const reports = data?.reports ?? [];
@@ -19,40 +33,32 @@ export function ReportPicker({ visit, close }: Props) {
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  // 报告 → 挂在哪些就诊上（用于提示「已被其它就诊关联」，不阻止选择）
-  const ownersOf = (rid: string) => visits.filter((x) => x.reportId === rid && x.id !== visit.id);
-  const sorted = reports.slice().sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || 0) - (a.createdAt || 0));
+  const freshVisit = visits.find((x) => x.id === visit.id) || visit;
+  const currentIds = visitReportIds(freshVisit);
 
-  const link = async (r: Report) => {
-    if (visit.reportId && visit.reportId !== r.id) {
-      const old = reports.find((x) => x.id === visit.reportId);
-      if (!confirm(`这次就诊已关联《${old ? old.title || '未命名报告' : '原来那份'}》。替换为《${r.title || '未命名报告'}》？原来那份仍会保留在报告列表里。`)) return;
-    }
+  // 报告 → 挂在哪些其它就诊上（用于提示，不阻止多对多关联）
+  const ownersOf = (rid: string) =>
+    visits.filter((x) => x.id !== visit.id && visitReportIds(x).includes(rid));
+
+  const sorted = reports
+    .slice()
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || 0) - (a.createdAt || 0));
+
+  const toggleLink = async (r: Report) => {
+    const isLinked = currentIds.includes(r.id);
+    const nextIds = isLinked ? currentIds.filter((id) => id !== r.id) : [...currentIds, r.id];
     setBusy(r.id);
     setErr(null);
     try {
-      // 用 store 里最新的那条覆盖，避免拿旧 revision 写失败
-      const fresh = visits.find((x) => x.id === visit.id) || visit;
-      await api.updateVisit({ ...fresh, reportId: r.id });
+      const latest = visits.find((x) => x.id === visit.id) || freshVisit;
+      await api.updateVisit({
+        ...latest,
+        reportIds: nextIds,
+        reportId: nextIds[0] || '',
+      });
       await reload();
-      close();
     } catch (e) {
-      setErr('关联失败：' + (e instanceof Error ? e.message : String(e)));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const unlink = async () => {
-    setBusy('__unlink__');
-    setErr(null);
-    try {
-      const fresh = visits.find((x) => x.id === visit.id) || visit;
-      await api.updateVisit({ ...fresh, reportId: '' });
-      await reload();
-      close();
-    } catch (e) {
-      setErr('取消关联失败：' + (e instanceof Error ? e.message : String(e)));
+      setErr((isLinked ? '取消关联失败：' : '关联失败：') + (e instanceof Error ? e.message : String(e)));
     } finally {
       setBusy(null);
     }
@@ -63,7 +69,7 @@ export function ReportPicker({ visit, close }: Props) {
       <div className="modal-head">
         <div>
           <h2>关联已有报告</h2>
-          <p>一次就诊只关联 1 份报告；报告本身仍留在报告列表里</p>
+          <p>支持一次就诊关联多份报告（已关联 {currentIds.length} 份）；报告本身仍留在报告列表里</p>
         </div>
         <button className="modal-close" type="button" aria-label="关闭" onClick={close}><Icon name="close" /></button>
       </div>
@@ -79,23 +85,28 @@ export function ReportPicker({ visit, close }: Props) {
             <tbody>
               {sorted.map((r) => {
                 const owners = ownersOf(r.id);
-                const isCur = visit.reportId === r.id;
+                const isCur = currentIds.includes(r.id);
                 return (
                   <tr key={r.id}>
                     <td className="date">{r.date || '日期待确认'}</td>
                     <td>
                       {r.title || '未命名报告'}
-                      {isCur && <span className="chip chip-sm green" style={{ marginLeft: 6 }}>当前</span>}
+                      {isCur && <span className="chip chip-sm green" style={{ marginLeft: 6 }}>已关联</span>}
                       {owners.length > 0 && (
                         <small style={{ display: 'block', color: 'var(--ink-4)', fontSize: 10.5 }}>
-                          已被 {owners.map((o) => o.date || '未填日期').join('、')} 的就诊关联
+                          亦关联于 {owners.map((o) => o.date || '未填日期').join('、')} 的就诊
                         </small>
                       )}
                     </td>
                     <td style={{ color: 'var(--ink-4)', fontSize: 11 }}>{r.hospital || '—'}</td>
                     <td className="act">
-                      <button type="button" disabled={busy !== null || isCur} onClick={() => void link(r)}>
-                        {busy === r.id ? '关联中…' : isCur ? '已关联' : '关联这份'}
+                      <button
+                        type="button"
+                        disabled={busy !== null}
+                        style={isCur ? { color: '#B4553F' } : undefined}
+                        onClick={() => void toggleLink(r)}
+                      >
+                        {busy === r.id ? '处理中…' : isCur ? '取消关联' : '关联这份'}
                       </button>
                     </td>
                   </tr>
@@ -107,12 +118,7 @@ export function ReportPicker({ visit, close }: Props) {
       )}
 
       <div className="form-actions">
-        {visit.reportId ? (
-          <button className="btn btn-secondary" type="button" style={{ color: '#B4553F' }} disabled={busy !== null} onClick={() => void unlink()}>
-            {busy === '__unlink__' ? '处理中…' : '取消关联'}
-          </button>
-        ) : null}
-        <button className="btn btn-secondary" type="button" onClick={close}>关闭</button>
+        <button className="btn btn-primary" type="button" onClick={close}>完成</button>
       </div>
     </>
   );

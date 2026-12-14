@@ -17,6 +17,7 @@ class VisitBase(BaseModel):
     summary: str = ""
     note: str = ""
     reportId: str = ""
+    reportIds: list[str] = Field(default_factory=list)
 
 
 class VisitCreate(VisitBase):

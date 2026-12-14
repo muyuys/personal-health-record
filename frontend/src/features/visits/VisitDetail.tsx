@@ -6,7 +6,7 @@ import { useStore } from '../../store/useStore';
 import { Icon } from '../../components/icons';
 import { useModal } from '../../components/Modal';
 import { useReportModal } from '../reports/ReportModal';
-import { ReportPicker } from '../reports/ReportPicker';
+import { ReportPicker, visitReportIds } from '../reports/ReportPicker';
 import { useMedModal } from '../meds/MedModal';
 import { useTodoModal } from '../todos/TodoModal';
 import { TodoRow } from '../common/TodoRow';
@@ -105,8 +105,14 @@ export function VisitDetail({ id, onBack, onEdit, go, back }: Props) {
   const done = data?.done || {};
   const medsThis = v ? medications.filter((m) => m.visitId === v.id) : [];
   const medsActive = medications.filter((m) => m.status === 'active');
-  const todosThis = v ? todoItems.filter((t) => (t.groupName || '') === visitGroupName(v)) : [];
-  const rep = v && v.reportId ? reports.find((r) => r.id === v.reportId) || null : null;
+  // 优先按强外键 visitId 精确关联；兼容旧版未填 visitId 的记录按 groupName 匹配
+  const todosThis = v
+    ? todoItems.filter((t) => (t.visitId ? t.visitId === v.id : (t.groupName || '') === visitGroupName(v)))
+    : [];
+  const linkedReportIds = v ? visitReportIds(v) : [];
+  const linkedReports = linkedReportIds
+    .map((rid) => reports.find((r) => r.id === rid))
+    .filter((r): r is (typeof reports)[number] => !!r);
   const proFilled = v ? ['doctor', 'chief', 'diagnosis', 'note'].filter((k) => String((v as any)[k] || '').trim()).length : 0;
 
   // 页头
@@ -153,11 +159,20 @@ export function VisitDetail({ id, onBack, onEdit, go, back }: Props) {
   const labCountOf = (reportId: string) => labs.filter((r) => r.reportId === reportId).length;
 
   const goMetric = go ? (name: string) => go(name ? `metrics?key=${encodeURIComponent(name)}` : 'metrics') : undefined;
-  const viewReport = () => {
-    if (rep) reportModal({ mode: 'view', report: rep, onSaved: () => void store.reload(), onDeleted: () => void store.reload(), goMetric });
+  const viewReport = (targetRep: (typeof reports)[number]) => {
+    reportModal({ mode: 'view', report: targetRep, onSaved: () => void store.reload(), onDeleted: () => void store.reload(), goMetric });
   };
-  // 从就诊详情存报告：预选这次就诊，由报告弹窗的「关联就诊」下拉负责挂上
-  // （老版 reportComposer.visitId；不再隐式把最后一份报告挂上来 —— 用户可以明确选「不关联」）
+  const unlinkReport = async (reportId: string) => {
+    try {
+      const fresh = (store.data?.visits || []).find((x) => x.id === v.id) || v;
+      const nextIds = visitReportIds(fresh).filter((rid) => rid !== reportId);
+      await api.updateVisit({ ...fresh, reportIds: nextIds, reportId: nextIds[0] || '' });
+      await store.reload();
+    } catch (e) {
+      alert('取消关联失败：' + (e instanceof Error ? e.message : String(e)));
+    }
+  };
+  // 从就诊详情存报告：预选这次就诊，由报告弹窗追加关联到本次就诊
   const addReport = () =>
     reportModal({
       mode: 'edit',
@@ -167,6 +182,7 @@ export function VisitDetail({ id, onBack, onEdit, go, back }: Props) {
   const addMed = () => medModal({ mode: 'edit', presetVisitId: v.id, onSaved: () => void store.reload() });
   const addTodo = () =>
     todoModal({
+      presetVisitId: v.id,
       presetGroupName: visitGroupName(v),
       presetMeta: [v.department, v.hospital].filter(Boolean).join(' · '),
       onSaved: () => void store.reload(),
@@ -175,7 +191,7 @@ export function VisitDetail({ id, onBack, onEdit, go, back }: Props) {
     const found = todoItems.find((x) => x.id === tid);
     if (found) todoModal({ todo: found, lockGroup: true, onSaved: () => void store.reload(), onDeleted: () => void store.reload() });
   };
-  // 关联已有报告：老版用 prompt 手填报告 id，这里开列表选择器（一次就诊只关联 1 份）
+  // 关联已有报告：支持一次就诊关联多份报告
   const openReportPicker = () => openModal(<ReportPicker visit={v} close={closeModal} />, 'wide');
   const del = async () => {
     if (!confirm('确定删除这条就诊记录？')) return;
@@ -220,31 +236,46 @@ export function VisitDetail({ id, onBack, onEdit, go, back }: Props) {
       <section className="card">
         <div className="card-head">
           <h2>关联资料</h2>
-          <span className="hint">{rep ? `关联报告 1 份${labCountOf(rep.id) ? ` · ${labCountOf(rep.id)} 项结果` : ''}` : '未添加资料'}</span>
+          <span className="hint">
+            {linkedReports.length
+              ? (() => {
+                  const totalLabs = linkedReports.reduce((sum, r) => sum + labCountOf(r.id), 0);
+                  return `关联报告 ${linkedReports.length} 份${totalLabs ? ` · ${totalLabs} 项结果` : ''}`;
+                })()
+              : '未添加资料'}
+          </span>
         </div>
-        {rep ? (
-          <div className="row">
-            <button className="rp-thumb" type="button" onClick={viewReport} aria-label="查看原件">
-              {rep.file ? <img src={rep.file} alt="" /> : <span>未添加原件</span>}
-            </button>
-            <div className="row-main">
-              <p className="row-title">{rep.title || '未命名报告'}</p>
-              <p className="row-sub">{rep.date || '日期未确认'}{rep.hospital ? '　·　' + rep.hospital : ''}</p>
-            </div>
-            <div className="row-act">
-              <button className="btn-plain" type="button" onClick={viewReport}>查看原件</button>
-              <button className="btn-plain" type="button" onClick={openReportPicker}>替换关联</button>
-            </div>
+        {linkedReports.length > 0 ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {linkedReports.map((r) => (
+              <div className="row" key={r.id}>
+                <button className="rp-thumb" type="button" onClick={() => viewReport(r)} aria-label="查看原件">
+                  {r.file ? <img src={r.file} alt="" /> : <span>未添加原件</span>}
+                </button>
+                <div className="row-main">
+                  <p className="row-title">{r.title || '未命名报告'}</p>
+                  <p className="row-sub">
+                    {r.date || '日期未确认'}
+                    {r.hospital ? '　·　' + r.hospital : ''}
+                    {labCountOf(r.id) ? `　·　${labCountOf(r.id)} 项结果` : ''}
+                  </p>
+                </div>
+                <div className="row-act">
+                  <button className="btn-plain" type="button" onClick={() => viewReport(r)}>查看原件</button>
+                  <button className="btn-plain" type="button" style={{ color: '#B4553F' }} onClick={() => void unlinkReport(r.id)}>取消关联</button>
+                </div>
+              </div>
+            ))}
           </div>
         ) : (
-          <>
-            <p className="hint">未添加资料。</p>
-            <div className="form-actions">
-              <button className="btn btn-secondary" type="button" onClick={addReport}><Icon name="plus" />添加资料</button>
-              <button className="btn btn-ghost" type="button" onClick={openReportPicker}>关联已有报告</button>
-            </div>
-          </>
+          <p className="hint">未添加资料。</p>
         )}
+        <div className="form-actions">
+          <button className="btn btn-secondary" type="button" onClick={addReport}><Icon name="plus" />添加资料</button>
+          <button className="btn btn-ghost" type="button" onClick={openReportPicker}>
+            {linkedReports.length ? '关联更多报告' : '关联已有报告'}
+          </button>
+        </div>
       </section>
 
       <section className="card">
@@ -304,7 +335,7 @@ export function VisitDetail({ id, onBack, onEdit, go, back }: Props) {
           <button className="btn btn-secondary" type="button" onClick={addTodo}><Icon name="plus" />添加提醒</button>
           <button className="btn btn-ghost" type="button" onClick={() => go?.('todos')}>查看全部提醒 →</button>
         </div>
-        <p className="hint" style={{ marginTop: 'var(--sp-2)' }}>提醒按「{visitGroupName(v)}」分组自动归到这次就诊；同一天两次就诊会共用一个分组。</p>
+        <p className="hint" style={{ marginTop: 'var(--sp-2)' }}>新增提醒将直接绑定到本次就诊，同日多次就诊互不串组；同时兼容旧版按「{visitGroupName(v)}」分组的提醒。</p>
       </section>
 
       <section>

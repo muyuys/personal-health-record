@@ -11,6 +11,7 @@ export interface FlatTodo {
   followType: string;
   group: string;
   dueDate?: string;
+  visitId?: string;
 }
 
 const FOLLOW_TYPES: { k: string; label: string }[] = [
@@ -59,6 +60,7 @@ export function allTodos(data: Snapshot): FlatTodo[] {
     followType: t.followType,
     group: t.groupName || '我新增的待办',
     dueDate: t.dueDate,
+    visitId: t.visitId || '',
   }));
   return base.concat(dbItems);
 }

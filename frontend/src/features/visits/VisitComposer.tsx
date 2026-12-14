@@ -7,6 +7,7 @@ import { useStore } from '../../store/useStore';
 import { Icon } from '../../components/icons';
 import { shrinkImage } from '../../lib/image';
 import { todayISO } from '../../lib/todos';
+import { visitReportIds } from '../reports/ReportPicker';
 
 interface Props {
   edit?: Visit;
@@ -136,11 +137,12 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
     }
     setSaving(true);
     try {
-      // 新图片各自存成报告；第 1 份挂到这次就诊
-      let reportId = draft.reportId;
+      // 新图片各自存成报告，全部关联到本次就诊（Task 034：支持一次就诊多份报告）
+      const existingIds = edit ? visitReportIds(edit) : [];
+      const mergedIds = new Set<string>(existingIds);
+      if (draft.reportId) mergedIds.add(draft.reportId);
       if (files.length) {
         const nextReports: Report[] = [...reports];
-        const newIds: string[] = [];
         for (const f of files) {
           const id = 'rep' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
           nextReports.push({
@@ -154,12 +156,12 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
             file: f.dataUrl,
             createdAt: Date.now(),
           });
-          newIds.push(id);
+          mergedIds.add(id);
         }
         await api.putTable('reports', nextReports);
-        if (!reportId && newIds[0]) reportId = newIds[0];
       }
-      const payload = { ...draft, reportId };
+      const reportIds = Array.from(mergedIds);
+      const payload = { ...draft, reportIds, reportId: reportIds[0] || '' };
       if (edit) {
         const res = await api.updateVisit({ ...edit, ...payload });
         savedRef.current = true;
@@ -337,7 +339,7 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
               <div className="field" style={{ marginTop: 'var(--sp-4)' }}>
                 <label>关联已有报告</label>
                 <select value={draft.reportId} onChange={(e) => set('reportId', e.target.value)}>{reportOpts}</select>
-                <span className="field-hint">一次就诊只关联 1 份报告；新添加的图片会各自存成报告，只有第 1 份挂到这次就诊。</span>
+                <span className="field-hint">支持一次就诊关联多份报告；新添加的图片会全部存成报告并挂到这次就诊，保存后也可在详情页继续追加或取消关联。</span>
               </div>
             </div>
           </Fold>

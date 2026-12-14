@@ -8,6 +8,7 @@ import { useModal } from '../../components/Modal';
 import { useStore } from '../../store/useStore';
 import { api } from '../../api/client';
 import type { Report, Lab } from '../../api/types';
+import { visitReportIds } from './ReportPicker';
 
 const uid = () => 'rep' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const PANELS = ['生化', '血常规', '尿常规', '肝功能', '肾功能', '血脂', '影像'];
@@ -58,7 +59,7 @@ function ReportModalBody({
   // 关联就诊：默认选「已挂这份报告的就诊」或调用方预选的那次；空串=不关联。
   // 刻意不按「同一天」自动关联 —— 老版也是必须手动选。
   const [visitId, setVisitId] = useState<string>(
-    presetVisitId || (report ? visits.find((x) => x.reportId === report.id)?.id || '' : ''),
+    presetVisitId || (report ? visits.find((x) => visitReportIds(x).includes(report.id))?.id || '' : ''),
   );
 
   // 编辑态
@@ -224,19 +225,18 @@ function ReportModalBody({
   };
 
   /**
-   * 保存报告后，把所选就诊的 reportId 指向这份报告（老版 saveReportComposer 尾部逻辑）。
-   * 就诊已关联别的报告时先确认替换；报告本身已落库，关联失败不阻断保存。
+   * 保存报告后，把这份报告追加关联到所选就诊（Task 034：支持一次就诊多份报告，不覆盖既有报告）。
+   * 报告本身已落库，关联失败不阻断保存。
    */
   const linkVisit = async (reportId: string) => {
     if (!visitId) return;
     const target = visits.find((x) => x.id === visitId);
-    if (!target || target.reportId === reportId) return;
-    if (target.reportId) {
-      const old = reports.find((r) => r.id === target.reportId);
-      if (!confirm(`这次就诊已关联《${old ? old.title || '未命名报告' : '原来那份'}》。替换为《${draft.title.trim() || '新存的这份'}》？原来那份仍会保留在报告列表里。`)) return;
-    }
+    if (!target) return;
+    const curIds = visitReportIds(target);
+    if (curIds.includes(reportId)) return;
+    const nextIds = [...curIds, reportId];
     try {
-      await api.updateVisit({ ...target, reportId });
+      await api.updateVisit({ ...target, reportIds: nextIds, reportId: nextIds[0] || '' });
     } catch (e) {
       setImportMsg('报告已保存，但关联就诊失败：' + (e instanceof Error ? e.message : String(e)));
     }
@@ -518,7 +518,10 @@ function ReportModalBody({
               .map((x) => (
                 <option key={x.id} value={x.id}>
                   {x.date || '未填日期'}　{x.visitType || '就诊'}{x.department ? ` · ${x.department}` : ''}
-                  {x.reportId && x.reportId !== report?.id ? '（已关联其它报告）' : ''}
+                  {(() => {
+                    const cnt = visitReportIds(x).filter((rid) => rid !== report?.id).length;
+                    return cnt > 0 ? `（已关联 ${cnt} 份其它报告）` : '';
+                  })()}
                 </option>
               ))}
           </select>

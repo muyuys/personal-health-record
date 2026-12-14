@@ -35,6 +35,8 @@ export function collectTodoGroups(todoItems: TodoItem[], extra?: string): string
 
 export interface OpenTodoModalArgs {
   todo?: TodoItem | null;
+  /** 从就诊详情进入时绑定的强外键 visitId（Task 034） */
+  presetVisitId?: string;
   /** 从就诊详情进入时预填并锁定的分组名（如 `就诊 2026-10-15`） */
   presetGroupName?: string;
   /** 可选预填备注（如科室 · 医院） */
@@ -54,6 +56,7 @@ export function useTodoModal() {
 
 function TodoModalBody({
   todo,
+  presetVisitId,
   presetGroupName,
   presetMeta,
   lockGroup,
@@ -64,7 +67,8 @@ function TodoModalBody({
   const { data, reload } = useStore();
   const todoItems = data?.todoItems ?? [];
   const isEdit = !!todo;
-  const lockedGroup = Boolean(lockGroup || (!isEdit && presetGroupName));
+  const boundVisitId = isEdit ? (todo.visitId || '') : (presetVisitId || '');
+  const lockedGroup = Boolean(lockGroup || boundVisitId || (!isEdit && presetGroupName));
 
   const initialGroup = isEdit
     ? (todo.groupName || '我新增的待办')
@@ -104,6 +108,7 @@ function TodoModalBody({
                 dueDate: draft.dueDate,
                 followType: draft.followType,
                 flag: draft.flag,
+                visitId: boundVisitId,
               }
             : t,
         );
@@ -117,6 +122,7 @@ function TodoModalBody({
           createdAt: Date.now(),
           dueDate: draft.dueDate,
           followType: draft.followType,
+          visitId: boundVisitId,
         };
         next = [created, ...todoItems];
       }

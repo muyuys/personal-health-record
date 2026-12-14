@@ -11,7 +11,8 @@ export interface Visit {
   diagnosis: string;
   summary: string;
   note: string;
-  reportId: string;      // 关联报告 id（可为空）
+  reportId: string;      // 兼容主关联报告 id（可为空）
+  reportIds?: string[];  // 多份关联报告 id 列表（Task 034）
   createdAt: number;
   /** 乐观并发版本；null/undefined 表示旧数据（无版本） */
   revision?: number | null;
@@ -228,6 +229,7 @@ export interface TodoItem {
   createdAt: number;
   dueDate: string;
   followType: string;
+  visitId?: string;
 }
 
 export interface IssueStatusEntry {
