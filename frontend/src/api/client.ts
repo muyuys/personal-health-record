@@ -164,6 +164,16 @@ export const api = {
         body,
       });
     },
+    // ---- WorkBuddy 云端免密钥 LLM：模型调用在前端 SDK，这里只取提示词/上下文并回传解析 ----
+    tasks: () => request<Record<string, string>>('/api/ai/tasks'),
+    finish: (kind: 'report' | 'meal' | 'visit', answer: string) =>
+      request<any>(`/api/ai/finish/${kind}`, { method: 'POST', body: JSON.stringify({ answer }) }),
+    context: (data: { question: string; refs?: { kind: string; id: string }[] }) =>
+      request<{ question: string; sources: any[]; messages: any[] }>('/api/ai/context', {
+        method: 'POST', body: JSON.stringify(data),
+      }),
+    finishChat: (data: { question: string; answer: string; model?: string; refs?: { kind: string; id: string }[] }) =>
+      request<any>('/api/ai/finish-chat', { method: 'POST', body: JSON.stringify(data) }),
     mcpConfig: () => request<any>('/api/mcp/config'),
     profiles: () => request<{ profiles: any[] }>('/api/profiles'),
     saveProfile: (data: { id?: string; name: string; relation?: string }) =>

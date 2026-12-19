@@ -178,6 +178,59 @@ async def ai_meal(request: Request):
         raise HTTPException(502, '模型未返回可解析的餐食估算，请换用支持多模态与 JSON 输出的模型后重试')
 
 
+# ---- WorkBuddy 云端免密钥 LLM（浏览器 SDK）路径 ----
+# 模型调用在前端用 SDK 完成；这里只提供提示词、上下文准备与领域解析/落库，
+# 保证本机路径与云端路径共用同一套「不推断、不编造」规则。
+
+@router.get("/ai/tasks")
+def ai_tasks():
+    """下发四类任务的提示词（含系统提示），供前端拼 WorkBuddy SDK 消息。"""
+    return hf.task_prompts()
+
+
+@router.post("/ai/finish/{kind}")
+def ai_finish(kind: str, data: dict = Body(...)):
+    """把浏览器 SDK 拿到的原始文本按领域解析；kind=report|meal|visit。"""
+    answer = data.get('answer', '')
+    if not isinstance(answer, str) or not answer.strip():
+        raise HTTPException(400, '缺少模型回答')
+    try:
+        if kind == 'report':
+            return hf.finish_report(answer)
+        if kind == 'meal':
+            return hf.finish_meal(answer)
+        if kind == 'visit':
+            return hf.finish_visit(answer)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
+    except Exception:  # noqa: BLE001
+        raise HTTPException(502, '解析模型回答失败，请重试')
+    raise HTTPException(404, '未知的解析类型')
+
+
+@router.post("/ai/context")
+def ai_context(request: Request, data: dict = Body(...)):
+    """准备问答检索上下文与消息（不调模型、不落库），供前端 SDK 调用。"""
+    pid = _scope_from(request)
+    _guard(pid)
+    with hf.scope(pid):
+        return hf.chat_context(data)
+
+
+@router.post("/ai/finish-chat")
+def ai_finish_chat(request: Request, data: dict = Body(...)):
+    """前端 SDK 完成问答后落库（来源由服务端重取，不信任前端回传）。"""
+    pid = _scope_from(request)
+    _guard(pid)
+    try:
+        with hf.scope(pid):
+            return hf.chat_finish(data)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 def _agent_token() -> str:
     token_path = hs.DB_PATH.parent / (hs.DB_PATH.stem + '.agent-token')
     if not token_path.exists():

@@ -86,6 +86,24 @@ AI 对话页在输入框下方提供紧凑的模型下拉框，收起时显示�
 
 写入是单条记录的合并操作，不会要求 agent 重传整表。删除报告会解除检验和就诊关联，删除就诊会解除用药关联。页面当前已加载的数据不会实时推送更新，agent 修改后刷新页面查看。
 
+## WorkBuddy 云端免密钥模型
+
+设置 → 模型连接 → 「AI 提供方」可切换两条通道，选择后立即生效，无需重启。默认提供方由当前运行配置决定：云端发布链接默认走免密钥，本机调试默认走 Magpie / 自定义 API。
+
+**运行配置分成两份，互不混用：**
+
+- `frontend/src/config/cloud.ts`：WorkBuddy 发布链接使用。保存 `endpoint`、`oauthRelayBaseUrl`、`publishableKey`、应用标识与默认云端提供方。`publishableKey` 是公开标识，服务端按 Origin 校验，不是可调用密钥。
+- `frontend/src/config/local.ts`：本机调试使用。保存 Vite 的 `/api`、`/files` 代理地址（默认 `http://127.0.0.1:8001`，可用 `HEALTH_API_BASE` 覆盖）与默认本机提供方；**不含云端 endpoint / publishableKey**，本机也不创建云端 SDK 客户端。
+
+`frontend/src/config/index.ts` 按域名自动选择：`*.app.workbuddy.host` / `*.workbuddy.link` 用云端配置，其它地址（含 `127.0.0.1`）用本地配置；构建时可用 `VITE_HEALTH_RUN_MODE=cloud|local` 强制指定。本机 Magpie / 自定义 API 的连接参数仍由后端 `data/ai_config.json` 与环境变量管理，不写进云端配置。
+
+- **WorkBuddy 云服务（免密钥）**：云端配置的默认项。报告识别、病历图片识别、饮食拍照估算、AI 健康问答四处都走这条路。模型调用由浏览器里的 WorkBuddy SDK 完成（`endpoint` 与 `publishableKey` 来自云服务下发配置，服务端按发布域名校验 Origin），不需要自己申请密钥；需要先用 WorkBuddy 账号登录。云端模式按账号额度计费，健康记录与图片会发送到 WorkBuddy 云服务处理。
+- **本机 Magpie / 自定义 API**：本地配置的默认项。沿用原来的 `/api/ai/parse|meal|chat`，适合本机调试或没有 WorkBuddy 发布链接时使用。诊断与提示沿用下文「配置多模态模型」。
+
+云端模式下，服务端只提供四类任务提示词（`/api/ai/tasks`）、问答检索上下文（`/api/ai/context`）与结果解析落库（`/api/ai/finish/*`、`/api/ai/finish-chat`）；这些环节仍按成员隔离、不推断、不编造。病历图片识别（`finish_visit`）只转写图片上印出的字段，仅回填就诊表单里的空白项，不自动诊断，可能需要人工核对。模型的原始回答先在前端拿到，再交给后端按与本机路径相同的规则解析，避免两套规则漂移。
+
+登录回调在应用渲染前完成兑换；未登录时按钮会引导登录，模型调用返回 `login_required` 时会提示重新登录，不会把登录失效当成模型故障。登录后的模型列表来自当前账号，可按需选择；支持图片的模型可用于报告、病历与饮食识别。
+
 ## 验证
 
 ```powershell

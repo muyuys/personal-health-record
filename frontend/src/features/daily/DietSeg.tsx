@@ -6,6 +6,10 @@ import { useStore } from '../../store/useStore';
 import { api } from '../../api/client';
 import { EChart, type EChartPoint } from '../../lib/EChart';
 import type { DietDay } from '../../api/types';
+import { useCloudLlm } from '../../lib/useCloudLlm';
+import { getAiProvider } from '../../lib/aiMode';
+import { runImageTask, explainError } from '../../lib/cloudLlm';
+import { AiCloudGate } from '../../components/AiCloudGate';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const uid = () => 'dd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -73,6 +77,8 @@ export function DietSeg() {
   // 每餐的照片估算状态：mealKey → {busy, err, est}
   const [est, setEst] = useState<Record<string, { busy: boolean; err: string; est: MealEstimate | null }>>({});
   const fileRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const cloud = useCloudLlm();
+  const provider = getAiProvider();
 
   const blank: DietDay = {
     id: '', date: today(), morningWeight: null, weightNote: '', waist: null, sleep: '', hunger: '', ankle: '',
@@ -92,7 +98,15 @@ export function DietSeg() {
     });
     setEst((e) => ({ ...e, [mealKey]: { busy: true, err: '', est: null } }));
     try {
-      const r = await api.ai.meal(dataUrl);
+      let r: any;
+      if (provider === 'cloud') {
+        if (!cloud.signedIn || !cloud.model) throw new Error('请先登录 WorkBuddy 并选择模型');
+        const tasks = await api.ai.tasks();
+        const raw = await runImageTask('meal', tasks.meal, dataUrl, cloud.model);
+        r = await api.ai.finish('meal', raw);
+      } else {
+        r = await api.ai.meal(dataUrl);
+      }
       const estimate: MealEstimate = {
         dish: String(r?.dish ?? ''),
         kcal: {
@@ -129,7 +143,9 @@ export function DietSeg() {
         return next;
       });
     } catch (e: any) {
-      setEst((x) => ({ ...x, [mealKey]: { busy: false, err: e?.message || '估算失败', est: null } }));
+      const info = provider === 'cloud' ? explainError(e) : { message: e?.message || '估算失败', needLogin: false };
+      setEst((x) => ({ ...x, [mealKey]: { busy: false, err: info.message, est: null } }));
+      if (info.needLogin) void cloud.refresh();
     }
   };
 
@@ -253,6 +269,12 @@ export function DietSeg() {
       {form ? (
         <section className="card">
           <div className="card-head"><h2>{form.id ? '编辑每日记录' : '记录今天'}</h2></div>
+          {provider === 'cloud' && (
+            <div style={{ marginBottom: 'var(--sp-3)' }}>
+              <AiCloudGate ready={cloud.ready} signedIn={cloud.signedIn} hasModel={!!cloud.model}
+                onSignIn={() => void cloud.doSignIn()} />
+            </div>
+          )}
           <div className="form-grid">
             {field('日期 *', 'date', 'date')}
             {field('标准晨重 kg', 'morningWeight', 'number', { step: '0.1', placeholder: '晨起排尿后、进食前、同秤' })}
@@ -275,11 +297,12 @@ export function DietSeg() {
                 <div className="field wide" key={key} style={{ gridColumn: '1 / -1' }}>
                   <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     {label}
-                    <label className="btn-plain" style={{ fontSize: 12, cursor: 'pointer', color: 'var(--pine-2)' }}>
+                    <label className="btn-plain" style={{ fontSize: 12, cursor: provider === 'cloud' && (!cloud.signedIn || !cloud.model) ? 'not-allowed' : 'pointer', color: 'var(--pine-2)' }}>
                       📷 拍照估算
                       <input
                         ref={(el) => { fileRefs.current[key] = el; }}
                         type="file" accept="image/*" hidden
+                        disabled={provider === 'cloud' && (!cloud.signedIn || !cloud.model)}
                         onChange={(e) => { const f = e.target.files?.[0]; if (f) void onPickMeal(key, f); e.target.value = ''; }}
                       />
                     </label>

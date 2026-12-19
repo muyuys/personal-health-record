@@ -9,6 +9,10 @@ import { useStore } from '../../store/useStore';
 import { api } from '../../api/client';
 import type { Report, Lab } from '../../api/types';
 import { visitReportIds } from './ReportPicker';
+import { useCloudLlm } from '../../lib/useCloudLlm';
+import { getAiProvider } from '../../lib/aiMode';
+import { runImageTask, explainError } from '../../lib/cloudLlm';
+import { AiCloudGate } from '../../components/AiCloudGate';
 
 const uid = () => 'rep' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const PANELS = ['生化', '血常规', '尿常规', '肝功能', '肾功能', '血脂', '影像'];
@@ -80,6 +84,8 @@ function ReportModalBody({
   const [ocr, setOcr] = useState<{ idx: number; busy: boolean; lines: string[]; err: string; labs: ParsedLab[]; meta: Record<string, string> } | null>(null);
   const [importing, setImporting] = useState(false);
   const [importMsg, setImportMsg] = useState<string | null>(null);
+  const cloud = useCloudLlm();
+  const provider = getAiProvider();
 
   const runOcr = async (idx: number) => {
     const src = files[idx];
@@ -100,7 +106,15 @@ function ReportModalBody({
           fr.readAsDataURL(blob);
         });
       }
-      const r = await api.ai.parse(dataUrl);
+      let r: any;
+      if (provider === 'cloud') {
+        if (!cloud.signedIn || !cloud.model) throw new Error('请先登录 WorkBuddy 并选择模型');
+        const tasks = await api.ai.tasks();
+        const raw = await runImageTask('report', tasks.report, dataUrl, cloud.model);
+        r = await api.ai.finish('report', raw);
+      } else {
+        r = await api.ai.parse(dataUrl);
+      }
       const lines = (r?.lines || []).map((x: any) => (typeof x === 'string' ? x : x.text)).filter(Boolean);
       const labs: ParsedLab[] = (r?.labs || []).map((l: any) => ({
         category: String(l.category ?? ''),
@@ -124,7 +138,9 @@ function ReportModalBody({
       }));
       setOcr({ idx, busy: false, lines, err: '', labs, meta });
     } catch (e: any) {
-      setOcr({ idx, busy: false, lines: [], err: e?.message || '识别失败', labs: [], meta: {} });
+      const info = provider === 'cloud' ? explainError(e) : { message: e?.message || '识别失败', needLogin: false };
+      setOcr({ idx, busy: false, lines: [], err: info.message, labs: [], meta: {} });
+      if (info.needLogin) void cloud.refresh();
     }
   };
 
@@ -423,6 +439,12 @@ function ReportModalBody({
         <button className="modal-close" type="button" aria-label="关闭" onClick={close}><Icon name="close" /></button>
       </div>
 
+      {provider === 'cloud' && (
+        <div style={{ marginTop: 0, marginBottom: 'var(--sp-3)' }}>
+          <AiCloudGate ready={cloud.ready} signedIn={cloud.signedIn} hasModel={!!cloud.model}
+            onSignIn={() => void cloud.doSignIn()} />
+        </div>
+      )}
       <div className="form-actions" style={{ marginTop: 0 }}>
         <label className="btn btn-secondary">
           <Icon name="camera" />拍照
@@ -439,7 +461,9 @@ function ReportModalBody({
             <div key={i} style={{ position: 'relative' }}>
               <img src={f} alt="原件" style={{ width: 80, height: 80, objectFit: 'cover', borderRadius: 'var(--r-sm)', border: '1px solid var(--line)' }} />
               <button className="icon-btn" type="button" aria-label="移除" style={{ position: 'absolute', top: -6, right: -6, background: 'var(--bg-card)', borderRadius: '50%' }} onClick={() => setFiles((p) => p.filter((_, j) => j !== i))}><Icon name="close" /></button>
-              <button className="btn-plain" type="button" style={{ display: 'block', margin: '4px auto 0', fontSize: 12 }} onClick={() => void runOcr(i)}>识别文字</button>
+              <button className="btn-plain" type="button" style={{ display: 'block', margin: '4px auto 0', fontSize: 12 }}
+                disabled={provider === 'cloud' && (!cloud.signedIn || !cloud.model)}
+                onClick={() => void runOcr(i)}>识别文字</button>
             </div>
           ))}
         </div>

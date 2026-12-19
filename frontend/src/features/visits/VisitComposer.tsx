@@ -8,6 +8,10 @@ import { Icon } from '../../components/icons';
 import { shrinkImage } from '../../lib/image';
 import { todayISO } from '../../lib/todos';
 import { visitReportIds } from '../reports/ReportPicker';
+import { useCloudLlm } from '../../lib/useCloudLlm';
+import { getAiProvider } from '../../lib/aiMode';
+import { runImageTask, explainError } from '../../lib/cloudLlm';
+import { AiCloudGate } from '../../components/AiCloudGate';
 
 interface Props {
   edit?: Visit;
@@ -66,6 +70,9 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
   const { openModal, closeModal } = useModal();
   const camRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const cloud = useCloudLlm();
+  const provider = getAiProvider();
+  const [visitAi, setVisitAi] = useState<{ busy: boolean; msg: string }>({ busy: false, msg: '' });
   // 页头按钮需要拿到最新的 onSave（否则会闭包住首次渲染的空 draft）
   const saveRef = useRef<() => void>(() => {});
   const cancelRef = useRef<() => void>(() => {});
@@ -125,6 +132,44 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
       } catch {
         /* 读不出就跳过 */
       }
+    }
+  };
+
+  // 病历/医嘱图片 → 就诊表单字段。只回填空白字段，人工核对后保存；不自动确诊。
+  const recognizeVisit = async () => {
+    if (!files.length) { setVisitAi({ busy: false, msg: '请先添加一份病历或医嘱图片' }); return; }
+    if (provider === 'cloud' && (!cloud.signedIn || !cloud.model)) {
+      setVisitAi({ busy: false, msg: '请先登录 WorkBuddy 并选择模型' });
+      return;
+    }
+    setVisitAi({ busy: true, msg: '' });
+    try {
+      let raw: string;
+      const src = files[0].dataUrl;
+      if (provider === 'cloud') {
+        const tasks = await api.ai.tasks();
+        raw = await runImageTask('visit', tasks.visit, src, cloud.model);
+      } else {
+        // 本机模式没有专用病历端点，复用报告解析的原文行作为文本喂给问答不可行：
+        // 直接提示改用云端；本机用户仍可手工填写。
+        setVisitAi({ busy: false, msg: '病历图片识别需要「WorkBuddy 云服务」，请在设置里切换提供方。' });
+        return;
+      }
+      const parsed = await api.ai.finish('visit', raw);
+      const fields = (parsed?.fields || {}) as Record<string, string>;
+      setDraft((d) => {
+        const next = { ...d };
+        for (const key of ['date', 'visitType', 'hospital', 'department', 'doctor', 'chief', 'diagnosis', 'note', 'summary']) {
+          if (!String((next as any)[key] || '').trim() && fields[key]) (next as any)[key] = fields[key];
+        }
+        return next;
+      });
+      const filled = Object.values(fields).filter((v) => v && !String(v).includes('[无法辨认]')).length;
+      setVisitAi({ busy: false, msg: filled ? `已识别 ${filled} 项到空白字段，请核对后再保存（不会自动确诊）。` : '未从图片识别出可填写的字段，请手工填写。' });
+    } catch (e: any) {
+      const info = provider === 'cloud' ? explainError(e) : { message: e?.message || '识别失败', needLogin: false };
+      setVisitAi({ busy: false, msg: info.message });
+      if (info.needLogin) void cloud.refresh();
     }
   };
 
@@ -316,12 +361,24 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
 
           <Fold title="添加资料（选填）" note={files.length ? `已添加 ${files.length} 份` : '未添加'}>
             <div style={{ paddingTop: 'var(--sp-3)' }}>
+              {provider === 'cloud' && (
+                <div style={{ marginBottom: 'var(--sp-3)' }}>
+                  <AiCloudGate ready={cloud.ready} signedIn={cloud.signedIn} hasModel={!!cloud.model}
+                    onSignIn={() => void cloud.doSignIn()} />
+                </div>
+              )}
               <div className="form-actions" style={{ marginTop: 0 }}>
                 <button className="btn btn-secondary" type="button" onClick={() => camRef.current?.click()}><Icon name="camera" />拍照</button>
                 <input ref={camRef} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { void onPickFiles(e.target.files); e.target.value = ''; }} />
                 <button className="btn btn-secondary" type="button" onClick={() => fileRef.current?.click()}><Icon name="upload" />选择文件</button>
                 <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => { void onPickFiles(e.target.files); e.target.value = ''; }} />
+                <button className="btn btn-secondary" type="button" disabled={visitAi.busy || !files.length || (provider === 'cloud' && (!cloud.signedIn || !cloud.model))}
+                  onClick={() => void recognizeVisit()}>
+                  {visitAi.busy ? '识别中…' : <><Icon name="pulse" />从图片识别病历</>}
+                </button>
               </div>
+              {visitAi.msg && <p className="hint" style={{ margin: '8px 0 0' }} role="status">{visitAi.msg}</p>}
+              <p className="hint" style={{ margin: '6px 0 0' }}>识别结果只回填空白字段，且仅转写图片上写明的内容；医生诊断与用药请人工核对，不代表当前用药。</p>
               <div style={{ marginTop: 'var(--sp-3)' }}>
                 {files.length ? (
                   <div className="thumb-grid">

@@ -5,6 +5,10 @@ import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { api } from '../../api/client';
 import { getActiveProfile, switchProfile } from '../../api/profile';
+import { useCloudLlm, modelLabel as cloudModelLabel } from '../../lib/useCloudLlm';
+import { getAiProvider } from '../../lib/aiMode';
+import { chat as cloudChat, explainError } from '../../lib/cloudLlm';
+import { AiCloudGate } from '../../components/AiCloudGate';
 
 declare global {
   interface Window { MD?: { render: (s: string) => string; escape: (s: string) => string } }
@@ -46,6 +50,8 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const cloud = useCloudLlm();
+  const provider = getAiProvider();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const slashListRef = useRef<HTMLDivElement>(null);
   const modelSearchRef = useRef<HTMLInputElement>(null);
@@ -73,7 +79,18 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
     if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
   }, [messages, busy]);
 
-  const configured = !!status?.configured;
+  // 云端模式：模型 id 来自 useCloudLlm（它负责挑选默认模型）。
+  useEffect(() => {
+    if (provider === 'cloud' && cloud.model) setModel(cloud.model);
+  }, [provider, cloud.model]);
+
+  const configured = provider === 'cloud' ? (cloud.signedIn && !!cloud.model) : !!status?.configured;
+  // 云端模型来自 SDK；本机模式沿用后端目录。下拉框统一按 {id,name,sub} 处理。
+  const displayModels = useMemo(() => (provider === 'cloud'
+    ? cloud.models.map((m) => ({ id: m.id, name: cloudModelLabel(m), sub: m.id }))
+    : models.map((m: any) => ({ id: m.id, name: shortModel(m.id), sub: m.id }))),
+    [provider, cloud.models, models]);
+  const modelName = displayModels.find((m) => m.id === model)?.name || '选择模型';
   const activeName = (members.find((m) => m.id === activeId)?.name) || (activeId === 'default' ? '我的档案' : '成员档案');
   const isCommand = (t: string) => /^\/\s*(reset|clear|清空)\s*$/i.test(t.trim());
 
@@ -129,12 +146,22 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
     const refsPayload = picked.map((p) => ({ kind: p.kind, id: p.id }));
     setQuestion(''); setShowSlash(false);
     try {
-      const result = await api.ai.chat({ question: q, model, refs: refsPayload });
+      let result: any;
+      if (provider === 'cloud') {
+        // 上下文/来源/图片由后端准备（含成员隔离），模型调用在浏览器 SDK，回答再回传落库。
+        const prepared = await api.ai.context({ question: q, refs: refsPayload });
+        const { text } = await cloudChat(model, prepared.messages as any);
+        result = await api.ai.finishChat({ question: q, answer: text, model, refs: refsPayload });
+      } else {
+        result = await api.ai.chat({ question: q, model, refs: refsPayload });
+      }
       setMessages((prev) => [...prev, result]);
       setPicked([]);
       setNotice('回答已保存');
     } catch (e: any) {
-      setNotice(e?.message || '提问失败');
+      const info = provider === 'cloud' ? explainError(e) : { message: e?.message || '提问失败', needLogin: false };
+      setNotice(info.message);
+      if (info.needLogin) void cloud.refresh();
       setQuestion(q);
     } finally { setBusy(false); }
   };
@@ -193,26 +220,28 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
 
   const filteredModels = useMemo(() => {
     const kw = modelQuery.trim().toLowerCase();
-    if (!kw) return models;
-    return models.filter((m: any) => {
-      const id = String(m.id || '').toLowerCase();
-      const name = String(m.name || '').toLowerCase();
-      const label = shortModel(m.id || '').toLowerCase();
-      return id.includes(kw) || name.includes(kw) || label.includes(kw);
+    if (!kw) return displayModels;
+    return displayModels.filter((m) => {
+      return m.id.toLowerCase().includes(kw) || m.name.toLowerCase().includes(kw);
     });
-  }, [models, modelQuery]);
+  }, [displayModels, modelQuery]);
 
   const refreshModels = async () => {
     if (refreshingModels) return;
     setRefreshingModels(true);
     try {
-      const cat = await api.ai.models(true);
-      const list = cat?.models || [];
-      setModels(list);
-      if (list.length && !list.some((m: any) => m.id === model)) {
-        setModel(list[0].id);
+      if (provider === 'cloud') {
+        await cloud.refresh();
+        setNotice(cloud.signedIn ? '已刷新云端模型列表' : '请先登录 WorkBuddy 后再刷新模型');
+      } else {
+        const cat = await api.ai.models(true);
+        const list = cat?.models || [];
+        setModels(list);
+        if (list.length && !list.some((m: any) => m.id === model)) {
+          setModel(list[0].id);
+        }
+        setNotice(cat?.error ? cat.error : `已刷新模型列表（共 ${list.length} 个）`);
       }
-      setNotice(cat?.error ? cat.error : `已刷新模型列表（共 ${list.length} 个）`);
     } catch (e: any) {
       setNotice(e?.message || '刷新模型列表失败');
     } finally {
@@ -267,6 +296,18 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
       <div className="ai-layout" style={{ display: 'block' }}>
         <section className="ai-conversation" aria-label="健康问答" style={{ maxWidth: 760, marginLeft: 'auto', marginRight: 'auto' }}>
           <div id="aiMessages" ref={listRef} style={{ paddingBottom: 56 }}>
+            {provider === 'cloud' && (
+              <div style={{ marginBottom: 16 }}>
+                <AiCloudGate ready={cloud.ready} signedIn={cloud.signedIn} hasModel={!!cloud.model}
+                  onSignIn={() => void cloud.doSignIn()} />
+              </div>
+            )}
+            {provider === 'cloud' && !cloud.signedIn && (
+              <div className="notice notice--info" style={{ marginBottom: 16 }}>
+                <Icon name="info" />
+                <p>云端免密钥模型在 WorkBuddy 发布链接下使用；本机调试可到「设置 → 模型连接」切回本机 Magpie / 自定义 API。</p>
+              </div>
+            )}
             {messages.length === 0 && !busy ? (
               <div className="ai-empty">
                 <h2>从一条健康记录开始</h2>
@@ -421,11 +462,11 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
                     disabled={!configured || busy}
                     aria-haspopup="listbox"
                     aria-expanded={modelOpen}
-                    aria-label={`选择对话模型，当前 ${shortModel(model)}`}
+                    aria-label={`选择对话模型，当前 ${modelName}`}
                     title={model || '选择对话模型'}
                     onClick={() => { setArchiveOpen(false); setModelOpen((v) => !v); }}
                   >
-                    <span>{shortModel(model)}</span>
+                    <span>{modelName}</span>
                     <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" strokeWidth="1.5" /></svg>
                   </button>
                   {modelOpen && (
@@ -462,7 +503,7 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
                           aria-label="可用模型"
                           style={{ maxHeight: 240, overflowY: 'auto' }}
                         >
-                          {filteredModels.length > 0 ? filteredModels.map((m: any) => {
+                          {filteredModels.length > 0 ? filteredModels.map((m) => {
                             const active = m.id === model;
                             return (
                               <li key={m.id}>
@@ -471,11 +512,11 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
                                   className="ai-archive-member"
                                   role="option"
                                   aria-selected={active}
-                                  onClick={() => { setModel(m.id); setModelOpen(false); }}
+                                  onClick={() => { setModel(m.id); if (provider === 'cloud') cloud.setModel(m.id); setModelOpen(false); }}
                                 >
                                   <span className="ai-archive-member-text" style={{ minWidth: 0 }}>
-                                    <b style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{shortModel(m.id)}</b>
-                                    <small style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.id}</small>
+                                    <b style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.name}</b>
+                                    <small style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.sub}</small>
                                   </span>
                                   {active && <span className="ai-archive-check" aria-hidden="true"><Icon name="check" /></span>}
                                 </button>
@@ -484,7 +525,7 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
                           }) : (
                             <li>
                               <p className="hint" style={{ margin: '8px 6px', fontSize: 12.5 }}>
-                                {models.length ? `没有匹配「${modelQuery}」的模型` : '暂无可用模型，可点「刷新」重新拉取'}
+                                {displayModels.length ? `没有匹配「${modelQuery}」的模型` : '暂无可用模型，可点「刷新」重新拉取'}
                               </p>
                             </li>
                           )}
@@ -499,8 +540,8 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
           </div>
           {(notice || !configured) && (
             <div className="ai-compose-status" role="status" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-              <span>{notice || '请先在连接设置中配置模型'}</span>
-              {!configured && (
+              <span>{notice || (provider === 'cloud' ? (cloud.ready ? '请先登录 WorkBuddy 后再提问' : '正在检查登录状态…') : '请先在连接设置中配置模型')}</span>
+              {!configured && provider !== 'cloud' && (
                 <button
                   type="button"
                   className="link-btn"

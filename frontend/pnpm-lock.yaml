@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@tencent-ai/workbuddy-cloud-sdk':
+        specifier: dev
+        version: 0.1.4-dev.7a7e653.202612091055
       react:
         specifier: ^18.3.1
         version: 18.3.1
@@ -415,6 +418,10 @@ packages:
     resolution: {integrity: sha512-e/NRJFl48wL5DFNSzQrvm4kaB5dzNNmqWjIJ6And2Sjuw4klO3w3TXMvCAEF1tHTrQQgpOD4QVkBE/92/yBGrQ==}
     cpu: [x64]
     os: [win32]
+
+  '@tencent-ai/workbuddy-cloud-sdk@0.1.4-dev.7a7e653.202612091055':
+    resolution: {integrity: sha512-Lg3Sp+VSzR89XyLUQfvAUBS9XgDoH5wZY6ZVP71xTwjf3YYaJp1rI2NZ5oI/ZeZfTlP2Z77vcgh0fmWuk4/SDA==}
+    engines: {node: '>=18'}
 
   '@types/babel__core@7.20.5':
     resolution: {integrity: sha512-qoQprZvz5wQFJwMDqeseRXWv3rqMvhgpbXFfVyWhbx9X47POIA6i/+dXefEmZKoAgOaTdaIgNSMqMIU61yRyzA==}
@@ -891,6 +898,8 @@ snapshots:
 
   '@rollup/rollup-win32-x64-msvc@4.68.0':
     optional: true
+
+  '@tencent-ai/workbuddy-cloud-sdk@0.1.4-dev.7a7e653.202612091055': {}
 
   '@types/babel__core@7.20.5':
     dependencies:

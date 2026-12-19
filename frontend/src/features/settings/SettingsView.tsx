@@ -4,6 +4,9 @@
 import { useEffect, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
+import { useCloudLlm, modelLabel as cloudModelLabel } from '../../lib/useCloudLlm';
+import { getAiProvider, setAiProvider, type AiProvider } from '../../lib/aiMode';
+import { runMode, cloudSdkAvailable, cloudUnavailableHint } from '../../config';
 import { useStore } from '../../store/useStore';
 import { useRoute } from '../../store/useRoute';
 import { api } from '../../api/client';
@@ -97,6 +100,8 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
   }, [querySection, initialSection]);
 
   // ---- 模型连接 ----
+  const cloud = useCloudLlm();
+  const [provider, setProvider] = useState<AiProvider>(getAiProvider());
   const [conn, setConn] = useState<any>(null);
   const [mode, setMode] = useState<'magpie' | 'custom'>('magpie');
   const [endpoint, setEndpoint] = useState('');
@@ -397,7 +402,52 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
           <section className="settings-panel">
             <header className="settings-panel-head"><h2>模型连接</h2><p>选择用于 AI 对话与报告解析的服务</p></header>
 
-            <h3 className="settings-section-title">模型服务</h3>
+            <h3 className="settings-section-title">AI 提供方</h3>
+            <div className="settings-card">
+              <label className="setting-row">
+                <span><b>使用服务</b><small>云端免密钥需在 WorkBuddy 发布链接下登录使用；本机模式沿用 Magpie / 自定义 API。</small></span>
+                <select value={provider} onChange={(e) => { const v = e.target.value as AiProvider; setAiProvider(v); setProvider(v); }}>
+                  <option value="cloud" disabled={!cloudSdkAvailable}>
+                    WorkBuddy 云服务（免密钥）{cloudSdkAvailable ? '' : ' · 仅发布链接可用'}
+                  </option>
+                  <option value="local">本机 Magpie / 自定义 API</option>
+                </select>
+              </label>
+              {provider === 'cloud' ? (
+                <div>
+                  {!cloudSdkAvailable ? (
+                    <div className="notice notice--info" style={{ margin: '0 0 12px' }}>
+                      <Icon name="info" />
+                      <p>{cloudUnavailableHint}</p>
+                    </div>
+                  ) : null}
+                  <div className="setting-row">
+                    <div><b>WorkBuddy 登录</b><p>云端模型调用需要登录；按发布域名校验，不消耗你自己的密钥。</p></div>
+                    <span className="setting-value">{cloud.ready ? (cloud.signedIn ? '已登录' : '未登录') : '检查中…'}</span>
+                  </div>
+                  {!cloud.signedIn && cloud.ready && (
+                    <div className="setting-row">
+                      <button className="btn btn-secondary" type="button" disabled={!cloudSdkAvailable} onClick={() => void cloud.doSignIn()}>登录 WorkBuddy</button>
+                    </div>
+                  )}
+                  <div className="setting-row setting-field">
+                    <span><b>对话模型</b><small>来自当前账号可用模型，含多模态能力的可用于报告/病历/饮食识别。</small></span>
+                    <select value={cloud.model} onChange={(e) => cloud.setModel(e.target.value)} disabled={!cloudSdkAvailable || !cloud.signedIn || !cloud.models.length}>
+                      {!cloud.models.length && <option value="">{cloud.signedIn ? '暂无可用模型' : '请先登录'}</option>}
+                      {cloud.models.map((m) => <option key={m.id} value={m.id}>{cloudModelLabel(m)}{m.supportsImages ? ' · 支持图片' : ''}</option>)}
+                    </select>
+                  </div>
+                  <p className="settings-help" style={{ margin: '8px 16px 0' }}>
+                    云端模式下，报告、病历、餐食图片与相关健康记录会发送至 WorkBuddy 云服务处理；本机模式则可配合本机代理使用。
+                  </p>
+                </div>
+              ) : null}
+            </div>
+            <p className="settings-help" style={{ margin: '8px 16px 0' }}>
+              当前运行配置：{runMode === 'cloud' ? 'cloud.ts（WorkBuddy 发布链接）' : 'local.ts（本机调试）'}。
+            </p>
+
+            <h3 className="settings-section-title">本机模型服务</h3>
             <form onSubmit={saveConn}>
               <div className="settings-card">
                 <label className="setting-row">
