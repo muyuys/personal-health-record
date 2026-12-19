@@ -87,6 +87,17 @@ export const api = {
       body: JSON.stringify(data),
     }),
   exportUrl: () => withProfileQuery(BASE + '/api/export'),
+  // 标准格式整包（匿名，按档案码）：SQLite / CSV，均为 ZIP 下载
+  exportStandardUrl: (format: 'sqlite' | 'csv') => `${BASE}/api/export/standard?format=${format}`,
+  previewStandard: (data: { fileBase64: string; format: 'sqlite' | 'csv' }) =>
+    request<{ format: string; codeLabel: string; archives: { code: string; counts: Record<string, number> }[] }>(
+      '/api/import/standard/preview', { method: 'POST', body: JSON.stringify(data) },
+    ),
+  importStandard: (data: {
+    fileBase64: string; format: 'sqlite' | 'csv';
+    mappings: { sourceCode: string; targetCode: string; targetName?: string; targetRelation?: string }[];
+    mode: 'merge' | 'replace';
+  }) => request<any>('/api/import/standard', { method: 'POST', body: JSON.stringify(data) }),
 
   // 整表替换：键名与后端路由一一对应
   putTable: <T = unknown>(table: string, rows: T[]) =>

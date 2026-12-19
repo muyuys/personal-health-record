@@ -13,12 +13,15 @@
 """
 from __future__ import annotations
 
+import base64 as _base64
 import threading
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi.responses import Response
 
 from .. import legacy
 from .. import lab_std
+from .. import standard_io as sio
 from ..db import connect
 from ..deps import profile_context, resolve_profile
 
@@ -144,6 +147,63 @@ def import_backup(data: dict = Body(...), pid: str = Depends(resolve_profile)):
             return {"ok": True, "labs": len(labs), "reports": len(reports)}
         except Exception as e:  # noqa: BLE001
             raise HTTPException(400, f"导入失败：{e}")
+
+
+def _upload_payload(payload: dict) -> tuple[bytes, str]:
+    """前端把文件读成 base64；这里统一解码并校验格式。"""
+    text = str((payload or {}).get("fileBase64") or "")
+    if text.startswith("data:"):
+        text = text.split(",", 1)[-1]
+    try:
+        raw = _base64.b64decode(text, validate=True)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(400, "文件内容无法读取，请选择导出的 ZIP / 数据库文件")
+    kind = str((payload or {}).get("format") or "sqlite")
+    if kind not in ("sqlite", "csv"):
+        raise HTTPException(400, "格式只能是 sqlite 或 csv")
+    return raw, kind
+
+
+@router.get("/export/standard")
+def export_standard(format: str = Query("sqlite")):
+    """导出所有档案的标准格式整包（ZIP），匿名、只写档案码；不按当前成员过滤。"""
+    if format not in ("sqlite", "csv"):
+        raise HTTPException(400, "格式只能是 sqlite 或 csv")
+    try:
+        raw = sio.build_sqlite() if format == "sqlite" else sio.build_csv()
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(500, f"导出失败：{e}")
+    return Response(
+        content=raw,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="health-archive-{format}.zip"'},
+    )
+
+
+@router.post("/import/standard/preview")
+def preview_standard(payload: dict = Body(...)):
+    """只解析包并列出来源档案码与记录数，不写库。"""
+    raw, kind = _upload_payload(payload)
+    try:
+        return sio.preview(raw, kind)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"预览失败：{e}")
+
+
+@router.post("/import/standard")
+def import_standard(payload: dict = Body(...)):
+    """按「来源档案码 → 目标档案码」导入；mode=replace 覆盖，mode=merge 跳过重复。"""
+    raw, kind = _upload_payload(payload)
+    mappings = payload.get("mappings") or []
+    mode = str(payload.get("mode") or "merge")
+    if not isinstance(mappings, list) or not mappings:
+        raise HTTPException(400, "请先为每个来源档案码填写目标档案码")
+    try:
+        return sio.apply_import(raw, kind, mappings, mode)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(500, f"导入失败：{e}")
 
 
 @router.put("/labs")
