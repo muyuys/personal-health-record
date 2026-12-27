@@ -2,13 +2,12 @@
 """复用共享服务的成员、模型和本机 MCP 服务。"""
 from __future__ import annotations
 
-from contextlib import closing
-
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
 from ..deps import profile_context, resolve_profile, valid_profile_id
-from ..legacy import features as hf, legacy as hs
+import health_services as hf
+import health_repository as hs
 
 router = APIRouter(prefix="/api", tags=["features"])
 
@@ -152,18 +151,3 @@ def mcp_config(request: Request):
     return {"mcpServers": {"health": {"command": "python",
                                       "args": ["-m", "server.health_mcp",
                                                "--url", f"http://127.0.0.1:{port}"]}}}
-
-
-def startup_init(*, local: bool):
-    """初始化共享成员目录及默认档案对话表。"""
-    if local:
-        hf.install(hs)
-        return
-    with closing(hf.registry()) as registry, registry:
-        registry.execute(
-            "CREATE TABLE IF NOT EXISTS members "
-            "(id TEXT PRIMARY KEY, name TEXT NOT NULL, relation TEXT, created_at INTEGER)"
-        )
-        registry.execute("INSERT OR IGNORE INTO members (id,name,relation,created_at) VALUES ('default','我的档案','本人',0)")
-    hf.init_chat()
-    hf.init_member_storage()

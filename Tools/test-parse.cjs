@@ -1,7 +1,5 @@
 /* 解析引擎回归测试：node Tools/test-parse.cjs */
-const path = require('path');
-require(path.join(__dirname, '..', 'assets', 'parse.js'));
-const P = globalThis.LabParse;
+const P = require('./frontend-assets.cjs').parser();
 
 let pass = 0, fail = 0;
 function ok(cond, label, extra) {

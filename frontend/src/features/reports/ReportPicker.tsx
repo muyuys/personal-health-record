@@ -21,8 +21,6 @@ export function visitReportIds(v: Visit): string[] {
       out.push(s);
     }
   }
-  const legacy = String(v.reportId || '').trim();
-  if (legacy && !seen.has(legacy)) out.unshift(legacy);
   return out;
 }
 

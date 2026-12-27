@@ -1,8 +1,9 @@
 """SQLite schema shared by the services and the offline upgrade tool.
 
-The caller owns the transaction. Observations are indexed from compatibility
-tables by triggers so old SQLite writers and new service writes stay atomic.
-Each database represents one archive member.
+The caller owns the transaction. Observations are a read projection of the domain records.
+Triggers keep this projection atomic with the originating write.
+Each database represents one archive member. Online code only creates or reads
+a complete v3 database; upgrading older databases lives in Tools/schema_upgrade.py.
 """
 from __future__ import annotations
 
@@ -10,18 +11,8 @@ import json
 import sqlite3
 from typing import NamedTuple
 
-LEGACY_VERSION = 2
 SCHEMA_VERSION = 3
 COMPARATORS = ("", "<", "<=", ">", ">=", "=")
-
-LEGACY_COLUMNS = {
-    "labs": {"qualitative": "TEXT DEFAULT ''", "flag": "TEXT DEFAULT ''"},
-    "weights": dict.fromkeys(("body_fat", "muscle", "bmi", "visceral_fat", "bmr", "bone"), "REAL"),
-    "visit": {"revision": "INTEGER NOT NULL DEFAULT 0"},
-    "todo_item": dict.fromkeys(("due_date", "follow_type", "visit_id"), "TEXT DEFAULT ''"),
-    "medication": dict.fromkeys(("info_date", "source_ref", "to_verify"), "TEXT DEFAULT ''"),
-    "diet_day": dict.fromkeys(("photo", "meal", "nutrition"), "TEXT DEFAULT ''"),
-}
 
 LAB_COLUMNS = {
     "comparator": "TEXT NOT NULL DEFAULT '' CHECK (comparator IN ('','<','<=','>','>=','='))",
@@ -88,38 +79,22 @@ def is_current(connection):
         return False
 
 
-def _add_columns(connection, table, definitions):
-    existing = _columns(connection, table)
-    for column, definition in definitions.items():
-        if column not in existing:
-            connection.execute(f'ALTER TABLE "{table}" ADD COLUMN "{column}" {definition}')
-
-
-def ensure_legacy(connection):
-    """Maintain the pre-037 service schema without activating the new model."""
-    _require_transaction(connection)
-    version = _version(connection)
-    if version > SCHEMA_VERSION:
-        raise ValueError("health schema is newer than this service")
-    if version == SCHEMA_VERSION:
-        return
-    _run_ddl(connection, LEGACY_DDL)
-    for table, definitions in LEGACY_COLUMNS.items():
-        _add_columns(connection, table, definitions)
-    if version < LEGACY_VERSION:
-        connection.execute("""
-            INSERT OR IGNORE INTO visit_reports (visit_id, report_id, created_at)
-            SELECT v.id, TRIM(v.report_id), COALESCE(v.created_at, 0)
-            FROM visit v JOIN reports r ON r.id = TRIM(v.report_id)
-            WHERE NOT EXISTS (SELECT 1 FROM visit_reports vr WHERE vr.visit_id=v.id)
-        """)
-        _set_version(connection, LEGACY_VERSION)
-LEGACY_DDL = """
+RECORD_DDL = """
 CREATE TABLE IF NOT EXISTS labs (
   id TEXT PRIMARY KEY, date TEXT NOT NULL, category TEXT NOT NULL,
   name TEXT NOT NULL, value REAL NOT NULL, unit TEXT NOT NULL,
   low REAL, high REAL, source TEXT DEFAULT '', note TEXT DEFAULT '',
-  report_id TEXT DEFAULT '', qualitative TEXT DEFAULT '', flag TEXT DEFAULT ''
+  report_id TEXT DEFAULT '', qualitative TEXT DEFAULT '', flag TEXT DEFAULT '',
+  comparator TEXT NOT NULL DEFAULT '' CHECK (comparator IN ('','<','<=','>','>=','=')),
+  observed_at TEXT NOT NULL DEFAULT '',
+  time_precision TEXT NOT NULL DEFAULT '',
+  context_json TEXT NOT NULL DEFAULT 'null',
+  metric_id TEXT NOT NULL DEFAULT '',
+  source_id TEXT NOT NULL DEFAULT '',
+  batch_id TEXT NOT NULL DEFAULT '',
+  result_kind TEXT NOT NULL DEFAULT '' CHECK (result_kind IN ('','number','qualitative','missing')),
+  raw_value_json TEXT NOT NULL DEFAULT 'null',
+  extensions_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_labs_date ON labs(date);
 CREATE INDEX IF NOT EXISTS idx_labs_name ON labs(name);
@@ -166,7 +141,7 @@ CREATE TABLE IF NOT EXISTS visit (
   id TEXT PRIMARY KEY, date TEXT NOT NULL, visit_type TEXT DEFAULT '',
   department TEXT DEFAULT '', hospital TEXT DEFAULT '', doctor TEXT DEFAULT '',
   chief TEXT DEFAULT '', diagnosis TEXT DEFAULT '', summary TEXT DEFAULT '',
-  report_id TEXT DEFAULT '', note TEXT DEFAULT '', created_at INTEGER
+  report_id TEXT DEFAULT '', note TEXT DEFAULT '', created_at INTEGER, revision INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_visit_date ON visit(date);
 -- 用药：剂量 / 频次 / 途径 / 起止日期。status = active（在服）/ stopped（已停）/ unknown（待确认）。
@@ -667,28 +642,6 @@ def _audit_triggers(connection):
                 END""")
 
 
-def _repair_links(connection):
-    # Run after audit triggers are installed so unusable historical links remain traceable.
-    connection.execute("""
-        DELETE FROM visit_reports
-        WHERE NOT EXISTS (SELECT 1 FROM visit WHERE id=visit_reports.visit_id)
-           OR NOT EXISTS (SELECT 1 FROM reports WHERE id=visit_reports.report_id)
-    """)
-    connection.execute(f"UPDATE visit SET report_id={_primary_report('visit.id')} "
-                       f"WHERE report_id IS NOT {_primary_report('visit.id')}")
-    connection.execute("""
-        UPDATE labs SET extensions_json=json_set(extensions_json,'$.legacyReportId',report_id),report_id=''
-        WHERE NULLIF(report_id,'') IS NOT NULL
-            AND NOT EXISTS (SELECT 1 FROM reports WHERE id=labs.report_id)
-    """)
-    for table in ("medication", "todo_item"):
-        connection.execute(f"""
-            UPDATE {table} SET visit_id=''
-            WHERE NULLIF(visit_id,'') IS NOT NULL
-                AND NOT EXISTS (SELECT 1 FROM visit WHERE id={table}.visit_id)
-        """)
-
-
 def _primary_report(visit_id):
     return f"""COALESCE((SELECT report_id FROM visit_reports WHERE visit_id={visit_id}
                         ORDER BY created_at,report_id LIMIT 1),'')"""
@@ -734,17 +687,56 @@ def _relationship_triggers(connection):
             END""")
 
 
-def upgrade(connection):
-    """Upgrade and backfill a database inside the caller's transaction."""
+_CURRENT_TABLES = frozenset((
+    "labs", "reports", "weights", "body", "todo", "meta", "allergy",
+    "family_history", "surgery", "visit", "medication", "vitals", "symptom",
+    "diet_day", "diet_week", "sleep_log", "issue_status", "todo_item",
+    "visit_reports", "profile_override", "schema_version",
+    "health_metric", "health_source", "health_import_batch",
+    "health_observation", "health_observation_context", "health_change",
+    "health_device", "health_activity", "health_prescription", "health_goal",
+    "health_plan", "health_analysis", "health_analysis_evidence",
+))
+
+
+_OBSERVATION_TRIGGERS = {
+    f"health_observe_{table}_{op}"
+    for table in ("labs", *MEASUREMENTS)
+    for op in ("insert", "update", "delete")
+}
+
+
+def _complete_current(connection):
+    if not is_current(connection):
+        return False
+    try:
+        tables = {row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        triggers = {row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'")}
+        views = {row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='view'")}
+    except sqlite3.Error:
+        return False
+    return (_CURRENT_TABLES <= tables and _OBSERVATION_TRIGGERS <= triggers and "health_expected_observation" in views
+            and "revision" in _columns(connection, "visit")
+            and LAB_COLUMNS.keys() <= _columns(connection, "labs"))
+
+
+class SchemaError(ValueError):
+    """A workspace requires offline migration or repair."""
+
+
+def require_current(connection):
+    """Reject anything but a complete v3 database with offline upgrade guidance."""
+    if not _complete_current(connection):
+        raise SchemaError(
+            "健康档案数据库不是完整的 v3 结构；请停服后运行 Tools/health_upgrade.py 执行离线升级")
+
+
+def install_model(connection):
+    """Install the v3 model tables, view, seeds and triggers in the caller's transaction."""
     _require_transaction(connection)
-    if is_current(connection):
-        return
-    ensure_legacy(connection)
-    # Only the registry database owns a members table. Early registries can
-    # contain just id and name, while both application entry points need four fields.
-    if _columns(connection, "members"):
-        _add_columns(connection, "members", {"relation": "TEXT", "created_at": "INTEGER"})
-    _add_columns(connection, "labs", LAB_COLUMNS)
     _run_ddl(connection, MODEL_DDL)
     columns = ",".join(OBSERVATION_COLUMNS)
     connection.execute(f"CREATE VIEW health_expected_observation ({columns}) AS {_projection(connection)}")
@@ -752,17 +744,27 @@ def upgrade(connection):
     _run_ddl(connection, _sync_observations("1"))
     _observation_triggers(connection)
     _audit_triggers(connection)
-    _repair_links(connection)
     _relationship_triggers(connection)
     _set_version(connection, SCHEMA_VERSION)
+
+
+def initialize(connection):
+    """Create a complete v3 schema in an empty database inside the caller's transaction."""
+    _require_transaction(connection)
+    if not is_empty(connection):
+        raise ValueError(
+            "health schema initialize requires an empty database; "
+            "use Tools/health_upgrade.py for offline upgrade")
+    _run_ddl(connection, RECORD_DDL)
+    install_model(connection)
 
 
 def validate(connection):
     """Return integrity and model errors without changing the database."""
     errors = []
     try:
-        if not is_current(connection):
-            return ["health schema version is not current"]
+        if not _complete_current(connection):
+            return ["health schema is incomplete or not current"]
         registry = _columns(connection, "members")
         if registry and not {"id", "name", "relation", "created_at"}.issubset(registry):
             errors.append("incomplete member registry")
@@ -793,17 +795,7 @@ def validate(connection):
     return errors
 
 
-def list_observations(connection):
-    """Read normalized observations even from a pre-037 database, without writes."""
-    origin = "health_observation"
-    if not is_current(connection):
-        projection = _projection(connection)
-        if not projection:
-            return []
-        origin = f"legacy ({','.join(OBSERVATION_COLUMNS)}) AS ({projection})"
-        prefix, origin = f"WITH {origin} ", "legacy"
-    else:
-        prefix = ""
+def _observations(connection, origin, prefix=""):
     rows = connection.execute(f"""{prefix}
         SELECT o.id,o.metric_id,o.observed_at,o.value,o.qualitative,o.unit,o.comparator,o.context_json,
                o.source_id,COALESCE(r.id,''),o.batch_id,o.time_precision,o.raw_value_json,
@@ -821,3 +813,9 @@ def list_observations(connection):
             observation[key] = json.loads(observation[key]) if observation[key] is not None else None
         observations.append(observation)
     return observations
+
+
+def list_observations(connection):
+    """Read normalized observations from the current v3 model, without writes."""
+    require_current(connection)
+    return _observations(connection, "health_observation")

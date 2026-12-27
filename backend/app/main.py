@@ -14,7 +14,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import legacy
+import health_repository as hs
+import health_schema
+import health_services as hf
 from .deps import profile_context, resolve_profile
 from .routers import features, snapshot, visits
 
@@ -71,10 +73,13 @@ def create_app(*, authorize: Callable[[Request], None] | None = None) -> FastAPI
         try:
             workspace = _load_storage(deployed)
             if workspace is not None:
-                legacy.legacy.configure_workspace(workspace)
-                legacy.init_db()
-                features.startup_init(local=not deployed)
+                hs.check_workspace(workspace)
+                hs.configure_workspace(workspace)
+                hs.init_db()
+                hf.install(local=not deployed)
                 app.state.workspace = workspace
+        except health_schema.SchemaError as e:
+            app.state.workspace_error = str(e)
         except InitializationRequired as e:
             app.state.workspace_error = str(e)
         except (WorkspaceError, OSError, ValueError, sqlite3.Error):
@@ -84,6 +89,7 @@ def create_app(*, authorize: Callable[[Request], None] | None = None) -> FastAPI
             yield
         finally:
             app.state.workspace = None
+            hs.configure_workspace(None)
 
     app = FastAPI(title="个人健康档案", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.deployed = deployed
@@ -92,6 +98,16 @@ def create_app(*, authorize: Callable[[Request], None] | None = None) -> FastAPI
 
     @app.middleware("http")
     async def prevent_private_caching(request: Request, call_next):
+        origin = request.headers.get("origin")
+        if not deployed and origin:
+            from urllib.parse import urlsplit
+            try:
+                parsed = urlsplit(origin)
+                local = parsed.scheme in ("http", "https") and parsed.hostname in ("localhost", "127.0.0.1", "::1")
+            except ValueError:
+                local = False
+            if not local:
+                return JSONResponse({"detail": "仅允许本机页面访问"}, status_code=403, headers=NO_STORE)
         response = await call_next(request)
         if request.url.path.startswith(("/api/", "/files/", "/originals/")):
             response.headers.update(NO_STORE)
@@ -142,8 +158,8 @@ def create_app(*, authorize: Callable[[Request], None] | None = None) -> FastAPI
         """已连接档案的服务状态。"""
         with profile_context(pid):
             model = features.model_status(deployed)
-            backups = sorted(p.name for p in legacy.legacy._backup_dir().glob("health-*.db"))
-            status = legacy.export_status()
+            backups = sorted(p.name for p in hs._backup_dir().glob("health-*.db"))
+            status = hs.export_status()
         return {
             "ok": True, "service": "fastapi-upgrade",
             "engine": model.get("model", ""), "local": bool(model.get("local")),
@@ -156,24 +172,24 @@ def create_app(*, authorize: Callable[[Request], None] | None = None) -> FastAPI
 
     @private.get("/files/{name}")
     def serve_file(name: str, pid: str = Depends(resolve_profile)):
-        with legacy.features.scope(pid):
-            target = legacy.legacy.attachment_path(name)
+        with hf.scope(pid):
+            target = hs.attachment_path(name)
         if target is None:
             raise HTTPException(404, "文件不存在")
         return FileResponse(target, headers=INLINE_FILE_HEADERS)
 
     @private.get("/api/originals/{relative:path}")
     def serve_original(relative: str, pid: str = Depends(resolve_profile)):
-        with legacy.features.scope(pid):
-            target = legacy.legacy.original_path(relative)
+        with hf.scope(pid):
+            target = hs.original_path(relative)
         if target is None:
             raise HTTPException(404, "文件不存在")
         return FileResponse(target, headers=INLINE_FILE_HEADERS)
 
     @private.get("/api/documents/{relative:path}")
     def read_document(relative: str, pid: str = Depends(resolve_profile)):
-        with legacy.features.scope(pid):
-            text = legacy.legacy.read_document(relative)
+        with hf.scope(pid):
+            text = hs.read_document(relative)
         if text is None:
             raise HTTPException(404, "文件不存在")
         return {"text": text}

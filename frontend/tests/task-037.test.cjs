@@ -1,13 +1,9 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
 const ts = require('typescript');
 
 // Load the same TypeScript modules Vite bundles, with no service or database.
-const frontend = path.resolve(__dirname, '..');
-const root = path.resolve(frontend, '..');
 require.extensions['.ts'] = (module, filename) => {
   const source = fs.readFileSync(filename, 'utf8');
   const { outputText } = ts.transpileModule(source, {
@@ -18,63 +14,12 @@ require.extensions['.ts'] = (module, filename) => {
 const { api, nextSnapshotVersion } = require('../src/api/client.ts');
 const { loadRuntime, setRuntimeStatus } = require('../src/api/runtime.ts');
 const { loadActiveProfile } = require('../src/api/profile.ts');
-const { SnapshotConflictError, clearSnapshotConflict } = require('../src/api/snapshotConflict.ts');
-const { importedLab, mergeReportLabs } = require('../src/features/metrics/labImport.ts');
+const { SnapshotConflictError, clearSnapshotConflict, hasSnapshotConflict } = require('../src/api/snapshotConflict.ts');
+const { importedLab, mergeReportLabs, comparatorOf, parseImportedValue } = require('../src/features/metrics/labImport.ts');
 const { dailyMeasurements, morningWeightPoints } = require('../src/features/daily/measurements.ts');
 const { collectLabsStd } = require('../src/features/metrics/labsStd.ts');
 
 const date = '2026-03-17';
-const csv = [
-  '项目,结果,单位,日期',
-  '葡萄糖,≤0,mmol/L,' + date,
-  '肌酐,>=20,μmol/L,' + date,
-  '白细胞,＜2,/HP,' + date,
-  '钠,>10,mmol/L,' + date,
-  '钾,=5,mmol/L,' + date,
-  '隐血,阴性,,' + date,
-  '空结果,,, ' + date,
-].join('\n');
-
-function script(context, file) {
-  return vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), context, { filename: file });
-}
-function legacyFixture() {
-  const storage = new Map();
-  const context = vm.createContext({
-    MEMBER_ID: 'default',
-    OCR_TEST: false,
-    location: { protocol: 'file:', hash: '#/labs' },
-    localStorage: { setItem: (key, value) => storage.set(key, value), getItem: (key) => storage.get(key) ?? null },
-    crypto: globalThis.crypto,
-  });
-  for (const file of ['assets/parse.js', 'js/app.core.js', 'js/app.derive.js', 'js/app.modal.js']) script(context, file);
-  return { context, storage, run: (source) => vm.runInContext(source, context) };
-}
-
-test('both import parsers retain all comparators, null, quantitative zero and qualitative text', () => {
-  const modern = vm.createContext({});
-  script(modern, 'frontend/public/assets/parse.js');
-  const legacy = legacyFixture();
-  legacy.context.csv = csv;
-  for (const output of [
-    modern.LabParse.csv(csv, { date }),
-    legacy.run(`parseLegacyLabImport(csv, true, '${date}')`),
-  ]) {
-    const results = Array.from(output.rows, (row) => [row.value, row.cmp, row.qualitative]);
-    assert.deepEqual(results, [[0, '<=', ''], [20, '>=', ''], [2, '<', ''], [10, '>', ''], [5, '=', ''], [null, '', '阴性']]);
-    assert.equal(output.skipped.length, 1);
-  }
-  const text = '葡萄糖  ≤ 0  mmol/L  3-6\n肌酐  =20  μmol/L  10-50';
-  legacy.context.text = text;
-  assert.deepEqual(Array.from(modern.LabParse.text(text, { date }).rows, (row) => row.cmp), ['<=', '=']);
-  assert.deepEqual(Array.from(legacy.run(`parseLegacyLabImport(text, false, '${date}')`).rows, (row) => row.cmp), ['<=', '=']);
-  legacy.context.timedCsv = `项目,结果,单位,日期\n葡萄糖,≤0,mmol/L,${date}T08:25:10+08:00`;
-  assert.equal(modern.LabParse.csv(legacy.context.timedCsv).rows[0].observedAt, date + 'T08:25:10+08:00');
-  assert.equal(legacy.run('parseLegacyLabImport(timedCsv, true).rows[0].observedAt'), date + 'T08:25:10+08:00');
-  const timedText = `${date}T08:25:10+08:00 葡萄糖  ≤ 0  mmol/L  3-6`;
-  const [timed] = modern.LabParse.text(timedText).rows;
-  assert.deepEqual([timed.name, timed.observedAt], ['葡萄糖', date + 'T08:25:10+08:00']);
-});
 
 function sample(id, reportId, props = {}) {
   return importedLab({
@@ -82,6 +27,60 @@ function sample(id, reportId, props = {}) {
     low: 0, high: 6, flag: '', cmp: '<=', futureField: { provenance: 'synthetic' }, ...props,
   }, id, reportId, '');
 }
+
+async function setupApi(t, handler) {
+  const storage = { getItem: () => 'synthetic-member' };
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url === '/api/runtime') return Response.json({ workspace: { id: 'synthetic', connected: true } });
+    return handler(url, init);
+  });
+  t.after(() => {
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
+    else delete globalThis.localStorage;
+    setRuntimeStatus('checking');
+    clearSnapshotConflict();
+  });
+  clearSnapshotConflict();
+  await loadRuntime(new AbortController().signal);
+  loadActiveProfile();
+}
+
+test('new import helpers retain comparators, null, quantitative zero and qualitative text', () => {
+  assert.equal(comparatorOf('≤'), '<=');
+  assert.equal(comparatorOf('＜'), '<');
+  assert.equal(comparatorOf('>='), '>=');
+  assert.deepEqual(
+    ['≤0', '>=20', '＜2', '>10', '=5'].map((raw) => parseImportedValue(raw)),
+    [
+      { value: 0, comparator: '<=' },
+      { value: 20, comparator: '>=' },
+      { value: 2, comparator: '<' },
+      { value: 10, comparator: '>' },
+      { value: 5, comparator: '=' },
+    ],
+  );
+  const zero = importedLab({
+    date, category: '其他', name: '葡萄糖', value: 0, qualitative: '', unit: 'mmol/L',
+    low: 0, high: 6, flag: '', cmp: '<=',
+  }, 'zero', 'A', '');
+  assert.equal(zero.value, 0);
+  assert.equal(zero.comparator, '<=');
+  assert.match(zero.note, /报告记为 <=0/);
+  const qualitative = importedLab({
+    date, category: '其他', name: '隐血', value: null, qualitative: '阴性', unit: '',
+    low: null, high: null, flag: '',
+  }, 'qual', 'A', '');
+  assert.deepEqual([qualitative.value, qualitative.comparator, qualitative.qualitative], [null, '', '阴性']);
+  assert.equal(sample('empty', '', { value: null }), null);
+  assert.equal(sample('bad-date', '', { date: '2026-02-30' }), null);
+  const timed = importedLab({
+    date, category: '其他', name: '葡萄糖', value: 0, qualitative: '', unit: 'mmol/L',
+    low: 0, high: 6, flag: '', cmp: '≤', observedAt: date + 'T08:25:10+08:00',
+  }, 'timed', 'A', '');
+  assert.deepEqual([timed.name, timed.observedAt], ['葡萄糖', date + 'T08:25:10+08:00']);
+});
 
 test('same-report reimport matches occurrences, preserving refills and identical independent sources', () => {
   const existing = [sample('old', 'A'), sample('unlinked', ''), sample('old-B', 'B')];
@@ -100,110 +99,110 @@ test('same-report reimport matches occurrences, preserving refills and identical
   assert.equal(sample('empty', '', { value: null }), null);
   assert.equal(sample('bad-date', '', { date: '2026-02-30' }), null);
   assert.equal(sample('qual', '', { value: null, qualitative: '阴性' }).value, null);
-
-  const legacy = legacyFixture();
-  Object.assign(legacy.context, { existing, batch });
-  const added = legacy.run('mergeImportedReportLabs(existing, batch)');
-  assert.deepEqual(Array.from(added, (row) => row.id), modern.rows.slice(existing.length).map((row) => row.id));
-  assert.equal(legacy.run('labValueRaw(existing[0])'), '<=0');
-  assert.equal(legacy.run('labValueRaw({ ...existing[0], comparator: undefined })'), '<=0');
-  assert.equal(legacy.run('validLab({ ...existing[0], value: null }, true)'), true);
-  assert.equal(legacy.run(`labs = existing; mergeBackupLabs(batch).length`), existing.length + batch.length);
-  assert.equal(legacy.run(`reports = [{ id: 'A', date: '${date}', title: '同名' }];
-    mergeReports([{ id: 'B', date: '${date}', title: '同名' }]).length`), 2);
 });
 
-test('legacy import writes supported results to browser storage without a server', async () => {
-  const { context, run, storage } = legacyFixture();
-  context.selected = [sample('0', 'A'), sample('1', 'A', { value: null, qualitative: '阴性', unit: '' })]
-    .map((row) => ({ ...row, include: true }));
-  run(`closeModal = () => {}; renderLabs = () => {}; toast = () => {}; currentPage = () => 'labs';
-    storeMode = 'local'; labs = []; reports = [{ id: 'A' }];
-    imp = { rows: selected, reportId: 'A' };`);
-  await run('commitImport()');
-  await run('commitImport()');
-  const saved = JSON.parse(storage.get(run('LS_LABS')));
-  assert.equal(saved.length, 2);
-  assert.deepEqual(saved.map(({ value, comparator, qualitative }) => [value, comparator, qualitative]), [[0, '<=', ''], [null, '', '阴性']]);
-});
-
-test('legacy report and results wait for server acknowledgement and keep preview on failure', async () => {
-  const { context, run } = legacyFixture();
-  const writes = [];
-  let rejectLabWrite = true;
-  Object.assign(context, {
-    API: '/api', selected: [{ ...sample('a', '', {}), include: true }],
-    document: { querySelector: (selector) => ({ value: selector === '#impNewTitle' ? '合成报告' : '' }) },
-    fetch: async (url, init) => {
-      writes.push({ url, data: JSON.parse(init.body) });
-      return url === '/api/labs' && rejectLabWrite ? { ok: false, status: 400 } : { ok: true, json: async () => ({ ok: true }) };
-    },
+test('bulk writes without a snapshotVersion are rejected locally and keep the draft', async (t) => {
+  const calls = [];
+  await setupApi(t, async (url, init) => {
+    calls.push({ url, method: init?.method });
+    if (init?.method === 'PUT') return Response.json({ ok: true, snapshotVersion: 'revision-2' });
+    return Response.json({ labs: [], reports: [], snapshotVersion: 'revision-1' });
   });
-  run(`closeModal = () => { closed = true; }; renderLabs = () => {}; toast = () => {}; currentPage = () => 'labs';
-    let closed = false; storeMode = 'server'; labs = []; reports = [];
-    imp = { rows: selected, date: '${date}', reportId: '__new' };`);
-  await run('commitImport()');
-  assert.equal(run('closed'), false);
-  assert.equal(run('imp.rows.length'), 1);
-  assert.equal(run('labs.length'), 0);
-  rejectLabWrite = false;
-  await run('commitImport()');
-  assert.equal(run('closed'), true);
-  assert.deepEqual(writes.map(({ url }) => url), ['/api/reports', '/api/labs', '/api/labs']);
-  assert.equal(writes[0].data[0].id, writes[2].data[0].reportId);
-});
-
-test('a bulk conflict keeps the submitted payload and requires an explicit refresh before another write', async (t) => {
-  let version = 'revision-1';
-  let profile = 'synthetic-member';
-  const events = [];
-  t.mock.method(globalThis, 'fetch', async (url, init) => {
-    if (url === '/api/runtime') return Response.json({ workspace: { id: 'synthetic', connected: true } });
-    const headers = new Headers(init?.headers);
-    events.push({ url, version: headers.get('X-Health-Version'), profile: headers.get('X-Health-Profile'), body: init?.body });
-    if (init?.method !== 'PUT') return Response.json({ labs: [], reports: [], snapshotVersion: version });
-    if (version && headers.get('X-Health-Version') !== version) return Response.json({}, { status: 409 });
-    if (version) version += '+';
-    return Response.json({ ok: true, snapshotVersion: version });
-  });
-  const localStorage = { getItem: () => profile };
-  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  Object.defineProperty(globalThis, 'localStorage', { value: localStorage, configurable: true });
-  t.after(() => {
-    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
-    else delete globalThis.localStorage;
-    setRuntimeStatus('checking');
-    clearSnapshotConflict();
-  });
-
-  await loadRuntime(new AbortController().signal);
-  loadActiveProfile();
-  const initial = await api.getAll();
   const draft = [sample('draft', 'A')];
   const before = structuredClone(draft);
-  version = 'revision-2';
-  await assert.rejects(api.putTable('labs', draft, initial.snapshotVersion), SnapshotConflictError);
-  await assert.rejects(api.putTable('labs', draft, initial.snapshotVersion), SnapshotConflictError);
+  for (const missing of [undefined, '', '   ']) {
+    clearSnapshotConflict();
+    await assert.rejects(api.putTable('labs', draft, missing), SnapshotConflictError);
+    assert.equal(hasSnapshotConflict(), true);
+  }
+  clearSnapshotConflict();
+  await assert.rejects(api.putState({ done: {} }, undefined), SnapshotConflictError);
+  assert.equal(hasSnapshotConflict(), true);
+  clearSnapshotConflict();
+  await assert.rejects(api.putHistory({ medications: [] }, '  '), SnapshotConflictError);
+  clearSnapshotConflict();
+  await assert.rejects(api.putIssueStatus({}, ''), SnapshotConflictError);
   assert.deepEqual(draft, before);
-  assert.deepEqual(events.map((entry) => entry.url), ['/api/all', '/api/labs']);
+  assert.equal(calls.filter((call) => call.method === 'PUT').length, 0);
+});
+
+test('a 428 response requires the same refresh as a 409 conflict and keeps the draft', async (t) => {
+  let version = 'revision-1';
+  let precondition = true;
+  const events = [];
+  await setupApi(t, async (url, init) => {
+    const headers = new Headers(init?.headers);
+    events.push({ url, method: init?.method, version: headers.get('X-Health-Version'), body: init?.body });
+    if (init?.method !== 'PUT') return Response.json({ labs: [], reports: [], snapshotVersion: version });
+    if (precondition) {
+      precondition = false;
+      return Response.json({ detail: 'precondition required' }, { status: 428 });
+    }
+    if (headers.get('X-Health-Version') !== version) return Response.json({}, { status: 409 });
+    version += '+';
+    return Response.json({ ok: true, snapshotVersion: version });
+  });
+  const draft = [sample('draft', 'A')];
+  const before = structuredClone(draft);
+  await assert.rejects(api.putTable('labs', draft, 'revision-1'), SnapshotConflictError);
+  assert.equal(hasSnapshotConflict(), true);
+  assert.deepEqual(draft, before);
+  assert.equal(events.filter((event) => event.method === 'PUT').length, 1);
+  await assert.rejects(api.putTable('labs', draft, 'revision-1'), SnapshotConflictError);
+  assert.equal(events.filter((event) => event.method === 'PUT').length, 1);
 
   const latest = await api.getAll();
+  assert.equal(latest.snapshotVersion, 'revision-1');
   clearSnapshotConflict();
-  const report = await api.putTable('reports', [{ id: 'A' }], latest.snapshotVersion);
-  await api.putTable('labs', draft, nextSnapshotVersion(latest.snapshotVersion, report));
-  assert.deepEqual(events.slice(-2).map((entry) => entry.version), ['revision-2', 'revision-2+']);
-  assert.equal(events.at(-1).profile, 'synthetic-member');
-  assert.deepEqual(JSON.parse(events.at(-1).body)[0].futureField, before[0].futureField);
-  assert.throws(() => nextSnapshotVersion(version, { ok: true }), /未返回写入版本/);
-  clearSnapshotConflict();
+  const saved = await api.putTable('labs', draft, latest.snapshotVersion);
+  assert.equal(saved.snapshotVersion, 'revision-1+');
+  assert.equal(events.at(-1).version, 'revision-1');
 
-  version = undefined;
-  profile = 'default';
-  loadActiveProfile();
-  const old = await api.getAll();
-  await api.putTable('labs', draft, old.snapshotVersion);
-  assert.equal(events.at(-1).version, null);
-  assert.equal(events.at(-1).profile, null);
+  await assert.rejects(api.putTable('labs', draft, 'revision-1'), SnapshotConflictError);
+  assert.equal(hasSnapshotConflict(), true);
+  assert.deepEqual(draft, before);
+});
+
+test('consecutive snapshot writes must use the version returned by the previous write', async (t) => {
+  let version = 'revision-1';
+  const writes = [];
+  await setupApi(t, async (url, init) => {
+    const headers = new Headers(init?.headers);
+    if (init?.method !== 'PUT') return Response.json({ labs: [], reports: [], snapshotVersion: version });
+    const sent = headers.get('X-Health-Version');
+    writes.push({ url, version: sent, profile: headers.get('X-Health-Profile'), body: init?.body });
+    if (sent !== version) return Response.json({}, { status: 409 });
+    version = version === 'revision-1' ? 'revision-2' : version + '+';
+    return Response.json({ ok: true, snapshotVersion: version });
+  });
+  const initial = await api.getAll();
+  const reports = [{ id: 'A' }];
+  const draft = [sample('draft', 'A')];
+  const before = structuredClone(draft);
+  const first = await api.putTable('reports', reports, initial.snapshotVersion);
+  const next = nextSnapshotVersion(initial.snapshotVersion, first);
+  assert.equal(next, 'revision-2');
+  const second = await api.putTable('labs', draft, next);
+  assert.equal(second.snapshotVersion, 'revision-2+');
+  assert.deepEqual(writes.map((entry) => [entry.url, entry.version]), [
+    ['/api/reports', 'revision-1'],
+    ['/api/labs', 'revision-2'],
+  ]);
+  assert.equal(writes.at(-1).profile, 'synthetic-member');
+  assert.deepEqual(JSON.parse(writes.at(-1).body), before);
+
+  await assert.rejects(api.putTable('labs', draft, initial.snapshotVersion), SnapshotConflictError);
+  assert.deepEqual(draft, before);
+
+  clearSnapshotConflict();
+  assert.throws(() => nextSnapshotVersion(undefined, { ok: true, snapshotVersion: 'revision-3' }), /上一步写入版本/);
+  assert.equal(hasSnapshotConflict(), true);
+  clearSnapshotConflict();
+  assert.throws(() => nextSnapshotVersion('   ', { ok: true, snapshotVersion: 'revision-3' }), /上一步写入版本/);
+  clearSnapshotConflict();
+  assert.throws(() => nextSnapshotVersion('revision-2', { ok: true }), /未返回写入版本/);
+  clearSnapshotConflict();
+  assert.throws(() => nextSnapshotVersion('revision-2', { ok: true, snapshotVersion: '  ' }), /未返回写入版本/);
 });
 
 test('daily and metric views use the same measurements and retain independent same-day entries', () => {
@@ -218,19 +217,15 @@ test('daily and metric views use the same measurements and retain independent sa
   };
   const original = structuredClone(input);
   const modern = dailyMeasurements(input);
-  const legacy = legacyFixture();
-  legacy.context.input = input;
-  const historic = legacy.run(`state = { weights: input.weights, body: input.body };
-    dietDays = input.dietDays; sleepLogs = input.sleepLogs; dailyMeasurementRows()`);
-  for (const projection of [modern, historic]) {
-    assert.deepEqual(Array.from(projection.weights, (row) => row.id), ['w1', 'w2', 'diet-weight:d1']);
-    assert.deepEqual(Array.from(projection.body, (row) => row.id), ['b-w1', 'b2', 'weight-waist:w2', 'diet-waist:d1']);
-    assert.deepEqual(Array.from(projection.sleepLogs, (row) => row.id), ['s1', 'diet-sleep:d1']);
-  }
-  const charts = vm.createContext({});
-  script(charts, 'frontend/public/assets/metrics.js');
-  assert.equal(charts.HealthMetrics.collect(modern).find((group) => group.label === '体重').records.length, morningWeightPoints(modern.weights).length);
+  assert.deepEqual(Array.from(modern.weights, (row) => row.id), ['w1', 'w2', 'diet-weight:d1']);
+  assert.deepEqual(Array.from(modern.body, (row) => row.id), ['b-w1', 'b2', 'weight-waist:w2', 'diet-waist:d1']);
+  assert.deepEqual(Array.from(modern.sleepLogs, (row) => row.id), ['s1', 'diet-sleep:d1']);
+  assert.equal(morningWeightPoints(modern.weights).length, 3);
   const group = collectLabsStd([sample('a', 'A'), sample('b', 'B', { cmp: '=', value: 0 })])[0];
-  assert.deepEqual(Array.from(charts.HealthMetrics.summary(group.records).numeric, (row) => row.id), ['b']);
+  assert.equal(group.label, '葡萄糖');
+  assert.deepEqual(Array.from(group.records, (row) => [row.id, row.value, row.comparator]), [
+    ['a', 0, '<='],
+    ['b', 0, '='],
+  ]);
   assert.deepEqual(input, original);
 });

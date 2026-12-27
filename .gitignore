@@ -16,9 +16,6 @@
 !/.gitignore
 
 # --- 应用代码 ---
-!/index.html
-!/assets/
-!/js/
 !/server/
 !/Tools/
 !/config/
@@ -87,7 +84,6 @@
 !/README.md
 !/README.html
 !/GLOSSARY.md
-!/启动健康档案.bat
 !/启动本地档案.bat
 !/启动空白预览.bat
 

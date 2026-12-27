@@ -7,7 +7,8 @@ from typing import Iterator
 
 from fastapi import HTTPException, Request
 
-from .legacy import features as hf, legacy as hs
+import health_services as hf
+import health_repository as hs
 
 from health_workspace import valid_profile_id
 

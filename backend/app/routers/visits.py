@@ -5,7 +5,7 @@
 - 逐条写，不再 DELETE FROM visit 后整批覆盖；
 - 写请求带 expected_revision，版本不一致返回 409（不静默覆盖）；
 - 每次成功写 revision += 1；
-- 支持一次就诊关联多份报告（visit_reports 多对多表 + visit.report_id 兼容主报告 id）；
+- 支持一次就诊关联多份报告（visit_reports 多对多关联，主报告由关联顺序确定）；
 - 按成员隔离：profile_scope 依赖切换 db 的 _profile_scope 后 connect() 指向成员库。
 """
 from __future__ import annotations
@@ -16,7 +16,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ..db import advance_snapshot, connect
-from ..legacy import legacy as hs
+import health_repository as hs
 from ..models import Visit, VisitBase, VisitCreate, VisitUpdate, WriteResult
 from ..deps import profile_context, resolve_profile
 

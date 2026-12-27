@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """HTTP 集成测试：真启 FastAPI（TestClient），用临时库跑通就诊闭环 + 409 冲突。
 
-不接触真实 data/health.db。
+不接触真实 data/health.db。单条就诊写不要求 X-Health-Version，批量 PUT 必须携带。
 """
 import os
 import sys
@@ -74,6 +74,20 @@ def run_requests(c):
     r = c.get(f"/api/visits/{vid}")
     assert r.status_code == 404
     print("[7] DELETE correct revision -> 204 OK, 记录已删")
+
+    # 8) 批量 PUT 必须带非空 X-Health-Version；单条就诊接口不受影响
+    for headers in ({}, {"X-Health-Version": ""}, {"X-Health-Version": "   "}):
+        r = c.put("/api/vitals", headers=headers, json=[
+            {"id": "v-no-version", "date": "2000-01-01", "pulse": 60},
+        ])
+        assert r.status_code == 428, f"缺少版本应 428，实际 {r.status_code} {r.text}"
+    snap = c.get("/api/all").json()
+    assert snap["vitals"] == [], "无版本写入不应落库"
+    version = snap["snapshotVersion"]
+    r = c.put("/api/vitals", headers={"X-Health-Version": version}, json=[])
+    assert r.status_code == 200, r.text
+    assert r.json()["snapshotVersion"] != version
+    print("[8] 批量 PUT 版本头校验 OK")
 
 if __name__ == "__main__":
     main()

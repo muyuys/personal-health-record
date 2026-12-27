@@ -338,7 +338,7 @@ export function MeView({ go }: { go: (to: string) => void }) {
     try {
       const text = await f.text();
       const parsed = JSON.parse(text);
-      const r = await api.importBackup(parsed);
+      const r = await api.importBackup(parsed, data?.snapshotVersion);
       setImportMsg(`导入成功：检验 ${r.labs} 条，报告 ${r.reports} 份。`);
       await reload();
     } catch (err: any) {

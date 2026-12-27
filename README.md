@@ -1,5 +1,11 @@
 # 个人健康档案
 
+## 数据库要求
+
+应用只打开 v3 档案。新库通过初始化工具直接建立 v3，已迁移的库无需再迁移。旧库请停服后按[离线升级与恢复手册](docs/健康数据模型升级.md)备份和升级。任一已登记成员库缺失、版本不符或关键结构不完整时，服务保持未连接。请先备份整个档案目录，勿直接修改版本号。
+
+批量 PUT 和 JSON 恢复需携带当前成员的 X-Health-Version，取自 GET /api/all 的 snapshotVersion。缺少版本返回 428，版本过期返回 409。请重新读取并核对输入后再提交。单条就诊使用 revision，跨成员标准包另走预览和档案码映射。
+
 ## 首次连接
 
 本机安装后端依赖并在 `frontend/` 运行 `npm run build` 后，双击「启动本地档案.bat」打开新版界面（18765）。启动器优先使用显式环境配置，未指定时读取 `config/local.toml`。双击「启动空白预览.bat」使用独立临时库（18766），忽略已有连接，退出后请勿依赖预览数据留存。
@@ -14,7 +20,7 @@ Set-Location backend
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8001
 ```
 
-在另一个终端进入 `frontend/`，运行 `npm run dev`，打开 http://127.0.0.1:5173/ 。未连接时先检查 `GET /api/runtime` 和服务端配置。更改数据源后重启服务、刷新页面。旧启动器 `启动健康档案.bat` 使用同一配置，提供 8765 端口的兼容界面。
+在另一个终端进入 `frontend/`，运行 `npm run dev`，打开 http://127.0.0.1:5173/ 。未连接时先检查 `GET /api/runtime` 和服务端配置。更改数据源后重启服务、刷新页面。
 
 WorkBuddy 使用单独的 部署入口（见 `deploy/README.md`）。部署包只包含运行代码和前端资源，需另外配置持久存储及可信身份。当前未接入平台登录时，业务接口拒绝访问。
 
@@ -26,7 +32,7 @@ WorkBuddy 使用单独的 部署入口（见 `deploy/README.md`）。部署包�
 
 ## 设置与版本
 
-「设置」集中管理平台地址、模型连接和 MCP 配置；「关于」显示应用版本和版本记录，当前为 v0.1.2。完整改动见 [更新日志](docs/更新日志.md)。版本信息统一维护在 `assets/release.json`，发布时更新版本号、日期并追加记录。
+「设置」集中管理平台地址、模型连接和 MCP 配置；「关于」显示应用版本和版本记录，当前为 v0.1.2。完整改动见 [更新日志](docs/更新日志.md)。版本信息统一维护在 `frontend/public/assets/release.json`，发布时更新版本号、日期并追加记录。
 
 ## 指标趋势
 
@@ -37,12 +43,11 @@ WorkBuddy 使用单独的 部署入口（见 `deploy/README.md`）。部署包�
 | 位置 | 用途 |
 | --- | --- |
 | `frontend/`、`backend/` | React 界面与 FastAPI 服务 |
-| `server/` | 共享连接配置、数据访问、AI、MCP 和旧服务 |
+| `server/` | 共享连接配置、数据访问、AI 与 MCP |
 | `config/example.toml`、`deploy/` | 外部配置模板及 WorkBuddy 打包与启动 |
 | `Tools/`、`docs/` | 数据工具、回归测试和工程文档 |
-| `index.html`、`assets/`、`js/` | 兼容界面与共享静态资源 |
 
-外部配置中的 `workspace.root` 是数据根目录。`database.path` 指定主库，`storage` 分别指定原件、文档、备份、导入和导出目录。每名家庭成员使用独立数据库和附件。两份前端的 `assets/data.js` 只保留通用配置与空档案，可用 `node Tools/test-archive-privacy.cjs` 检查。
+外部配置中的 `workspace.root` 是数据根目录。`database.path` 指定主库，`storage` 分别指定原件、文档、备份、导入和导出目录。每名家庭成员使用独立数据库和附件。前端的 `frontend/public/assets/data.js` 只保留通用配置与空档案，可用 `node Tools/test-archive-privacy.cjs` 检查。
 
 ## 界面与数据存储
 
@@ -51,9 +56,9 @@ WorkBuddy 使用单独的 部署入口（见 `deploy/README.md`）。部署包�
 检验指标页下方保留子页「全部记录」（`#/labs-all`）：可按日期分组浏览全部结果，支持按项目/备注/医院搜索、按类别与来源报告筛选，逐条编辑或删除。
 
 - **唯一数据真相**：可写内容（检验结果、报告原件索引、就诊、用药、体重/围度/体成分、饮食、睡眠、体征、症状、待办与勾选）统一存入所配置的 SQLite 数据库；报告原件与饮食照片落盘至 原件目录下的 `files/` 等真实文件，不受浏览器存储上限限制。
-- **备份与恢复**：备份格式 `health-archive` v2 包含各表记录与报告原件图片（base64），由 `GET /api/export` 生成、`POST /api/import` 按记录 ID 合并并去重，同时兼容 v1 备份。请定期导出完整备份或在磁盘层面停服后备份整个外部数据目录。
+- **备份与恢复**：备份格式 `health-archive` v2 包含各表记录与报告原件图片（base64），由 `GET /api/export` 生成、`POST /api/import` 按备份内容恢复当前成员的记录，恢复前请先备份当前档案。请定期导出完整备份或在磁盘层面停服后备份整个外部数据目录。
 - **前端工程**：`frontend/src/` 按功能模块划分（`home`、`records`、`visits`、`reports`、`meds`、`metrics`、`daily`、`themes`、`todos`、`assistant`、`me`、`members`、`settings`、`about`、`summary`），通过 Vite 代理访问 `127.0.0.1:8001` 的 `/api` 与 `/files`。
-- **后端服务**：`backend/app/`（FastAPI）复用 `server/health_server.py` 与 `server/health_features.py` 的存储与多模态/问答/成员能力，提供 `/api/health`、`/api/all`、`/api/visits`（逐条 CRUD + 乐观锁）、`/api/ai/*`、`/api/agent`、`/api/mcp/config`、`/files/*` 等接口，只监听 `127.0.0.1`，不对外暴露。
+- **后端服务**：`backend/app/`（FastAPI）复用 `server/health_repository.py` 与 `server/health_services.py` 的存储与多模态/问答/成员能力，提供 `/api/health`、`/api/all`、`/api/visits`（逐条 CRUD + 乐观锁）、`/api/ai/*`、`/api/agent`、`/api/mcp/config`、`/files/*` 等接口，只监听 `127.0.0.1`，不对外暴露。
 
 ## 导入数据
 
@@ -68,11 +73,11 @@ WorkBuddy 使用单独的 部署入口（见 `deploy/README.md`）。部署包�
 
 已适配医院报告的常见形态：行首序号、`*` 互认标记、方法学括注（`项目名(酶法)`）、尾部英文缩写（`项目名 ENG`）、双横线区间（`下限--上限`）、页脚两位年份采样时间（`YY-MM-DD`，自动补全世纪）。正文日期优先于弹层里填的默认日期。报告写「标本类型」时会据此判类别——尿里的白细胞、红细胞归到「其他」，不会混进血常规。定性结果（阴性/阳性/弱阳性等）支持结构化落库（`qualitative` 字段），不折算为数值。
 
-解析引擎在 `assets/parse.js`（纯函数，可独立测试）。回归用例：`Tools/test-parse.cjs`（75 项全绿）；前端类型与构建验证：`cd frontend && npm run build`。
+解析引擎在 `frontend/public/assets/parse.js`（纯函数，可独立测试）。回归用例：`Tools/test-parse.cjs`（75 项全绿）；前端类型与构建验证：`cd frontend && npm run build`。
 
 ## 多模态报告解析（可选）
 
-报告图片直接交给配置的多模态模型读取，主服务不再加载 RapidOCR 或 ONNX Runtime。启动只需 Python 标准库，无须安装本地 OCR 依赖。历史 OCR 脚本仅留作旧版本参考。
+报告图片直接交给配置的多模态模型读取，主服务不再加载 RapidOCR 或 ONNX Runtime。服务依赖见 backend/requirements.txt。
 
 在「设置 → 模型连接」选择 Magpie 或自定义 API，保存后立即生效。也支持通过 `HEALTH_AI_URL`、`HEALTH_AI_MODEL` 与可选密钥设置启动默认值。模型须支持 Chat Completions 的 `image_url` 输入。使用远程服务时，报告图片会发送至该服务；界面会明确提示。未配置模型时，其余手工录入、文本/CSV 导入和档案功能仍可使用。
 
@@ -116,7 +121,7 @@ WorkBuddy 使用单独的 部署入口（见 `deploy/README.md`）。部署包�
 5. 空白代表未记录，不等于没有症状、没有过敏或数值为0。历史用药不自动视为当前用药。
 6. 页面结构化记录存入外部数据库。病历文档单独保存，禁止将其复制进前端代码。
 7. **README、使用指南等说明性文件里不写任何个人健康信息**：不写指标数值、不写诊断与症状、不写体重、不写药名、不写机构名和就诊日期、不列带病名的目录。需要举例一律用占位符（`项目名`、`YYYY-MM-DD`、`下限--上限`、`机构`）。档案内容只留在外部档案文件与数据库里。
-8. 新文件先判断归属：**看得懂、能公开**的进 `docs/`，**原件与导出**进外部数据目录，**代码**进 `assets/` 或 `Tools/`。
+8. 新文件先判断归属：**看得懂、能公开**的进 `docs/`，**原件与导出**进外部数据目录，**代码**进 `frontend/public/assets/` 或 `Tools/`。
 
 本次以结构化记录整理档案，既有文字、报告、影像及其路径保留。各总表只做导航和摘要，详细表述以对应来源为准。
 

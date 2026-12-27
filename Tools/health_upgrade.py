@@ -368,12 +368,12 @@ def restore(source, target, folder, apply):
 
 def schema_module():
     try:
-        import health_schema
+        import schema_upgrade
     except ModuleNotFoundError as exc:
-        if exc.name != "health_schema":
+        if exc.name not in ("schema_upgrade", "health_schema"):
             raise
-        raise ValueError("缺少 server/health_schema.py，请使用已经集成模型升级的工程版本") from None
-    return health_schema
+        raise ValueError("缺少 Tools/schema_upgrade.py 或 server/health_schema.py，请使用已经集成离线升级模块的工程版本") from None
+    return schema_upgrade
 
 
 def main(argv=None):

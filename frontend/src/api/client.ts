@@ -43,7 +43,7 @@ async function request<T>(path: string, init?: RequestInit, options: { snapshotW
     setRuntimeStatus(reason);
     throw new RuntimeError(reason);
   }
-  if (res.status === 409) {
+  if (res.status === 409 || res.status === 428) {
     if (options.snapshotWrite) {
       reportSnapshotConflict();
       throw new SnapshotConflictError();
@@ -64,23 +64,35 @@ async function request<T>(path: string, init?: RequestInit, options: { snapshotW
 
 interface SnapshotWriteResult { ok: boolean; snapshotVersion?: string }
 
-function putSnapshotRows<T extends SnapshotWriteResult>(path: string, payload: unknown, version: string | undefined) {
+function hasSnapshotVersion(version: unknown): version is string {
+  return typeof version === 'string' && version.trim() !== '';
+}
+
+function putSnapshotRows<T extends SnapshotWriteResult>(path: string, payload: unknown, version: string | undefined, method: 'PUT' | 'POST' = 'PUT') {
+  if (!hasSnapshotVersion(version)) {
+    reportSnapshotConflict();
+    return Promise.reject(new SnapshotConflictError('缺少档案版本，本次写入未保存，当前输入已保留。请读取最新档案后再保存。'));
+  }
   if (hasSnapshotConflict()) return Promise.reject(new SnapshotConflictError());
   return request<T>(path, {
-    method: 'PUT',
-    headers: version === undefined ? undefined : { 'X-Health-Version': version },
+    method,
+    headers: { 'X-Health-Version': version },
     body: JSON.stringify(payload),
   }, { snapshotWrite: true });
 }
 
 // Follow-up writes must use the revision returned by the first write.
-// An old service starts without a version and stays on its compatibility path.
 export function nextSnapshotVersion(previous: string | undefined, result: SnapshotWriteResult) {
-  if (previous !== undefined && typeof result.snapshotVersion !== 'string') {
+  if (!hasSnapshotVersion(previous)) {
     reportSnapshotConflict();
-    throw new Error('服务未返回写入版本，请读取最新档案后核对已保存的内容。');
+    throw new SnapshotConflictError('缺少上一步写入版本，请读取最新档案后核对已保存的内容。');
   }
-  return result.snapshotVersion;
+  const next = result?.snapshotVersion;
+  if (!hasSnapshotVersion(next)) {
+    reportSnapshotConflict();
+    throw new SnapshotConflictError('服务未返回写入版本，请读取最新档案后核对已保存的内容。');
+  }
+  return next;
 }
 
 export const api = {
@@ -108,7 +120,7 @@ export const api = {
       { method: 'DELETE' },
     ),
 
-  // ---- 快照 / 整表替换（迁移期：非就诊模块用，与旧 server 数据层一致） ----
+  // ---- 成员快照和批量写入 ----
   getAll: (preserveConnection = false) => request<Snapshot>('/api/all', undefined, { preserveConnection }),
   getOriginals: () => request<OriginalsItem[]>('/api/originals'),
   labsAnalytes: () =>
@@ -117,11 +129,8 @@ export const api = {
     request<{ items: { name: string; count: number; units: string[]; category: string }[] }>('/api/labs/unmapped'),
   labsMap: (name: string, analyteId: string) =>
     request<{ ok: boolean }>('/api/labs/map', { method: 'POST', body: JSON.stringify({ name, analyteId }) }),
-  importBackup: (data: unknown) =>
-    request<{ ok: boolean; labs: number; reports: number }>('/api/import', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
+  importBackup: (data: unknown, version: string | undefined) =>
+    putSnapshotRows<SnapshotWriteResult & { labs: number; reports: number }>('/api/import', data, version, 'POST'),
   exportUrl: () => withProfileQuery(BASE + '/api/export'),
   // 标准格式整包（匿名，按档案码）：SQLite / CSV，均为 ZIP 下载
   exportStandardUrl: (format: 'sqlite' | 'csv') => `${BASE}/api/export/standard?format=${format}`,
@@ -145,7 +154,7 @@ export const api = {
   putIssueStatus: (data: Record<string, unknown>, version: string | undefined) =>
     putSnapshotRows<SnapshotWriteResult & { n: number }>('/api/issue-status', data, version),
 
-  // ---- AI / OCR / MCP（复用旧 health_features.py，语义同旧 featureAPI=POST 返回 json） ----
+  // ---- AI / OCR / MCP ----
   ai: {
     status: () => request<any>('/api/ai/status'),
     config: () => request<any>('/api/ai/config'),

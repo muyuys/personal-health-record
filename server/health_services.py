@@ -12,13 +12,13 @@ import re
 import time
 import threading
 import uuid
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
 from health_workspace import WorkspaceError, valid_profile_id
 
-h = None
+import health_repository as h
 _model_cache = {}
 _model_lock = threading.Lock()
 _config_lock = threading.RLock()
@@ -144,9 +144,7 @@ def member(pid):
 
 def init_chat():
     with contextlib.closing(h.connect()) as c, c:
-        c.execute('CREATE TABLE IF NOT EXISTS ai_chat (id TEXT PRIMARY KEY, question TEXT, answer TEXT, sources TEXT, created_at INTEGER)')
-        if 'model' not in {r[1] for r in c.execute('PRAGMA table_info(ai_chat)')}:
-            c.execute("ALTER TABLE ai_chat ADD COLUMN model TEXT DEFAULT ''")
+        c.execute('CREATE TABLE IF NOT EXISTS ai_chat (id TEXT PRIMARY KEY, question TEXT, answer TEXT, sources TEXT, created_at INTEGER, model TEXT DEFAULT \'\')')
 
 
 def save_member(data, *, new_id=None):
@@ -684,22 +682,19 @@ def init_member_storage():
     for profile in profiles():
         if profile['id'] != 'default':
             with scope(profile['id']):
-                try:
-                    if h.db_path().is_file():
-                        h.init_db()
-                        init_chat()
-                except WorkspaceError:
-                    continue
+                if h.db_path().is_file():
+                    h.init_db()
+                    init_chat()
 
 
-def install(server):
-    global h
-    h = server
+def install(*, local=True):
     with contextlib.closing(registry()) as c, c:
         c.execute('CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY,name TEXT NOT NULL,relation TEXT,created_at INTEGER)')
         c.execute("INSERT OR IGNORE INTO members (id,name,relation,created_at) VALUES ('default','我的档案','本人',0)")
     init_chat()
     init_member_storage()
+    if not local:
+        return
     token_path = h.require_workspace().agent_token_path()
     try:
         with os.fdopen(os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as stream:
@@ -716,48 +711,3 @@ def agent_authorized(authorization):
     except (WorkspaceError, OSError):
         return False
     return bool(secret) and hmac.compare_digest(authorization.encode('utf-8'), b'Bearer ' + secret)
-
-
-def handle_http(handler, path, method, query):
-    """Dispatch feature routes after the legacy service has checked the data boundary."""
-    try:
-        route = (method, path)
-        if route in (('POST', '/ocr'), ('POST', '/api/ai/parse')):
-            result = parse_image(handler._body(h.MAX_IMAGE))
-        elif route == ('POST', '/api/ai/meal'):
-            result = parse_meal(handler._body(h.MAX_IMAGE))
-        elif route == ('POST', '/api/agent'):
-            result = agent(handler._json_body())
-        elif route == ('GET', '/api/profiles'):
-            result = {'profiles': profiles()}
-        elif route == ('POST', '/api/profiles'):
-            result = save_member(handler._json_body())
-        elif route == ('GET', '/api/ai/status'):
-            result = ai_status()
-        elif route == ('GET', '/api/ai/config'):
-            result = ai_config()
-        elif route == ('POST', '/api/ai/config'):
-            result = save_ai_config(handler._json_body())
-        elif route == ('GET', '/api/ai/models'):
-            result = ai_models(refresh=parse_qs(query).get('refresh') == ['1'])
-        elif route == ('GET', '/api/mcp/config'):
-            result = {'mcpServers': {'health': {'command': 'python',
-                      'args': ['server/health_mcp.py', '--url', 'http://127.0.0.1:' + str(handler.server.server_port)]}}}
-        elif route == ('GET', '/api/ai/history'):
-            result = {'messages': history()}
-        elif route == ('GET', '/api/ai/refs'):
-            result = refs()
-        elif route == ('POST', '/api/ai/reset'):
-            handler._body()
-            result = reset_history()
-        elif route == ('POST', '/api/ai/chat'):
-            result = chat(handler._json_body())
-        else:
-            return False
-    except WorkspaceError:
-        raise
-    except ValueError as error:
-        handler._json({'error': str(error)}, 400)
-    else:
-        handler._json(result)
-    return True

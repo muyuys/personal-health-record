@@ -5,11 +5,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-for (const file of ['assets/data.js', 'frontend/public/assets/data.js']) {
+for (const file of ['frontend/public/assets/data.js']) {
   const source = fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8');
   const context = { window: {} };
   const archive = vm.runInNewContext(source + '\nARCHIVE', context, { filename: file });
-  if (file.startsWith('frontend/')) assert.equal(context.window.ARCHIVE, archive);
+  assert.equal(context.window.ARCHIVE, archive);
   const { profile, weight, statuses, medInfo, ...records } = JSON.parse(JSON.stringify(archive));
   assert.deepEqual(records, {
     updated: '', issues: [], timeline: [], todos: [],

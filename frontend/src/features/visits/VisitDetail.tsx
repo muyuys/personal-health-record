@@ -28,7 +28,7 @@ function fmtWhen(ms: number): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-// 就诊分组名，对齐旧 visitGroupName(v) = `就诊 ${v.date}`
+// 待办列表中的展示分组 `就诊 ${v.date}`
 function visitGroupName(v: Visit): string {
   return `就诊 ${v.date}`;
 }
@@ -106,9 +106,9 @@ export function VisitDetail({ id, onBack, onEdit, go, back }: Props) {
   const done = data?.done || {};
   const medsThis = v ? medications.filter((m) => m.visitId === v.id) : [];
   const medsActive = medications.filter((m) => m.status === 'active');
-  // 优先按强外键 visitId 精确关联；兼容旧版未填 visitId 的记录按 groupName 匹配
+  // 同日可能有多次就诊，分组名不代表关联。
   const todosThis = v
-    ? todoItems.filter((t) => (t.visitId ? t.visitId === v.id : (t.groupName || '') === visitGroupName(v)))
+    ? todoItems.filter((t) => t.visitId === v.id)
     : [];
   const linkedReportIds = v ? visitReportIds(v) : [];
   const linkedReports = linkedReportIds
@@ -336,7 +336,7 @@ export function VisitDetail({ id, onBack, onEdit, go, back }: Props) {
           <button className="btn btn-secondary" type="button" onClick={addTodo}><Icon name="plus" />添加提醒</button>
           <button className="btn btn-ghost" type="button" onClick={() => go?.('todos')}>查看全部提醒 →</button>
         </div>
-        <p className="hint" style={{ marginTop: 'var(--sp-2)' }}>新增提醒将直接绑定到本次就诊，同日多次就诊互不串组；同时兼容旧版按「{visitGroupName(v)}」分组的提醒。</p>
+        <p className="hint" style={{ marginTop: 'var(--sp-2)' }}>新增提醒将直接绑定到本次就诊，同日多次就诊互不串组。未绑定的提醒仍可在待办页查看。</p>
       </section>
 
       <section>

@@ -15,8 +15,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'server'))
 
-import health_server as hs          # noqa: E402
-import health_features as hf        # noqa: E402
+import health_repository as hs          # noqa: E402
+import health_services as hf        # noqa: E402
 from health_workspace import load_workspace
 
 TMP = Path(tempfile.mkdtemp(prefix='health-refs-'))
@@ -24,7 +24,7 @@ with patch.dict(os.environ, {'HEALTH_DB_PATH': str(TMP / 'test.db')}):
     os.environ.pop('HEALTH_CONFIG', None)
     hs.configure_workspace(load_workspace())
 hs.init_db()
-hf.install(hs)      # 正常启动时由 main() 注入，单测要自己补上
+hf.install()
 
 passed = failed = 0
 

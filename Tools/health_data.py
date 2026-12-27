@@ -296,7 +296,7 @@ def main():
     args = parser.parse_args()
     try:
         workspace = require_external_config()
-        import health_server as server
+        import health_repository as server
 
         server.configure_workspace(workspace)
         if args.command == "init":

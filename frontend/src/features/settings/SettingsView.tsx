@@ -205,7 +205,7 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
     setMsg('正在导入…');
     try {
       const parsed = JSON.parse(await f.text());
-      const r = await api.importBackup(parsed);
+      const r = await api.importBackup(parsed, data?.snapshotVersion);
       setMsg(`导入成功：检验 ${r.labs} 条，报告 ${r.reports} 份。`);
       await reload();
     } catch (err: any) {

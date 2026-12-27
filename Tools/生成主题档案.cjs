@@ -138,10 +138,10 @@ function renderHtml(rel, md) {
   const logicalOut = path.join(documents, rel.replace(/\.md$/i, '.html')); // 用最终位置计算相对链接
   const out = destOf(rel.replace(/\.md$/i, '.html'));
   const content = marked.parse(md);
-  const home = path.relative(path.dirname(logicalOut), path.join(root, 'index.html')).replace(/\\/g, '/') || 'index.html';
+  const home = path.relative(path.dirname(logicalOut), path.join(root, 'README.html')).replace(/\\/g, '/') || 'README.html';
   const title = path.basename(rel, '.md');
   const body = content.replace(/<table>/g, '<div class="table-wrap"><table>').replace(/<\/table>/g, '</table></div>');
-  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · 个人健康档案</title><style>${CSS}</style></head><body><header><span>PERSONAL HEALTH RECORD</span><a href="${home}">个人健康档案 / 首页</a></header><main>${body}</main><footer>本地健康档案 · 请根据实际情况更新记录</footer></body></html>`;
+  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · 个人健康档案</title><style>${CSS}</style></head><body><header><span>PERSONAL HEALTH RECORD</span><a href="${home}">个人健康档案 / 使用说明</a></header><main>${body}</main><footer>本地健康档案 · 请根据实际情况更新记录</footer></body></html>`;
   if (!CHECK) { fs.mkdirSync(path.dirname(out), { recursive: true }); fs.writeFileSync(out, html, 'utf8'); }
   return out;
 }

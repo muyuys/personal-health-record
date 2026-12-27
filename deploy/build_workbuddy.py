@@ -21,7 +21,6 @@ RUNTIME_FILES = (
     "backend/app/db.py",
     "backend/app/deps.py",
     "backend/app/lab_std.py",
-    "backend/app/legacy.py",
     "backend/app/main.py",
     "backend/app/models.py",
     "backend/app/routers/__init__.py",
@@ -32,9 +31,9 @@ RUNTIME_FILES = (
     "deploy/assets.py",
     "deploy/workbuddy.py",
     "deploy/README.md",
-    "server/health_features.py",
+    "server/health_services.py",
     "server/health_schema.py",
-    "server/health_server.py",
+    "server/health_repository.py",
     "server/health_workspace.py",
 )
 FRONTEND_FILES = (

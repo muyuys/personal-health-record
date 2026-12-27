@@ -9,7 +9,7 @@ from hashlib import sha256
 from typing import Iterator
 from uuid import uuid4
 
-from .legacy import legacy as hs
+import health_repository as hs
 
 _VERSION_KEY = "apiSnapshotVersion"
 

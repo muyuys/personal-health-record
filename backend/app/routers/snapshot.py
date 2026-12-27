@@ -10,14 +10,13 @@ from collections.abc import Callable
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 
-from .. import legacy
+import health_repository as hs
 from .. import lab_std
 from .. import standard_io as sio
 from ..db import advance_snapshot, connect, snapshot_version
 from ..deps import hf, profile_context, resolve_profile
 
 router = APIRouter(prefix="/api", tags=["snapshot"])
-hs = legacy.legacy
 
 
 def _override_path(request: Request):
@@ -38,10 +37,12 @@ def get_all(request: Request, pid: str = Depends(resolve_profile)):
 
 
 def _write_snapshot(request: Request, pid: str, write: Callable[[], dict]) -> dict:
-    expected = request.headers.get("X-Health-Version")
+    expected = (request.headers.get("X-Health-Version") or "").strip()
+    if not expected:
+        raise HTTPException(428, "缺少档案版本，请重新加载后再保存")
     with profile_context(pid), hs.write_transaction() as c:
         # A 的写事务在读取版本前取得 SQLite 写锁，覆盖同一库的其他进程。
-        if expected is not None and expected != snapshot_version(c, hs.get_all(connection=c)):
+        if expected != snapshot_version(c, hs.get_all(connection=c)):
             raise HTTPException(409, "档案已更新，请重新加载后处理未保存的更改")
         try:
             result = write()
@@ -58,8 +59,6 @@ def observations(pid: str = Depends(resolve_profile)):
 
     with profile_context(pid), connect() as c:
         c.execute("BEGIN")
-        if not health_schema.is_current(c):
-            return {"observations": []}
         return {"observations": health_schema.list_observations(c)}
 
 
@@ -73,7 +72,7 @@ def labs_analytes():
 def labs_unmapped(request: Request, pid: str = Depends(resolve_profile)):
     """未识别指标清单（stdStatus=unmapped 的项目名聚合）。"""
     with profile_context(pid):
-        snap = legacy.get_all()
+        snap = hs.get_all()
         overrides = lab_std.load_overrides(_override_path(request))
         return {"items": lab_std.unmapped_summary(snap.get("labs") or [], overrides)}
 
@@ -95,7 +94,7 @@ def labs_map(request: Request, payload: dict = Body(...), _pid: str = Depends(re
 @router.get("/originals")
 def get_originals(pid: str = Depends(resolve_profile)):
     with hf.scope(pid):
-        return legacy.list_originals()
+        return hs.list_originals()
 
 
 @router.get("/export")
@@ -149,6 +148,8 @@ def preview_standard(request: Request, payload: dict = Body(...)):
     try:
         workspace = request.app.state.workspace
         return sio.preview(raw, kind, workspace.checked_path(workspace.imports))
+    except sio.LegacyPackageError as e:
+        raise HTTPException(400, str(e))
     except (ValueError, TypeError, KeyError, sqlite3.DatabaseError, zipfile.BadZipFile):
         raise HTTPException(400, "档案包格式无效")
 
@@ -166,13 +167,15 @@ def import_standard(request: Request, payload: dict = Body(...)):
         return sio.apply_import(raw, kind, mappings, mode, workspace.checked_path(workspace.imports))
     except sio.MappingError as e:
         raise HTTPException(400, str(e))
+    except sio.LegacyPackageError as e:
+        raise HTTPException(400, str(e))
     except (AttributeError, KeyError, OverflowError, TypeError, ValueError, sqlite3.DatabaseError, zipfile.BadZipFile):
         raise HTTPException(400, "档案包格式无效")
 
 
 @router.put("/labs")
 def put_labs(request: Request, rows: list[dict] = Body(...), pid: str = Depends(resolve_profile)):
-    return _write_rows(request, pid, legacy.replace_labs, rows)
+    return _write_rows(request, pid, hs.replace_labs, rows)
 
 
 @router.put("/reports")
@@ -185,9 +188,9 @@ def put_reports(request: Request, rows: list[dict] = Body(...), pid: str = Depen
 @router.put("/state")
 def put_state(request: Request, data: dict = Body(...), pid: str = Depends(resolve_profile)):
     def write():
-        legacy.replace_state(data.get("weights") or [], data.get("done") or {}, data.get("body"))
+        hs.replace_state(data.get("weights") or [], data.get("done") or {}, data.get("body"))
         if "profileOverrides" in data:
-            legacy.replace_profile_overrides(data.get("profileOverrides") or {})
+            hs.replace_profile_overrides(data.get("profileOverrides") or {})
         return {"ok": True}
 
     return _write_snapshot(request, pid, write)
@@ -195,7 +198,7 @@ def put_state(request: Request, data: dict = Body(...), pid: str = Depends(resol
 
 @router.put("/history")
 def put_history(request: Request, data: dict = Body(...), pid: str = Depends(resolve_profile)):
-    return _write_snapshot(request, pid, lambda: {"ok": True, "n": legacy.replace_history(data)})
+    return _write_snapshot(request, pid, lambda: {"ok": True, "n": hs.replace_history(data)})
 
 
 def _write_rows(request: Request, pid: str, replace: Callable, rows: list[dict]) -> dict:
@@ -208,12 +211,12 @@ def _write_rows(request: Request, pid: str, replace: Callable, rows: list[dict])
 
 @router.put("/vitals")
 def put_vitals(request: Request, rows: list[dict] = Body(...), pid: str = Depends(resolve_profile)):
-    return _write_rows(request, pid, legacy.replace_vitals, rows)
+    return _write_rows(request, pid, hs.replace_vitals, rows)
 
 
 @router.put("/symptoms")
 def put_symptoms(request: Request, rows: list[dict] = Body(...), pid: str = Depends(resolve_profile)):
-    return _write_rows(request, pid, legacy.replace_symptoms, rows)
+    return _write_rows(request, pid, hs.replace_symptoms, rows)
 
 
 @router.put("/diet-days")
@@ -223,19 +226,19 @@ def put_diet_days(request: Request, rows: list[dict] = Body(...), pid: str = Dep
 
 @router.put("/diet-weeks")
 def put_diet_weeks(request: Request, rows: list[dict] = Body(...), pid: str = Depends(resolve_profile)):
-    return _write_rows(request, pid, legacy.replace_diet_weeks, rows)
+    return _write_rows(request, pid, hs.replace_diet_weeks, rows)
 
 
 @router.put("/sleep-logs")
 def put_sleep_logs(request: Request, rows: list[dict] = Body(...), pid: str = Depends(resolve_profile)):
-    return _write_rows(request, pid, legacy.replace_sleep_logs, rows)
+    return _write_rows(request, pid, hs.replace_sleep_logs, rows)
 
 
 @router.put("/issue-status")
 def put_issue_status(request: Request, data: dict = Body(...), pid: str = Depends(resolve_profile)):
-    return _write_snapshot(request, pid, lambda: {"ok": True, "n": legacy.replace_issue_status(data)})
+    return _write_snapshot(request, pid, lambda: {"ok": True, "n": hs.replace_issue_status(data)})
 
 
 @router.put("/todos")
 def put_todos(request: Request, rows: list[dict] = Body(...), pid: str = Depends(resolve_profile)):
-    return _write_rows(request, pid, legacy.replace_todo_items, rows)
+    return _write_rows(request, pid, hs.replace_todo_items, rows)

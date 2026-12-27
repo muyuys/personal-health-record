@@ -16,7 +16,7 @@ JSON 导入、导出与页面内所有记录修改只针对当前成员。请分
 
 设置 → 数据管理 →「标准格式导出 / 导入」提供 SQLite / CSV 两种 ZIP 整包，用于本机与云端之间搬家，与上面的 JSON 备份互不替代：
 
-- **导出匿名**：包里只写每个档案的「档案码」（即成员 id），**不含姓名、关系等任何个人信息**；SQLite 每档案一份 `.db`（内附 `_export_meta` 表记档案码与导出时间），CSV 每类记录一张表、首列 `code` 分组。一次导出全部档案，不受当前成员限制。
+- **导出匿名**：包里只写每个档案的「档案码」（即成员 id），不导出成员登记表，但记录与自由文本仍可能含个人信息，请妥善保管；SQLite 每档案一份 `.db`（内附 `_export_meta` 表记档案码与导出时间），CSV 每类记录一张表、首列 `code` 分组。一次导出全部档案，不受当前成员限制。
 - **导入填档案码**：读包后列出各匿名档案码与记录数（不写库）。为每份填「目标档案码」：填现有档案码则并入该档案，填新码须同时写称呼才会新建。可选「合并」（按既有去重键跳过重复）或「覆盖」（整表替换）。
 - 报告照片不在标准包内；要连图片一起搬迁请用 JSON 完整备份。AI 问答历史同样不在标准包内。
 
@@ -36,7 +36,7 @@ JSON 导入、导出与页面内所有记录修改只针对当前成员。请分
 $env:HEALTH_AI_URL = 'http://127.0.0.1:11434/v1/chat/completions'
 $env:HEALTH_AI_MODEL = '本机已安装且支持图片输入的模型名称'
 $env:HEALTH_AI_KEY = ''
-python server/health_server.py
+python Tools/start_local.py
 ```
 
 模型服务需要支持 Chat Completions 格式：请求包含 `model` 和 `messages`，并支持多模态 `image_url` 内容，响应读取 `choices[0].message.content`。远程服务使用其提供的完整 HTTPS 接口地址和密钥。仅本机地址允许 HTTP。密钥保存在本机服务端配置中，也可由环境变量提供；配置接口不会回传密钥，前端不会保存密钥。
@@ -61,7 +61,7 @@ python server/health_server.py
 
 ## Magpie 与对话模型列表
 
-双击 `启动健康档案.bat` 默认连接本机 Magpie：`http://127.0.0.1:3425/v1/chat/completions`，默认模型为 `workbuddy/glm-5.3-flash`。先运行 Magpie，再启动健康档案。页面保存的连接设置优先；没有保存过时，使用 `HEALTH_AI_URL` 和 `HEALTH_AI_MODEL` 环境变量或默认 Magpie。
+双击 `启动本地档案.bat` 默认连接本机 Magpie：`http://127.0.0.1:3425/v1/chat/completions`，默认模型为 `workbuddy/glm-5.3-flash`。先运行 Magpie，再启动健康档案。页面保存的连接设置优先；没有保存过时，使用 `HEALTH_AI_URL` 和 `HEALTH_AI_MODEL` 环境变量或默认 Magpie。
 
 AI 对话页在输入框下方提供紧凑的模型下拉框，收起时显示简短名称，展开后按上游分组展示完整模型 ID。列表从模型服务的 `/v1/models` 获取，只展示标注支持图片输入的模型，可刷新。列表表示上游已公布的能力，实际调用仍取决于账号、额度及服务状态。列表获取失败时保留当前配置；不会逐个调用模型来消耗额度进行探测。
 

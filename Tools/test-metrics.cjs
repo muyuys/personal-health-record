@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const M = require('../assets/metrics.js');
+const M = require('./frontend-assets.cjs').metrics();
 let passed = 0;
 function test(name, fn) { fn(); passed++; console.log('PASS ' + name); }
 const row = (id, value, patch = {}) => ({ id, name: '测试指标', category: '测试类别', unit: 'u', date: '2026-01-01', value, low: 1, high: 10, ...patch });

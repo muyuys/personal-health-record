@@ -15,8 +15,8 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, build_opener, ProxyHandler
 
-import health_features as features
-import health_server as server
+import health_services as features
+import health_repository as server
 from health_workspace import WorkspaceError, load_workspace, public_runtime
 
 
@@ -143,45 +143,30 @@ class WorkspaceTests(WorkspaceFixture, unittest.TestCase):
         server.init_db(database=ws.db_path)
         imported = self.base / "temporary import.db"
         server.init_db(database=imported)
-        with patch.multiple(server, _workspace=ws, _workspace_bound=True):
+        with patch.multiple(server, _workspace=ws):
             server.replace_state([{"id": "active", "date": "2026-01-01", "kg": 72}], {})
             self.assertEqual(server.get_all(database=imported)["weights"], [])
             self.assertEqual(server.db_path(), ws.db_path)
             self.assertEqual(server.get_all()["weights"][0]["id"], "active")
 
 
-class LegacyHTTPTests(WorkspaceFixture, unittest.TestCase):
-    def setUp(self):
-        super().setUp()
-        self.project = self.base / "application"
-        (self.project / "server").mkdir(parents=True)
-        for name in ("health_workspace.py", "health_schema.py", "health_server.py", "health_features.py", "health_mcp.py"):
-            shutil.copyfile(HERE / name, self.project / "server" / name)
-        for name in ("index.html", "assets/demo.js", "docs/HANDOFF.html", "docs/local-report.html",
-                     "private_data/visit.html", "data/报告原件/paper.pdf", "config/private.toml"):
-            path = self.project / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("synthetic static fixture", encoding="utf-8")
+class WorkspaceHTTPTests(WorkspaceFixture, unittest.TestCase):
+    project = HERE.parent
 
     def environment(self, **variables):
-        env = {key: value for key, value in os.environ.items() if not key.upper().startswith("HEALTH_")}
-        return {**env, "HEALTH_AI_URL": "", "HEALTH_AI_MODEL": "", "PYTHONIOENCODING": "utf-8", **variables}
+        env = dict(os.environ)
+        env.pop("HEALTH_DB_PATH", None)
+        return {**env, **variables}
 
     @contextmanager
-    def running(self, *args, **variables):
-        command = [sys.executable, "-Bu", "server/health_server.py", "-p", "0", *args]
-        process = subprocess.Popen(command, cwd=self.project, env=self.environment(**variables), text=True,
-                                   encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    def running(self, **variables):
+        sys.path.insert(0, str(self.project))
         try:
-            for line in process.stdout:
-                if "打开   " in line:
-                    yield line.split()[-1].rstrip("/")
-                    break
-            else:
-                self.fail(f"Legacy server exited without listening ({process.poll()})")
+            from backend.test_service import running_service
         finally:
-            process.terminate()
-            process.communicate(timeout=10)
+            sys.path.pop(0)
+        with patch.dict(os.environ, self.environment(**variables), clear=True), running_service() as url:
+            yield url
 
     def request(self, base, path, *, body=None, method="GET", profile=None, status=200, headers=None):
         headers = dict(headers or {})
@@ -189,6 +174,8 @@ class LegacyHTTPTests(WorkspaceFixture, unittest.TestCase):
             headers["X-Health-Profile"] = profile
         if body is not None:
             headers["Content-Type"] = "application/json"
+        if method == "PUT" or path == "/api/import":
+            headers["X-Health-Version"] = self.request(base, "/api/all", profile=profile)["snapshotVersion"]
         request = Request(base + path, data=json.dumps(body).encode() if body is not None else None,
                           headers=headers, method=method)
         try:
@@ -201,45 +188,6 @@ class LegacyHTTPTests(WorkspaceFixture, unittest.TestCase):
             if response.headers.get_content_type() == "application/json":
                 return json.loads(data)
             return data
-
-    def test_disconnected_server_keeps_static_assets_and_does_not_write(self):
-        before = set(self.project.rglob("*"))
-        with self.running() as url:
-            runtime = self.request(url, "/api/runtime?profile=unknown")
-            self.assertEqual(runtime, public_runtime(None))
-            for path in ("/", "/assets/demo.js", "/docs/HANDOFF.html"):
-                self.assertEqual(self.request(url, path), b"synthetic static fixture")
-            for path in ("/docs/local-report.html", "/private_data/visit.html",
-                         "/data/" + quote("报告原件/paper.pdf"), "/config/private.toml"):
-                self.request(url, path, status=404)
-            for path in ("/api/all", "/api/profiles", "/api/ai/status", "/api/documents/visit.md", "/files/photo.png"):
-                self.request(url, path, status=503)
-            self.request(url, "/ocr", method="POST", status=503)
-            self.request(url, "/api/reports", body=[], method="PUT", status=503)
-        self.assertEqual(before, set(self.project.rglob("*")))
-
-    def test_invalid_or_uninitialized_toml_never_creates_a_database(self):
-        explicit = self.base / "should-not-exist.db"
-        for options, hint in (({"database": "remote"}, "提供方"), ({}, "显式初始化")):
-            with self.subTest(options=options):
-                self.write_config(**options)
-                with self.running("-d", str(explicit), HEALTH_CONFIG=str(self.config)) as url:
-                    self.assertEqual(self.request(url, "/api/runtime"), public_runtime(None))
-                    error = self.request(url, "/api/all", status=503)["error"]
-                    self.assertIn(hint, error)
-                    self.assertNotIn(str(self.base), error)
-                self.assertFalse(explicit.exists())
-                self.assertFalse(self.data.exists())
-
-    def test_explicit_legacy_paths_can_initialize_a_test_database(self):
-        cli = self.base / "cli" / "case.db"
-        env = self.base / "env" / "case.db"
-        for args, variables, db in ((["-d", str(cli)], {}, cli), ([], {"HEALTH_DB_PATH": str(env)}, env)):
-            with self.subTest(db=db), self.running(*args, **variables) as url:
-                self.assertTrue(self.request(url, "/api/runtime")["workspace"]["connected"])
-                self.assertEqual(self.request(url, "/api/all")["reports"], [])
-                self.assertTrue(db.is_file())
-                self.assertTrue(db.with_name("case_files").is_dir())
 
     def test_scoped_documents_originals_attachments_and_backups(self):
         self.write_config()
@@ -279,7 +227,7 @@ class LegacyHTTPTests(WorkspaceFixture, unittest.TestCase):
             self.request(url, "/api/all", profile="../default", status=404)
             self.request(url, "/api/all", headers={"Origin": "https://example.test"}, status=403)
             self.request(url, "/api/agent", body={"action": "list_profiles"}, method="POST", status=401)
-            for path in ("/api/runtime", "/api/mcp/config", "/ping"):
+            for path in ("/api/runtime", "/api/mcp/config"):
                 self.assertNotIn(str(self.base), json.dumps(self.request(url, path)))
             exported = self.request(url, "/api/export", profile=pid)
             self.assertEqual(exported["reports"][0]["file"], "data:image/png;base64,Qg==")
@@ -297,7 +245,7 @@ class LegacyHTTPTests(WorkspaceFixture, unittest.TestCase):
                                     capture_output=True, timeout=10, check=True)
             self.assertIn(pid, bridge.stdout)
             self.assertNotIn(token, bridge.stdout)
-        with patch.multiple(server, _workspace=ws, _workspace_bound=True), patch.object(features, "h", server):
+        with patch.multiple(server, _workspace=ws), patch.object(features, "h", server):
             for profile, document in (("default", "默认病历"), (pid, "成员病历")):
                 with features.scope(profile):
                     docs = [source["record"]["text"] for source in features.context("合成提示") if source["kind"] == "document"]
@@ -315,7 +263,7 @@ class LegacyHTTPTests(WorkspaceFixture, unittest.TestCase):
             (member_files / "member.png").write_bytes(b"synthetic member photo")
             self.directory_link(ws.originals / "linked", member_files)
             self.request(url, "/api/originals/linked/member.png", status=404)
-            self.assertEqual(self.request(url, "/api/originals")["files"], [])
+            self.assertEqual(self.request(url, "/api/originals"), [])
             self.assertEqual(self.request(url, "/files/member.png", profile=pid), b"synthetic member photo")
 
 

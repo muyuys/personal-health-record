@@ -40,7 +40,7 @@ TOOLS = [
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--url', default='http://127.0.0.1:8765')
+    parser.add_argument('--url', default='http://127.0.0.1:18765')
     parser.add_argument('--token-file', type=Path, help='Override the token for an explicit local test service.')
     args = parser.parse_args()
     url = urlparse(args.url)

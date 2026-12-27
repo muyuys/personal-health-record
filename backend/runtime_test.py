@@ -17,6 +17,7 @@ from starlette.middleware.authentication import AuthenticationMiddleware
 
 from backend.app.main import create_app
 from deploy.workbuddy import WORKSPACE_PERMISSION, create_workbuddy_app
+from Tools.schema_upgrade import LEGACY_VERSION, ensure_legacy
 
 
 def _write_config(config: Path, data: Path, adapter: str = "local"):
@@ -68,6 +69,28 @@ class RuntimeTests(unittest.TestCase):
                 self._check_unconfigured(create_workbuddy_app())
             self.assertEqual(list(data.iterdir()), [])
             self.assertFalse((root / "fallback.db").exists())
+
+    def test_legacy_database_is_disconnected_at_startup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "data"
+            data.mkdir()
+            config = root / "workspace.toml"
+            _write_config(config, data)
+            database = data / "health.db"
+            with closing(sqlite3.connect(database)) as connection, connection:
+                connection.execute("BEGIN")
+                ensure_legacy(connection)
+            with patch.dict(os.environ, {"HEALTH_CONFIG": str(config), "HEALTH_DB_PATH": ""}):
+                with TestClient(create_app()) as client:
+                    runtime = client.get("/api/runtime").json()
+                    self.assertEqual(runtime["workspace"], {"connected": False, "id": "", "name": ""})
+                    self.assertFalse(any(runtime["capabilities"].values()))
+                    for route in ("/api/all", "/api/observations", "/api/visits"):
+                        with self.subTest(route=route):
+                            self.assertEqual(client.get(route).status_code, 503)
+            with closing(sqlite3.connect(database)) as connection:
+                self.assertEqual(connection.execute("SELECT v FROM schema_version").fetchone()[0], LEGACY_VERSION)
 
     def _check_unconfigured(self, app):
         with TestClient(app) as client:
@@ -157,7 +180,18 @@ class RuntimeTests(unittest.TestCase):
             {"id": label, "date": "2000-01-01", "title": "Synthetic report"}
             for label in ("one", "two")
         ]
-        self.assertEqual(client.put("/api/reports", headers=headers, json=reports).status_code, 200)
+        for version_header in (None, "", "   "):
+            with self.subTest(version_header=version_header):
+                request_headers = dict(headers)
+                if version_header is not None:
+                    request_headers["X-Health-Version"] = version_header
+                rejected = client.put("/api/reports", headers=request_headers, json=reports)
+                self.assertEqual(rejected.status_code, 428, rejected.text)
+        version = client.get("/api/all", headers=headers).json()["snapshotVersion"]
+        saved = client.put(
+            "/api/reports", headers={**headers, "X-Health-Version": version}, json=reports
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
         payload = {"date": "2000-01-01", "chief": "synthetic visit", "reportIds": ["one", "two"]}
         response = client.post("/api/visits", json=payload, headers=headers)
         self.assertEqual(response.status_code, 201)
@@ -166,10 +200,13 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(client.get("/api/visits?profile=ghost").status_code, 404)
 
         image = base64.b64encode(b"synthetic attachment").decode()
-        response = client.put("/api/reports", headers=headers, json=[*reports, {
+        version = client.get("/api/all", headers=headers).json()["snapshotVersion"]
+        response = client.put("/api/reports", headers={
+            **headers, "X-Health-Version": version,
+        }, json=[*reports, {
             "id": "sample", "date": "2000-01-01", "title": "Synthetic report", "file": f"data:image/png;base64,{image}",
         }])
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 200, response.text)
         image_url = response.json()["files"][2]
         self.assertEqual(client.get(image_url.split("?")[0]).status_code, 404)
         self.assertEqual(client.get(image_url).content, b"synthetic attachment")

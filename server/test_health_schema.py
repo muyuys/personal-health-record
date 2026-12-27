@@ -9,8 +9,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import health_schema as schema
-import health_server as server
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Tools"))
+import schema_upgrade as schema
+import health_repository as server
 from health_workspace import workspace_for_db
 
 
@@ -32,8 +34,7 @@ class HealthSchemaTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / "archive.db"
         workspace = workspace_for_db(self.path)
-        binding = patch.multiple(server, _workspace=workspace, _workspace_bound=True,
-                                 DB_PATH=self.path, IMG_DIR=None)
+        binding = patch.multiple(server, _workspace=workspace)
         binding.start()
         self.addCleanup(binding.stop)
 
@@ -57,7 +58,8 @@ class HealthSchemaTests(unittest.TestCase):
             c.execute("INSERT INTO visit(id,date,report_id,revision) VALUES ('v',?,'r2',7)", (DAY,))
             c.execute("INSERT INTO visit_reports VALUES ('v','r1',1)")
             c.execute("INSERT INTO visit_reports VALUES ('v','missing',2)")
-        server.init_db()
+        with self.assertRaisesRegex(ValueError, "health_upgrade"):
+            server.init_db()
         self.assertFalse(schema.is_current(c))
         self.assertEqual(len(schema.list_observations(c)), 3)
         self.assertEqual(c.execute("SELECT v FROM schema_version").fetchone(), (2,))

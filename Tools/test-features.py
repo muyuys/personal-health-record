@@ -14,9 +14,10 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'server'))
-import health_server as h
-import health_features as f
-from health_workspace import load_workspace
+import health_repository as h
+import health_services as f
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from backend.test_service import running_service
 
 
 class Model(BaseHTTPRequestHandler):
@@ -62,16 +63,14 @@ class Features(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory(prefix='health-features-')
-        with patch.dict(os.environ, {'HEALTH_DB_PATH': str(Path(cls.tmp.name) / 'test.db')}):
-            os.environ.pop('HEALTH_CONFIG', None)
-            h.configure_workspace(load_workspace())
-        h.init_db()
-        f.install(h)
-        cls.http = ThreadingHTTPServer(('127.0.0.1', 0), h.Handler)
+        env = patch.dict(os.environ, HEALTH_DB_PATH=str(Path(cls.tmp.name) / "test.db"))
+        env.start()
+        cls.addClassCleanup(env.stop)
+        os.environ.pop("HEALTH_CONFIG", None)
         cls.model = ThreadingHTTPServer(('127.0.0.1', 0), Model)
-        for server in (cls.http, cls.model):
-            threading.Thread(target=server.serve_forever, daemon=True).start()
-        cls.url = 'http://127.0.0.1:' + str(cls.http.server_port)
+        threading.Thread(target=cls.model.serve_forever, daemon=True).start()
+        cls.service = running_service()
+        cls.url = cls.service.__enter__()
         cls.saved_env = {key: os.environ.get(key) for key in ('HEALTH_AI_URL', 'HEALTH_AI_MODEL')}
         os.environ['HEALTH_AI_URL'] = 'http://127.0.0.1:' + str(cls.model.server_port) + '/chat'
         os.environ['HEALTH_AI_MODEL'] = 'test-model'
@@ -79,9 +78,9 @@ class Features(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        for server in (cls.http, cls.model):
-            server.shutdown()
-            server.server_close()
+        cls.service.__exit__(None, None, None)
+        cls.model.shutdown()
+        cls.model.server_close()
         for key, value in cls.saved_env.items():
             if value is None:
                 os.environ.pop(key, None)
@@ -92,8 +91,10 @@ class Features(unittest.TestCase):
     @classmethod
     def api(cls, path, data=None, pid='default', method=None, auth=False, origin=None):
         headers = {'Content-Type': 'application/json', 'X-Health-Profile': pid}
+        if method == 'PUT' or path == '/api/import':
+            headers['X-Health-Version'] = cls.api('/api/all', pid=pid)['snapshotVersion']
         if auth:
-            headers['Authorization'] = 'Bearer ' + (h.DB_PATH.parent / 'test.agent-token').read_text()
+            headers['Authorization'] = 'Bearer ' + (h.db_path().parent / 'test.agent-token').read_text()
         if origin:
             headers['Origin'] = origin
         req = Request(cls.url + path, data=json.dumps(data).encode() if data is not None else None,
@@ -200,7 +201,7 @@ class Features(unittest.TestCase):
         try:
             with self.assertRaises(HTTPError) as error:
                 self.api('/api/ai/chat', {'question': '测试'}, self.pid)
-            self.assertEqual(error.exception.code, 400)
+            self.assertEqual(error.exception.code, 503)
         finally:
             os.environ['HEALTH_AI_MODEL'] = model
 
@@ -249,10 +250,10 @@ class Features(unittest.TestCase):
             {'id': 4, 'method': 'tools/call', 'params': {'name': 'upsert_record', 'arguments': {
                 'profile_id': self.pid, 'kind': 'todoItems', 'record': {'text': '测试待办'}}}},
             {'id': 5, 'method': 'tools/call', 'params': {'name': 'read_archive', 'arguments': {'profile_id': self.pid}}}]
-        env = {**os.environ, 'HEALTH_DB_PATH': str(h.DB_PATH)}
+        env = {**os.environ, 'HEALTH_DB_PATH': str(h.db_path())}
         env.pop('HEALTH_CONFIG', None)
         process = subprocess.run([sys.executable, str(Path(h.__file__).with_name('health_mcp.py')), '--url', self.url,
-                                  '--token-file', str(h.DB_PATH.parent / 'test.agent-token')],
+                                  '--token-file', str(h.db_path().parent / 'test.agent-token')],
                                  input=''.join(json.dumps({'jsonrpc': '2.0', **m})+'\n' for m in messages),
                                  capture_output=True, text=True, encoding='utf-8', timeout=20, env=env)
         self.assertEqual(process.returncode, 0, process.stderr)

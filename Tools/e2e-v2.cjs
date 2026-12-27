@@ -137,6 +137,10 @@ function startFrontProxy(backendPort, frontPort) {
 }
 
 async function apiJson(base, p, opts = {}) {
+  if ((opts.method === 'PUT' && !p.startsWith('/api/visits/')) || p === '/api/import') {
+    const snapshot = await apiJson(base, '/api/all');
+    opts.headers = { 'Content-Type': 'application/json', 'X-Health-Version': snapshot.json.snapshotVersion, ...opts.headers };
+  }
   const res = await fetch(`${base}${p}`, {
     headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
     ...opts,

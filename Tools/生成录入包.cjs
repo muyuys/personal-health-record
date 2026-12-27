@@ -13,8 +13,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { chromium } = require('playwright');
 
-require(path.join(__dirname, '../assets/parse.js'));
-const LP = globalThis.LabParse;
+const LP = require('./frontend-assets.cjs').parser();
 
 const ROOT = path.join(__dirname, '..');
 const workspace = require('./workspace_config.cjs').requireWorkspace();

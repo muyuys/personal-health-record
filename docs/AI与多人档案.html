@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI与多人档案 · 个人健康档案</title><style>:root{color-scheme:light;--ink:#203831;--muted:#63746e;--accent:#276c59;--line:#dce7df}*{box-sizing:border-box}body{margin:0;background:#f3f7f2;color:var(--ink);font:16px/1.75 system-ui,'Microsoft YaHei',sans-serif}header{background:#163f34;color:#fff;padding:22px max(5vw,24px)}header a{color:#d8f1e5;text-decoration:none;font-weight:600}header span{display:block;font-size:12px;letter-spacing:.16em;color:#aed3c1}main{max-width:1050px;margin:32px auto;padding:36px 48px;background:white;border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 35px #194f3010}h1{font-size:2em;line-height:1.3;margin:0 0 14px}h2{border-top:1px solid var(--line);padding-top:24px;margin-top:32px;font-size:1.4em}h3{margin-top:24px}a{color:var(--accent);overflow-wrap:anywhere}p,li{overflow-wrap:anywhere}table{border-collapse:collapse;width:100%;font-size:.93em}th,td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:top}th{background:#edf5ef} .table-wrap{overflow-x:auto}blockquote{margin:20px 0;padding:1px 18px;border-left:4px solid #91bda7;background:#f1f7f2;color:#415c4e}img{max-width:100%;height:auto}footer{max-width:1050px;margin:auto;padding:0 24px 32px;color:var(--muted);font-size:.85em}@media(max-width:600px){main{margin:12px;padding:24px 20px;border-radius:10px}header{padding:16px 20px}h1{font-size:1.65em}}@media print{body{background:white}main{box-shadow:none;border:0;margin:0;padding:0}header{background:white;color:black}header a{color:black}}</style></head><body><header><span>PERSONAL HEALTH RECORD</span><a href="../index.html">个人健康档案 / 首页</a></header><main><h1>AI 问答、MCP 与多人档案</h1>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI与多人档案 · 个人健康档案</title><style>:root{color-scheme:light;--ink:#203831;--muted:#63746e;--accent:#276c59;--line:#dce7df}*{box-sizing:border-box}body{margin:0;background:#f3f7f2;color:var(--ink);font:16px/1.75 system-ui,'Microsoft YaHei',sans-serif}header{background:#163f34;color:#fff;padding:22px max(5vw,24px)}header a{color:#d8f1e5;text-decoration:none;font-weight:600}header span{display:block;font-size:12px;letter-spacing:.16em;color:#aed3c1}main{max-width:1050px;margin:32px auto;padding:36px 48px;background:white;border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 35px #194f3010}h1{font-size:2em;line-height:1.3;margin:0 0 14px}h2{border-top:1px solid var(--line);padding-top:24px;margin-top:32px;font-size:1.4em}h3{margin-top:24px}a{color:var(--accent);overflow-wrap:anywhere}p,li{overflow-wrap:anywhere}table{border-collapse:collapse;width:100%;font-size:.93em}th,td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:top}th{background:#edf5ef} .table-wrap{overflow-x:auto}blockquote{margin:20px 0;padding:1px 18px;border-left:4px solid #91bda7;background:#f1f7f2;color:#415c4e}img{max-width:100%;height:auto}footer{max-width:1050px;margin:auto;padding:0 24px 32px;color:var(--muted);font-size:.85em}@media(max-width:600px){main{margin:12px;padding:24px 20px;border-radius:10px}header{padding:16px 20px}h1{font-size:1.65em}}@media print{body{background:white}main{box-shadow:none;border:0;margin:0;padding:0}header{background:white;color:black}header a{color:black}}</style></head><body><header><span>PERSONAL HEALTH RECORD</span><a href="../README.html">个人健康档案 / 使用说明</a></header><main><h1>AI 问答、MCP 与多人档案</h1>
 <h2>启动与成员</h2>
 <p>启动本机服务后，档案页面标明当前成员；设置为所有成员共用。点击侧栏或手机底栏的「我的」，在浮层中切换、新增档案；也可从浮层进入「成员管理」编辑称呼、关系，或进入「个人资料与数据」。切换前先保存或取消编辑。成员选择保存在当前页面 URL，不会改变其他浏览器标签页所查看的人。</p>
 <p>原有数据库、报告和静态档案归属「我的档案」，升级不会搬迁或清空原数据。新增成员使用独立 SQLite 数据库与图片目录，不继承原成员的静态病史、减重目标、待办或浏览器缓存。可在「我的」内继续补充个人资料。</p>
@@ -8,7 +8,7 @@
 <h3>跨设备迁移：标准格式导出 / 导入</h3>
 <p>设置 → 数据管理 →「标准格式导出 / 导入」提供 SQLite / CSV 两种 ZIP 整包，用于本机与云端之间搬家，与上面的 JSON 备份互不替代：</p>
 <ul>
-<li><strong>导出匿名</strong>：包里只写每个档案的「档案码」（即成员 id），<strong>不含姓名、关系等任何个人信息</strong>；SQLite 每档案一份 <code>.db</code>（内附 <code>_export_meta</code> 表记档案码与导出时间），CSV 每类记录一张表、首列 <code>code</code> 分组。一次导出全部档案，不受当前成员限制。</li>
+<li><strong>导出匿名</strong>：包里只写每个档案的「档案码」（即成员 id），不导出成员登记表，但记录与自由文本仍可能含个人信息，请妥善保管；SQLite 每档案一份 <code>.db</code>（内附 <code>_export_meta</code> 表记档案码与导出时间），CSV 每类记录一张表、首列 <code>code</code> 分组。一次导出全部档案，不受当前成员限制。</li>
 <li><strong>导入填档案码</strong>：读包后列出各匿名档案码与记录数（不写库）。为每份填「目标档案码」：填现有档案码则并入该档案，填新码须同时写称呼才会新建。可选「合并」（按既有去重键跳过重复）或「覆盖」（整表替换）。</li>
 <li>报告照片不在标准包内；要连图片一起搬迁请用 JSON 完整备份。AI 问答历史同样不在标准包内。</li>
 </ul>
@@ -21,7 +21,7 @@
 <pre><code class="language-powershell">$env:HEALTH_AI_URL = &#39;http://127.0.0.1:11434/v1/chat/completions&#39;
 $env:HEALTH_AI_MODEL = &#39;本机已安装且支持图片输入的模型名称&#39;
 $env:HEALTH_AI_KEY = &#39;&#39;
-python server/health_server.py
+python Tools/start_local.py
 </code></pre>
 <p>模型服务需要支持 Chat Completions 格式：请求包含 <code>model</code> 和 <code>messages</code>，并支持多模态 <code>image_url</code> 内容，响应读取 <code>choices[0].message.content</code>。远程服务使用其提供的完整 HTTPS 接口地址和密钥。仅本机地址允许 HTTP。密钥保存在本机服务端配置中，也可由环境变量提供；配置接口不会回传密钥，前端不会保存密钥。</p>
 <p>进入「AI 问答」提问。每个问题独立作答，不自动携带之前的对话；需要上下文时请写明日期、项目或报告名称。回答和本次检索来源会按成员保存，展开来源可以查看当时提供给模型的记录。</p>
@@ -34,7 +34,7 @@ python server/health_server.py
 <p>问答在当前成员检索出的报告中，最多附加 3 张图片（每张最多 4 MB，支持 PNG/JPEG/WebP/GIF）；来源会标注「已提供图片」。未提供图片的来源不能视为已读图。当前不直接读取 PDF 或 DICOM 像素，需转成受支持的图片。</p>
 <p>配置远程模型后，每次提问会发送当前成员的相关健康记录、报告图片和称呼至该模型服务；页面会显示此提示。默认未配置模型，不会发送健康信息。回答用于信息整理与复诊准备，引用方便核对，不能保证模型解读正确，也不构成诊断或处方。</p>
 <h2>Magpie 与对话模型列表</h2>
-<p>双击 <code>启动健康档案.bat</code> 默认连接本机 Magpie：<code>http://127.0.0.1:3425/v1/chat/completions</code>，默认模型为 <code>workbuddy/glm-5.3-flash</code>。先运行 Magpie，再启动健康档案。页面保存的连接设置优先；没有保存过时，使用 <code>HEALTH_AI_URL</code> 和 <code>HEALTH_AI_MODEL</code> 环境变量或默认 Magpie。</p>
+<p>双击 <code>启动本地档案.bat</code> 默认连接本机 Magpie：<code>http://127.0.0.1:3425/v1/chat/completions</code>，默认模型为 <code>workbuddy/glm-5.3-flash</code>。先运行 Magpie，再启动健康档案。页面保存的连接设置优先；没有保存过时，使用 <code>HEALTH_AI_URL</code> 和 <code>HEALTH_AI_MODEL</code> 环境变量或默认 Magpie。</p>
 <p>AI 对话页在输入框下方提供紧凑的模型下拉框，收起时显示简短名称，展开后按上游分组展示完整模型 ID。列表从模型服务的 <code>/v1/models</code> 获取，只展示标注支持图片输入的模型，可刷新。列表表示上游已公布的能力，实际调用仍取决于账号、额度及服务状态。列表获取失败时保留当前配置；不会逐个调用模型来消耗额度进行探测。</p>
 <p>选择仅影响当前对话请求，不会修改其他标签页或报告解析的默认模型。回答历史会保存对应的模型名称。Magpie 是本机代理，健康记录及报告图片会继续转发至所选的上游模型服务。</p>
 <h2>连接 MCP</h2>

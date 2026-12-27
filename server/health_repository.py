@@ -1,93 +1,45 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-本机健康档案服务 —— 页面 + 数据库 + 图片识别，全在本机。
+"""Member-scoped v3 record, attachment and backup repository."""
 
-为什么需要它：浏览器 localStorage 只有 5 MB，报告照片一多就撑爆，而且
-换个浏览器、清一次站点数据就全没了。SQLite、图片和备份由启动配置指定。
-
-约束（与项目原则一致）：
-  * 只监听 127.0.0.1，外部机器访问不到；
-  * 默认不联网；AI 问答仅在配置模型后按需发送当前成员的检索记录；
-  * 报告图片直接交给配置的多模态模型，结果经预览核对后保存。
-
-启动：双击「启动健康档案.bat」，或 .venv\\Scripts\\python.exe health_server.py
-接口：
-  GET  /                    页面
-  GET  /api/all             {labs, reports, weights, done, savedAt, ... , vitals}
-  GET  /api/runtime         公开连接状态和能力
-  GET  /api/originals       当前成员的原件清单（图片 / PDF / DICOM）
-  PUT  /api/labs            请求体 = 检验记录数组（整表替换，事务内）
-  PUT  /api/reports         请求体 = 报告数组（file 可传 dataURL，服务端落盘）
-  PUT  /api/state           请求体 = {weights, done}
-  PUT  /api/vitals          请求体 = 生命体征记录数组（整表替换，事务内）
-  PUT  /api/symptoms        请求体 = 症状日记记录数组（整表替换，事务内）
-  PUT  /api/diet-days       请求体 = 减重每日记录数组（整表替换，事务内）
-  PUT  /api/diet-weeks      请求体 = 减重每周复盘数组（整表替换，事务内）
-  PUT  /api/issue-status    请求体 = {issueId:{status,note}} 问题状态覆盖（整表替换，事务内）
-  PUT  /api/todos           请求体 = 用户新增的复诊待办数组（整表替换，事务内）
-  GET  /api/export          带图片的 v2 备份（下载）
-  POST /api/import          导入 v2 备份（请求体 = JSON）
-  GET  /ping                服务与多模态模型配置状态
-  POST /ocr                 请求体 = 图片字节，返回文字行
-"""
-
-import argparse
 import base64
 from contextlib import closing, contextmanager, nullcontext
 import contextvars
 import hashlib
 import json
 import math
-import mimetypes
 import os
 import re
 import sqlite3
-import sys
 import tempfile
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
 
-HOST = os.environ.get("HEALTH_HOST", "127.0.0.1")
-PORT = int(os.environ.get("PORT") or 8765)
-MAX_JSON = 32 * 1024 * 1024          # 报告图片走 base64，留足余量
 MAX_IMAGE = 24 * 1024 * 1024
-
-ROOT = Path(__file__).resolve().parent.parent
-# Old in-process tests explicitly set these before calling init_db().
-DB_PATH = IMG_DIR = None
 
 BACKUP_KEEP_DAYS = 30        # 每日滚动备份保留天数（每天最多 1 份）
 EXPORT_REMIND_DAYS = 7       # 超过多少天没导出 JSON 就提醒用户
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import health_schema
-import health_features                            # 多模态报告解析与档案问答
-from health_workspace import Workspace, WorkspaceError, confined_path, load_workspace, public_runtime, workspace_for_db
+from health_workspace import Workspace, WorkspaceError, confined_path, workspace_for_db
 
 _db_lock = threading.RLock()
 _profile_scope = contextvars.ContextVar("health_profile", default="default")
 _active_write = contextvars.ContextVar("health_write", default=None)
 _workspace = None
-_workspace_bound = False
 
 
-def configure_workspace(ws: Workspace | None) -> None:
+def configure_workspace(ws: Workspace | Path | str | None) -> None:
     """Bind the chosen workspace during startup, before serving any requests."""
-    global _workspace, _workspace_bound, DB_PATH, IMG_DIR
+    global _workspace
+    if isinstance(ws, (str, Path)):
+        ws = workspace_for_db(ws)
     _workspace = ws
-    _workspace_bound = True
-    DB_PATH = ws.db_path if ws else None
-    IMG_DIR = _default_image_dir(ws) if ws else None
 
 
 def current_workspace() -> Workspace | None:
-    if _workspace_bound:
-        return _workspace
-    return workspace_for_db(DB_PATH) if DB_PATH is not None else None
+    return _workspace
 
 
 def require_workspace() -> Workspace:
@@ -111,8 +63,7 @@ def image_dir() -> Path:
     ws = require_workspace()
     if _profile_scope.get() != "default":
         return ws.checked_path(db_path().parent / "files")
-    path = Path(IMG_DIR).absolute() if not _workspace_bound and IMG_DIR is not None else _default_image_dir(ws)
-    return ws.checked_path(path)
+    return ws.checked_path(_default_image_dir(ws))
 
 
 def diet_photo_dir() -> Path:
@@ -209,7 +160,7 @@ def connect():
 
 @contextmanager
 def write_transaction():
-    """Share one member write transaction across legacy snapshot operations."""
+    """Share one member write transaction across snapshot operations."""
     path = db_path()
     active = _active_write.get()
     if active is not None:
@@ -259,20 +210,36 @@ def _sync_rows(c, table, fields, rows, *, key_count=1, strict=False):
     return existing - desired.keys()
 
 
+def check_workspace(ws: Workspace) -> None:
+    """Check every registered database before making any startup changes."""
+    main = ws.member_db_path()
+    if not main.exists() or main.stat().st_size == 0:
+        return
+    with closing(sqlite3.connect(main.as_uri() + "?mode=ro", uri=True)) as c:
+        health_schema.require_current(c)
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='members'").fetchone():
+            return
+        ids = [row[0] for row in c.execute("SELECT id FROM members WHERE id != 'default'")]
+    for pid in ids:
+        member = ws.member_db_path(pid)
+        if not member.is_file():
+            raise health_schema.SchemaError("已登记的成员库缺失，请检查备份与配置。")
+        with closing(sqlite3.connect(member.as_uri() + "?mode=ro", uri=True)) as c:
+            health_schema.require_current(c)
+
+
 def init_db(*, database: Path | None = None):
     """Initialize the scoped database or a caller-owned temporary database."""
     path = db_path() if database is None else Path(database).resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
-    if database is None:
-        image_dir().mkdir(parents=True, exist_ok=True)
     with _db_lock, closing(connect_database(path, create=True)) as c, c:
-        c.execute("PRAGMA journal_mode=WAL")
         c.execute("BEGIN IMMEDIATE")
         if health_schema.is_empty(c):
-            health_schema.upgrade(c)
+            health_schema.initialize(c)
         else:
-            health_schema.ensure_legacy(c)
-
+            health_schema.require_current(c)
+    if database is None:
+        image_dir().mkdir(parents=True, exist_ok=True)
 
 
 # ---------------------------------------------------------------- 自动备份
@@ -441,27 +408,16 @@ def get_all(*, database: Path | None = None, profile_links: bool = True, connect
             "FROM family_history ORDER BY relation, condition")]
         surgeries = [dict(r) for r in c.execute(
             "SELECT id,date,name,hospital,note,created_at AS createdAt FROM surgery ORDER BY date DESC")]
-        try:
-            visits = [dict(r) for r in c.execute(
-                "SELECT id,date,visit_type AS visitType,department,hospital,doctor,chief,"
-                "diagnosis,summary,report_id AS reportId,note,created_at AS createdAt,"
-                "COALESCE(revision,0) AS revision "
-                "FROM visit ORDER BY date DESC, created_at DESC")]
-        except sqlite3.OperationalError:
-            visits = [dict(r) for r in c.execute(
-                "SELECT id,date,visit_type AS visitType,department,hospital,doctor,chief,"
-                "diagnosis,summary,report_id AS reportId,note,created_at AS createdAt "
-                "FROM visit ORDER BY date DESC, created_at DESC")]
-            for v in visits:
-                v["revision"] = 0
+        visits = [dict(r) for r in c.execute(
+            "SELECT id,date,visit_type AS visitType,department,hospital,doctor,chief,"
+            "diagnosis,summary,report_id AS reportId,note,created_at AS createdAt,"
+            "COALESCE(revision,0) AS revision "
+            "FROM visit ORDER BY date DESC, created_at DESC")]
         vr_map = {}
-        try:
-            for r in c.execute("SELECT visit_id, report_id FROM visit_reports ORDER BY created_at, report_id"):
-                rid = _s(r["report_id"]).strip()
-                if rid:
-                    vr_map.setdefault(r["visit_id"], []).append(rid)
-        except sqlite3.OperationalError:
-            pass
+        for r in c.execute("SELECT visit_id, report_id FROM visit_reports ORDER BY created_at, report_id"):
+            rid = _s(r["report_id"]).strip()
+            if rid:
+                vr_map.setdefault(r["visit_id"], []).append(rid)
         for v in visits:
             rids = list(vr_map.get(v["id"], []))
             v["reportIds"] = rids
@@ -501,19 +457,11 @@ def get_all(*, database: Path | None = None, profile_links: bool = True, connect
         issue_status = {r["id"]: {"status": _s(r["status"]), "note": _s(r["note"]),
                                   "updatedAt": int(r["updated_at"] or 0)}
                         for r in c.execute("SELECT id,status,note,updated_at FROM issue_status")}
-        try:
-            todo_items = [dict(r) for r in c.execute(
-                "SELECT id,text,group_name AS groupName,meta,flag,created_at AS createdAt,"
-                "COALESCE(due_date,'') AS dueDate,COALESCE(follow_type,'') AS followType,"
-                "COALESCE(visit_id,'') AS visitId "
-                "FROM todo_item ORDER BY created_at, id")]
-        except sqlite3.OperationalError:
-            todo_items = [dict(r) for r in c.execute(
-                "SELECT id,text,group_name AS groupName,meta,flag,created_at AS createdAt,"
-                "COALESCE(due_date,'') AS dueDate,COALESCE(follow_type,'') AS followType "
-                "FROM todo_item ORDER BY created_at, id")]
-            for t in todo_items:
-                t["visitId"] = ""
+        todo_items = [dict(r) for r in c.execute(
+            "SELECT id,text,group_name AS groupName,meta,flag,created_at AS createdAt,"
+            "COALESCE(due_date,'') AS dueDate,COALESCE(follow_type,'') AS followType,"
+            "COALESCE(visit_id,'') AS visitId "
+            "FROM todo_item ORDER BY created_at, id")]
         profile_overrides = {r["k"]: _s(r["v"]) for r in c.execute(
             "SELECT k,v FROM profile_override")}
         meta_rows = {r["k"]: r["v"] for r in c.execute(
@@ -586,16 +534,12 @@ def _replace_visits(c, rows):
             relationships.extend(tuple(link) for link in previous_links)
         else:
             relationships.extend((vid, rid, created + idx) for idx, rid in enumerate(ids))
-    removed = _sync_rows(c, "visit", f"id,{fields},report_id,revision", prepared, strict=True)
+    _sync_rows(c, "visit", f"id,{fields},report_id,revision", prepared, strict=True)
     _sync_rows(c, "visit_reports", "visit_id,report_id,created_at", relationships, key_count=2)
-    if removed and not health_schema.is_current(c):
-        for table in ("medication", "todo_item"):
-            c.executemany(f"UPDATE {table} SET visit_id='' WHERE visit_id=?", removed)
 
 
 def replace_history(data):
-    """按需替换结构化病史/就医表：只处理请求体里出现的键，避免旧客户端或
-    局部更新误清空。调用方保证 data 是 dict。返回各表写入条数。
+    """按需替换结构化病史/就医表：只处理请求体里出现的键，避免局部更新误清空。调用方保证 data 是 dict。返回各表写入条数。
 
     涉及：allergy / family_history / surgery / visit / medication。
     """
@@ -654,15 +598,9 @@ _LAB_PUBLIC_FIELDS = {
 
 
 def _read_labs(c):
-    fields = ("l.id,l.date,l.category,l.name,{value} AS value,l.unit,l.low,l.high,"
-              "l.source,l.note,{report} AS reportId,COALESCE(l.qualitative,'') AS qualitative,"
-              "COALESCE(l.flag,'') AS flag")
-    if not health_schema.is_current(c):
-        value = "CASE WHEN COALESCE(l.qualitative,'')<>'' AND l.value=0 THEN NULL ELSE l.value END"
-        base = fields.format(value=value, report="l.report_id")
-        return [dict(row) for row in c.execute(
-            f"SELECT {base} FROM labs l ORDER BY l.date,l.id")]
-    base = fields.format(value="o.value", report="COALESCE(r.id,'')")
+    base = ("l.id,l.date,l.category,l.name,o.value AS value,l.unit,l.low,l.high,"
+            "l.source,l.note,COALESCE(r.id,'') AS reportId,COALESCE(l.qualitative,'') AS qualitative,"
+            "COALESCE(l.flag,'') AS flag")
     out = []
     for row in c.execute(f"""
         SELECT {base}, o.comparator,o.observed_at AS observedAt,o.time_precision AS timePrecision,
@@ -692,9 +630,8 @@ def _json_text(value):
 
 def replace_labs(rows):
     with write_transaction() as c:
-        upgraded = health_schema.is_current(c)
-        stored = {r["id"]: dict(r) for r in c.execute("SELECT * FROM labs")} if upgraded else {}
-        public = {r["id"]: r for r in _read_labs(c)} if upgraded else {}
+        stored = {r["id"]: dict(r) for r in c.execute("SELECT * FROM labs")}
+        public = {r["id"]: r for r in _read_labs(c)}
         prepared = []
         for row in rows:
             rid = row["id"]
@@ -702,40 +639,37 @@ def replace_labs(rows):
             if number is not None and not math.isfinite(number):
                 raise ValueError("检验数值必须有限")
             values = _lab_base(row, number)
-            if upgraded:
-                old = stored.get(rid, {})
-                before = public.get(rid, {})
-                attrs = (
-                    ("comparator", "comparator"), ("observedAt", "observed_at"),
-                    ("timePrecision", "time_precision"), ("metricId", "metric_id"),
-                    ("sourceId", "source_id"), ("batchId", "batch_id"),
-                )
-                extra = {col: _s(row[key]) if key in row and row[key] != before.get(key)
-                         else old.get(col, "") for key, col in attrs}
-                if extra["comparator"] not in health_schema.COMPARATORS:
-                    raise ValueError("无效检验比较符")
-                extra["context_json"] = (_json_text(row["context"]) if "context" in row
-                                         else old.get("context_json", "null"))
-                extra["result_kind"] = ("number" if number is not None
-                                        else "qualitative" if row.get("qualitative") else "missing")
-                unchanged_result = (before and number == before["value"]
-                                    and values[11] == before["qualitative"])
-                if unchanged_result and row.get("rawValue", before["rawValue"]) == before["rawValue"]:
-                    extra["result_kind"] = old["result_kind"]
-                    extra["raw_value_json"] = old["raw_value_json"]
-                else:
-                    raw = row.get("rawValue", row.get("value"))
-                    if before and not unchanged_result and raw == before["rawValue"]:
-                        raw = row.get("value")
-                    extra["raw_value_json"] = _json_text(raw)
-                extensions = json.loads(old.get("extensions_json", "{}"))
-                extensions.update({key: value for key, value in row.items() if key not in _LAB_PUBLIC_FIELDS})
-                extra["extensions_json"] = _json_text(extensions)
-                values += tuple(extra[col] for col in health_schema.LAB_COLUMNS)
+            old = stored.get(rid, {})
+            before = public.get(rid, {})
+            attrs = (
+                ("comparator", "comparator"), ("observedAt", "observed_at"),
+                ("timePrecision", "time_precision"), ("metricId", "metric_id"),
+                ("sourceId", "source_id"), ("batchId", "batch_id"),
+            )
+            extra = {col: _s(row[key]) if key in row and row[key] != before.get(key)
+                     else old.get(col, "") for key, col in attrs}
+            if extra["comparator"] not in health_schema.COMPARATORS:
+                raise ValueError("无效检验比较符")
+            extra["context_json"] = (_json_text(row["context"]) if "context" in row
+                                     else old.get("context_json", "null"))
+            extra["result_kind"] = ("number" if number is not None
+                                    else "qualitative" if row.get("qualitative") else "missing")
+            unchanged_result = (before and number == before["value"]
+                                and values[11] == before["qualitative"])
+            if unchanged_result and row.get("rawValue", before["rawValue"]) == before["rawValue"]:
+                extra["result_kind"] = old["result_kind"]
+                extra["raw_value_json"] = old["raw_value_json"]
+            else:
+                raw = row.get("rawValue", row.get("value"))
+                if before and not unchanged_result and raw == before["rawValue"]:
+                    raw = row.get("value")
+                extra["raw_value_json"] = _json_text(raw)
+            extensions = json.loads(old.get("extensions_json", "{}"))
+            extensions.update({key: value for key, value in row.items() if key not in _LAB_PUBLIC_FIELDS})
+            extra["extensions_json"] = _json_text(extensions)
+            values += tuple(extra[col] for col in health_schema.LAB_COLUMNS)
             prepared.append(values)
-        fields = _LAB_FIELDS
-        if upgraded:
-            fields += "," + ",".join(health_schema.LAB_COLUMNS)
+        fields = _LAB_FIELDS + "," + ",".join(health_schema.LAB_COLUMNS)
         _sync_rows(c, "labs", fields, prepared, strict=True)
         c.execute("INSERT OR REPLACE INTO meta (k,v) VALUES ('savedAt',?)", (str(int(time.time() * 1000)),))
 
@@ -832,18 +766,8 @@ def replace_reports(rows):
             prepared.append((r["id"], r["date"], r["title"], r.get("panel") or "",
                              r.get("specimen") or "", r.get("hospital") or "",
                              r.get("note") or "", new, int(r.get("createdAt") or 0)))
-        removed = _sync_rows(c, "reports", "id,date,title,panel,specimen,hospital,note,file,created_at",
-                             prepared, strict=True)
-        if removed and not health_schema.is_current(c):
-            c.executemany("UPDATE visit SET revision=revision+1 WHERE id IN "
-                          "(SELECT visit_id FROM visit_reports WHERE report_id=?)", removed)
-            c.executemany("DELETE FROM visit_reports WHERE report_id=?", removed)
-            c.executemany("UPDATE labs SET report_id='' WHERE report_id=?", removed)
-            c.execute("""
-                UPDATE visit SET report_id=COALESCE((
-                    SELECT report_id FROM visit_reports WHERE visit_id=visit.id
-                    ORDER BY created_at,report_id LIMIT 1),'')
-            """)
+        _sync_rows(c, "reports", "id,date,title,panel,specimen,hospital,note,file,created_at",
+                   prepared, strict=True)
         c.execute("INSERT OR REPLACE INTO meta (k,v) VALUES ('savedAt',?)", (str(int(time.time() * 1000)),))
     return [_scoped_attachment_url(p[7], _profile_scope.get()) for p in prepared]
 
@@ -1107,417 +1031,3 @@ def export_payload():
         "issueStatus": d["issueStatus"], "todoItems": d["todoItems"],
         "profileOverrides": d["profileOverrides"],
     }
-
-
-# ---------------------------------------------------------------- 静态托管白名单
-_STATIC_FILES = {"index.html", "旧版首页.html", "assets/release.json", "docs/HANDOFF.html",
-                 "docs/个人健康档案产品与技术规划.html", "docs/使用指南.html", "docs/小米数据表结构.html",
-                 "docs/构建说明.html", "docs/架构诊断与重构方案.html"}
-_ASSET_EXTS = {".css", ".js", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".ico", ".woff", ".woff2"}
-
-
-def _static_allowed(rel: str) -> bool:
-    suffix = Path(rel).suffix.lower()
-    return (rel in _STATIC_FILES or (rel.startswith("assets/") and suffix in _ASSET_EXTS)
-            or (rel.startswith("js/") and suffix == ".js"))
-
-
-# ---------------------------------------------------------------- HTTP
-
-class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-    server_version = "HealthServer/2.0"
-
-    # ---- 工具
-    def _cors(self):
-        origin = self.headers.get("Origin")
-        if origin == "http://" + self.headers.get("Host", ""):
-            self.send_header("Access-Control-Allow-Origin", origin)
-        self.send_header("Vary", "Origin")
-        self.send_header("Access-Control-Allow-Methods", "GET, PUT, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Health-Profile, Authorization")
-
-    def _json(self, obj, code=200):
-        raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Cache-Control", "no-store")
-        self._cors()
-        self.end_headers()
-        self.wfile.write(raw)
-
-    def _body(self, limit=MAX_JSON):
-        try:
-            n = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            n = 0
-        if n <= 0:
-            return None
-        if n > limit:
-            return False
-        return self.rfile.read(n)
-
-    def _json_body(self):
-        raw = self._body()
-        if raw is None or raw is False:
-            return raw
-        try:
-            return json.loads(raw.decode("utf-8"))
-        except Exception:
-            return None
-
-    def _file(self, path: Path | None, cache="no-store"):
-        try:
-            raw = path.read_bytes() if path is not None and path.is_file() else None
-        except OSError:
-            raw = None
-        if raw is None:
-            self._json({"ok": False, "error": "文件不存在"}, 404)
-            return
-        ctype = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
-        if path.suffix.lower() in (".js", ".css", ".html", ".json"):
-            ctype += "; charset=utf-8"
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Cache-Control", cache)
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self._cors()
-        self.end_headers()
-        self.wfile.write(raw)
-
-    # ---- 路由
-    def _local_request(self):
-        host = self.headers.get("Host", "")
-        origin = self.headers.get("Origin")
-        try:
-            local_host = urlparse("//" + host).hostname in ("127.0.0.1", "localhost", "::1")
-        except ValueError:
-            local_host = False
-        if not local_host or (origin and origin != "http://" + host):
-            self.close_connection = True
-            self._json({"ok": False, "error": "不允许的来源"}, 403)
-            return False
-        return True
-
-    def _runtime(self):
-        ws = current_workspace()
-        ready = False
-        if ws is not None and ws.is_connected():
-            try:
-                ready = health_features.ai_status()["configured"]
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
-        return public_runtime(ws, ai=ready, ocr=ready)
-
-    def _data_request(self, request, method, handler):
-        ws = current_workspace()
-        if ws is None or not ws.is_connected():
-            self.close_connection = True
-            self._json({"ok": False, "error": getattr(self.server, "workspace_message", "尚未连接数据，请配置 HEALTH_CONFIG")}, 503)
-            return
-        p = request.path
-        if p == "/api/agent" and method == "POST" and not health_features.agent_authorized(self.headers.get("Authorization", "")):
-            self.close_connection = True
-            self._json({"ok": False, "error": "无效的 agent 凭证"}, 401)
-            return
-        pid = self.headers.get("X-Health-Profile") or parse_qs(request.query).get("profile", ["default"])[0]
-        try:
-            if not health_features.member(pid):
-                self.close_connection = True
-                self._json({"ok": False, "error": "成员不存在"}, 404)
-                return
-            with health_features.scope(pid):
-                if not db_path().is_file():
-                    self.close_connection = True
-                    self._json({"ok": False, "error": "成员数据库不可用"}, 503)
-                    return
-                if not health_features.handle_http(self, p, method, request.query):
-                    handler(p)
-        except WorkspaceError:
-            self.close_connection = True
-            self._json({"ok": False, "error": "数据存储不可用"}, 503)
-        except Exception:
-            self.close_connection = True
-            self._json({"ok": False, "error": "操作失败，请检查本机服务或模型配置后重试"}, 502)
-
-    def do_OPTIONS(self):
-        if not self._local_request():
-            return
-        self.send_response(204)
-        self._cors()
-        self.send_header("Content-Length", "0")
-        self.end_headers()
-
-    def do_GET(self):
-        if not self._local_request():
-            return
-        request = urlparse(self.path)
-        p = request.path
-        if p == "/api/runtime":
-            self._json(self._runtime())
-            return
-        if p == "/ping" and not self._runtime()["workspace"]["connected"]:
-            self._json({"ok": True, "ready": False})
-            return
-        if p == "/ping" or p.startswith(("/api/", "/files/")):
-            self._data_request(request, "GET", self._get_data)
-            return
-        rel = unquote(p).lstrip("/") or "index.html"
-        self._file(confined_path(ROOT, rel) if _static_allowed(rel) else None, "no-cache")
-
-    def _get_data(self, p):
-        if p == "/ping":
-            model = health_features.ai_status()
-            bdir = _backup_dir()
-            try:
-                backups = sorted(x.name for x in bdir.glob("health-*.db"))
-            except OSError:
-                backups = []
-            st = export_status()
-            self._json({
-                "ok": True,
-                "engine": model["model"], "local": model["local"],
-                "connectionLabel": model["connectionLabel"], "dataNotice": model["dataNotice"],
-                "ready": model["configured"], "error": "" if model["configured"] else "尚未配置多模态模型",
-                "backups": backups,
-                "lastExportAt": st["lastExportAt"], "exportDue": st["due"],
-            })
-            return
-        if p == "/api/all":
-            self._json(get_all())
-            return
-        if p == "/api/observations":
-            with closing(connect()) as c:
-                self._json({"observations": health_schema.list_observations(c)})
-            return
-        if p == "/api/export":
-            payload = export_payload()
-            try:
-                set_meta("lastExportAt", int(time.time()))
-            except Exception:
-                pass
-            raw = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Disposition", 'attachment; filename="health-archive.json"')
-            self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-store")
-            self._cors()
-            self.end_headers()
-            self.wfile.write(raw)
-            return
-        if p == "/api/originals":
-            self._json({"ok": True, "files": list_originals()})
-            return
-        if p.startswith("/api/originals/"):
-            self._file(original_path(unquote(p.removeprefix("/api/originals/"))))
-            return
-        if p.startswith("/api/documents/"):
-            value = read_document(unquote(p.removeprefix("/api/documents/")))
-            if value is None:
-                self._json({"ok": False, "error": "文件不存在"}, 404)
-            else:
-                self._json({"text": value})
-            return
-        if p.startswith("/files/"):
-            self._file(attachment_path(unquote(p.removeprefix("/files/"))))
-            return
-        self._json({"ok": False, "error": "没有这个接口"}, 404)
-
-    def do_PUT(self):
-        if self._local_request():
-            self._data_request(urlparse(self.path), "PUT", self._put_data)
-
-    def _put_data(self, p):
-        data = self._json_body()
-        if data is None:
-            self._json({"ok": False, "error": "请求体不是 JSON"}, 400)
-            return
-        if data is False:
-            self._json({"ok": False, "error": "请求太大"}, 413)
-            return
-        try:
-            if p == "/api/labs":
-                if not isinstance(data, list):
-                    raise ValueError("需要数组")
-                replace_labs(data)
-                self._json({"ok": True, "n": len(data)})
-            elif p == "/api/reports":
-                if not isinstance(data, list):
-                    raise ValueError("需要数组")
-                files = replace_reports(data)
-                self._json({"ok": True, "n": len(data), "files": files})
-            elif p == "/api/state":
-                with write_transaction():
-                    replace_state(data.get("weights") or [], data.get("done") or {},
-                                  data.get("body"))
-                    if "profileOverrides" in data:
-                        replace_profile_overrides(data.get("profileOverrides") or {})
-                self._json({"ok": True})
-            elif p == "/api/history":
-                if not isinstance(data, dict):
-                    raise ValueError("需要对象")
-                counts = replace_history(data)
-                self._json({"ok": True, "n": counts})
-            elif p == "/api/vitals":
-                if not isinstance(data, list):
-                    raise ValueError("需要数组")
-                replace_vitals(data)
-                self._json({"ok": True, "n": len(data)})
-            elif p == "/api/symptoms":
-                if not isinstance(data, list):
-                    raise ValueError("需要数组")
-                replace_symptoms(data)
-                self._json({"ok": True, "n": len(data)})
-            elif p == "/api/diet-days":
-                if not isinstance(data, list):
-                    raise ValueError("需要数组")
-                replace_diet_days(data)
-                self._json({"ok": True, "n": len(data)})
-            elif p == "/api/diet-weeks":
-                if not isinstance(data, list):
-                    raise ValueError("需要数组")
-                replace_diet_weeks(data)
-                self._json({"ok": True, "n": len(data)})
-            elif p == "/api/sleep-logs":
-                if not isinstance(data, list):
-                    raise ValueError("需要数组")
-                replace_sleep_logs(data)
-                self._json({"ok": True, "n": len(data)})
-            elif p == "/api/issue-status":
-                n = replace_issue_status(data)
-                self._json({"ok": True, "n": n})
-            elif p == "/api/todos":
-                if not isinstance(data, list):
-                    raise ValueError("需要数组")
-                replace_todo_items(data)
-                self._json({"ok": True, "n": len(data)})
-            else:
-                self._json({"ok": False, "error": "没有这个接口"}, 404)
-        except (TypeError, ValueError, KeyError, AttributeError):
-            self._json({"ok": False, "error": "请求记录格式无效"}, 400)
-
-    def do_POST(self):
-        if self._local_request():
-            self._data_request(urlparse(self.path), "POST", self._post_data)
-
-    def _post_data(self, p):
-        if p == "/api/import":
-            data = self._json_body()
-            if not isinstance(data, dict):
-                self._json({"ok": False, "error": "备份文件读不出来"}, 400)
-                return
-            try:
-                labs = data.get("labs") or []
-                reports = data.get("reports") or []
-                with write_transaction():
-                    replace_reports(reports)
-                    replace_labs(labs)
-                    replace_state(data.get("weights") or [], data.get("done") or {},
-                                  data.get("body"))
-                    if "vitals" in data:
-                        replace_vitals(data.get("vitals") or [])
-                    if "symptoms" in data:
-                        replace_symptoms(data.get("symptoms") or [])
-                    if "dietDays" in data:
-                        replace_diet_days(data.get("dietDays") or [])
-                    if "dietWeeks" in data:
-                        replace_diet_weeks(data.get("dietWeeks") or [])
-                    if "sleepLogs" in data:
-                        replace_sleep_logs(data.get("sleepLogs") or [])
-                    if "issueStatus" in data:
-                        replace_issue_status(data.get("issueStatus") or {})
-                    if "todoItems" in data:
-                        replace_todo_items(data.get("todoItems") or [])
-                    if "profileOverrides" in data:
-                        replace_profile_overrides(data.get("profileOverrides") or {})
-                    hist = {k: data[k] for k in
-                            ("allergies", "familyHistory", "surgeries", "visits", "medications")
-                            if k in data}
-                    if hist:
-                        replace_history(hist)
-                self._json({"ok": True, "labs": len(labs), "reports": len(reports)})
-            except (TypeError, ValueError, KeyError, AttributeError):
-                self._json({"ok": False, "error": "备份文件格式无效"}, 400)
-            return
-        self.close_connection = True
-        self._json({"ok": False, "error": "没有这个接口"}, 404)
-
-    def log_message(self, fmt, *args):
-        # 不写访问日志：路径里可能有指标名 / 报告名
-        pass
-
-
-def main(argv):
-    parser = argparse.ArgumentParser(description="健康档案本机服务")
-    parser.add_argument("-p", "--port", type=int, default=PORT)
-    parser.add_argument("-d", "--db", help="显式指定隔离测试数据库")
-    args = parser.parse_args(argv)
-    if HOST not in ("127.0.0.1", "localhost"):
-        parser.error("本机服务仅监听回环地址，托管部署需使用部署入口")
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-        sys.stderr.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
-
-    srv = ThreadingHTTPServer((HOST, args.port), Handler)
-    message = "尚未连接数据，请设置 HEALTH_CONFIG 并重启服务"
-    configure_workspace(None)
-    try:
-        ws = load_workspace(args.db)
-        if ws is not None:
-            if ws.adapter != "local":
-                raise WorkspaceError("请通过 WorkBuddy 部署入口使用该配置")
-            if not ws.allow_create and not ws.db_path.is_file():
-                raise WorkspaceError("配置的数据文件不存在，请先运行显式初始化或迁移，再重启服务")
-            configure_workspace(ws)
-            init_db()
-            health_features.install(sys.modules[__name__])
-            run_housekeeping()
-    except WorkspaceError as error:
-        message = str(error)
-        configure_workspace(None)
-    except (OSError, sqlite3.Error):
-        message = "无法打开数据库或存储目录，请核对配置和权限"
-        configure_workspace(None)
-    srv.workspace_message = message
-    url = f"http://{HOST}:{srv.server_port}/"
-    print("")
-    print("  健康档案 · 本机服务")
-    print("  ------------------------------------")
-    print(f"  打开   {url}")
-    if current_workspace() is None:
-        print(f"  数据   {message}")
-    else:
-        print(f"  数据   {db_path()}")
-        print(f"  图片   {image_dir()}")
-        print(f"  备份   {_backup_dir()}")
-    print("  退出   关掉这个窗口，或按 Ctrl+C")
-    print("")
-
-    def reminder_loop():
-        # 常驻时定期复查：每 6 小时看一次是否该提醒导出（到期才打印，不刷屏）
-        while True:
-            time.sleep(6 * 3600)
-            try:
-                st = export_status()
-                if st["due"]:
-                    print("  提醒   " + export_reminder_text(st))
-            except Exception:
-                pass
-
-    if current_workspace() is not None:
-        threading.Thread(target=reminder_loop, daemon=True).start()
-    try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        print("\n  已停止。")
-    finally:
-        srv.server_close()
-
-
-if __name__ == "__main__":
-    main(sys.argv[1:])

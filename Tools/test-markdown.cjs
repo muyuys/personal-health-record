@@ -1,9 +1,4 @@
-/* Markdown 渲染回归测试：node Tools/test-markdown.cjs
-   markdown.js 依赖 window，这里补一个最小壳再 require。 */
-const path = require('path');
-globalThis.window = globalThis;
-require(path.join(__dirname, '..', 'assets', 'markdown.js'));
-const MD = globalThis.MD;
+const MD = require('./frontend-assets.cjs').markdown();
 
 let pass = 0, fail = 0;
 function ok(cond, label, extra) {

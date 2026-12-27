@@ -22,10 +22,10 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from . import legacy
 from .db import advance_snapshot
 from .deps import profile_context, valid_profile_id
-from .legacy import features as hf, legacy as hs
+import health_services as hf
+import health_repository as hs
 
 MANIFEST = 'health-archive-standard.json'
 META_TABLE = '_export_meta'
@@ -61,6 +61,10 @@ DICT_KEYS = {k for k, _ in DICT_TABLES}
 
 class MappingError(ValueError):
     """档案包来源或目标映射无效，可将提示显示给操作人。"""
+
+
+class LegacyPackageError(ValueError):
+    """旧版 SQLite 标准包需要先离线升级。"""
 
 
 def _counts(payload: dict[str, Any]) -> dict[str, int]:
@@ -232,6 +236,9 @@ def _payload_from_db_bytes(raw: bytes, imports: Path) -> tuple[dict[str, str], d
                 raise ValueError('SQLite 档案包不支持虚拟表')
             if any(row['type'] == 'view' and row['name'].lower() in PROJECTED_TABLES for row in schema):
                 raise ValueError('SQLite 档案包以视图替代了数据表')
+            if not health_schema.is_current(connection):
+                raise LegacyPackageError('旧版 SQLite 档案包须先离线升级后再导入')
+            health_schema.require_current(connection)
             if not tables.intersection(HEALTH_TABLES):
                 raise ValueError('SQLite 文件中没有健康档案表')
             meta = {}
@@ -239,17 +246,8 @@ def _payload_from_db_bytes(raw: bytes, imports: Path) -> tuple[dict[str, str], d
                 row = connection.execute(f'SELECT code, exported_at FROM {META_TABLE} LIMIT 1').fetchone()
                 if row:
                     meta = {'code': row['code'] or '', 'exportedAt': row['exported_at'] or ''}
-            if health_schema.is_current(connection):
-                # 新版包自带模型触发器和视图。查询已知数据表，上传的定义不参与任何写入。
-                payload = hs.get_all(database=tmp, connection=connection, profile_links=False)
-            else:
-                if any(row["type"] in {"trigger", "view"} for row in schema):
-                    raise ValueError('旧版 SQLite 档案包只支持普通数据表')
-                payload = None
-        if payload is None:
-            # 兼容迁移只作用于没有触发器的上传副本。
-            hs.init_db(database=tmp)
-            payload = hs.get_all(database=tmp, profile_links=False)
+            # 只接受当前模型，上传副本只读解析，不做任何迁移或写入。
+            payload = hs.get_all(database=tmp, connection=connection, profile_links=False)
         payload.pop('export', None)
         _drop_attachment_urls(payload)
         if META_TABLE in tables or 'profile_override' not in tables:
@@ -331,7 +329,7 @@ def _check_attachment_scope(value) -> None:
 def replace_reports(rows: list[dict]):
     for row in rows:
         _check_attachment_scope(row.get("file"))
-    return legacy.replace_reports(rows)
+    return hs.replace_reports(rows)
 
 
 def replace_diet_days(rows: list[dict]):
@@ -342,7 +340,7 @@ def replace_diet_days(rows: list[dict]):
         values = photo.values() if isinstance(photo, dict) else [photo]
         for value in values:
             _check_attachment_scope(value)
-    return legacy.replace_diet_days(rows)
+    return hs.replace_diet_days(rows)
 
 
 def parse_package(raw: bytes, kind: str, imports: Path) -> list[dict[str, Any]]:
@@ -404,18 +402,18 @@ def replace_snapshot(payload: dict[str, Any]) -> None:
             raise ValueError('备份记录列表格式无效')
     replace_reports(payload.get('reports') or [])
     labs = [r if r.get('id') else {**r, 'id': f"lab-{uuid4().hex}"} for r in payload.get('labs') or []]
-    legacy.replace_labs(labs)
-    legacy.replace_state(payload.get('weights') or [], payload.get('done') or {}, payload.get('body'))
+    hs.replace_labs(labs)
+    hs.replace_state(payload.get('weights') or [], payload.get('done') or {}, payload.get('body'))
     for key, fn in (
-        ('vitals', legacy.replace_vitals), ('symptoms', legacy.replace_symptoms),
-        ('dietDays', replace_diet_days), ('dietWeeks', legacy.replace_diet_weeks),
-        ('sleepLogs', legacy.replace_sleep_logs),
+        ('vitals', hs.replace_vitals), ('symptoms', hs.replace_symptoms),
+        ('dietDays', replace_diet_days), ('dietWeeks', hs.replace_diet_weeks),
+        ('sleepLogs', hs.replace_sleep_logs),
     ):
         if key in payload:
             fn(payload.get(key) or [])
     for key, fn in (
-        ('issueStatus', legacy.replace_issue_status),
-        ('profileOverrides', legacy.replace_profile_overrides),
+        ('issueStatus', hs.replace_issue_status),
+        ('profileOverrides', hs.replace_profile_overrides),
     ):
         if key in payload:
             fn(payload.get(key) or {})
@@ -423,9 +421,9 @@ def replace_snapshot(payload: dict[str, Any]) -> None:
             ('allergies', 'familyHistory', 'surgeries', 'visits', 'medications')
             if k in payload}
     if hist:
-        legacy.replace_history(hist)
+        hs.replace_history(hist)
     if 'todoItems' in payload:
-        legacy.replace_todo_items(payload.get('todoItems') or [])
+        hs.replace_todo_items(payload.get('todoItems') or [])
 
 
 def _row_key(key: str, row: dict[str, Any]) -> str | None:
