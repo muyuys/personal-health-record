@@ -153,6 +153,11 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(member.status_code, 200)
         pid = member.json()["id"]
         headers = {"X-Health-Profile": pid}
+        reports = [
+            {"id": label, "date": "2000-01-01", "title": "Synthetic report"}
+            for label in ("one", "two")
+        ]
+        self.assertEqual(client.put("/api/reports", headers=headers, json=reports).status_code, 200)
         payload = {"date": "2000-01-01", "chief": "synthetic visit", "reportIds": ["one", "two"]}
         response = client.post("/api/visits", json=payload, headers=headers)
         self.assertEqual(response.status_code, 201)
@@ -161,12 +166,13 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(client.get("/api/visits?profile=ghost").status_code, 404)
 
         image = base64.b64encode(b"synthetic attachment").decode()
-        response = client.put("/api/reports", headers=headers, json=[{
+        response = client.put("/api/reports", headers=headers, json=[*reports, {
             "id": "sample", "date": "2000-01-01", "title": "Synthetic report", "file": f"data:image/png;base64,{image}",
         }])
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(client.get("/files/sample.png").status_code, 404)
-        self.assertEqual(client.get(f"/files/sample.png?profile={pid}").content, b"synthetic attachment")
+        image_url = response.json()["files"][2]
+        self.assertEqual(client.get(image_url.split("?")[0]).status_code, 404)
+        self.assertEqual(client.get(image_url).content, b"synthetic attachment")
         original = data / "originals" / "synthetic.pdf"
         original.write_bytes(b"synthetic original")
         self.assertEqual(client.get("/api/originals/synthetic.pdf").content, b"synthetic original")

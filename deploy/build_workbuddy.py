@@ -33,6 +33,7 @@ RUNTIME_FILES = (
     "deploy/workbuddy.py",
     "deploy/README.md",
     "server/health_features.py",
+    "server/health_schema.py",
     "server/health_server.py",
     "server/health_workspace.py",
 )

@@ -149,23 +149,33 @@ def init_chat():
             c.execute("ALTER TABLE ai_chat ADD COLUMN model TEXT DEFAULT ''")
 
 
-def save_member(data):
+def save_member(data, *, new_id=None):
     if not isinstance(data, dict):
         raise ValueError('需要成员对象')
     name = str(data.get('name', '')).strip()
     relation = str(data.get('relation', '')).strip()
     if not name or len(name) > 60 or len(relation) > 40:
         raise ValueError('请填写称呼（最多 60 字），关系最多 40 字')
-    pid = data.get('id') or uuid.uuid4().hex
-    if data.get('id') and not member(pid):
-        raise ValueError('成员不存在')
-    with h._db_lock:
-        with scope(pid):
-            h.init_db()
-            init_chat()
-        with contextlib.closing(registry()) as c, c:
-            c.execute('INSERT INTO members VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,relation=excluded.relation',
-                      (pid, name, relation, time.time_ns()))
+    existing_id = data.get('id')
+    pid = new_id if new_id is not None else existing_id or uuid.uuid4().hex
+    if not valid_profile_id(pid) or (existing_id and new_id is not None):
+        raise ValueError('档案码无效')
+    with h._db_lock, contextlib.closing(registry()) as c, c:
+        c.execute('BEGIN IMMEDIATE')
+        ids = [row['id'] for row in c.execute('SELECT id FROM members')]
+        if existing_id:
+            if pid not in ids:
+                raise ValueError('成员不存在')
+            c.execute('UPDATE members SET name=?,relation=? WHERE id=?', (name, relation, pid))
+        else:
+            if any(pid.casefold() == other.casefold() for other in ids):
+                raise ValueError('档案码已使用')
+            with scope(pid):
+                if h.db_path().exists():
+                    raise ValueError('档案码已有未登记的数据库')
+                h.init_db()
+                init_chat()
+            c.execute('INSERT INTO members VALUES (?,?,?,?)', (pid, name, relation, time.time_ns()))
     return {'id': pid, 'name': name, 'relation': relation}
 
 
@@ -603,7 +613,7 @@ def agent(data):
     pid = data.get('profile_id')
     if not member(pid):
         raise ValueError('必须明确指定有效 profile_id，请先列出成员')
-    with scope(pid), h._db_lock:
+    with scope(pid), h._db_lock, contextlib.ExitStack() as stack:
         if action == 'read_archive':
             return h.get_all()
         if action == 'ask':
@@ -613,7 +623,8 @@ def agent(data):
         kind = data.get('kind')
         if kind not in set(KINDS) | set(HISTORY) | {'weights', 'body'}:
             raise ValueError('不支持的记录类别')
-        archive = h.get_all()
+        c = stack.enter_context(h.write_transaction())
+        archive = h.get_all(connection=c)
         rows = archive[kind]
         record = data.get('record') or {}
         if not isinstance(record, dict):
@@ -648,6 +659,14 @@ def agent(data):
             for field, target in (('reportId', 'reports'), ('visitId', 'visits')):
                 if record.get(field) and not any(r['id'] == record[field] for r in archive[target]):
                     raise ValueError('关联记录不属于当前成员')
+            if kind == 'visits' and 'reportIds' in record:
+                report_ids = record['reportIds']
+                available = {row['id'] for row in archive['reports']}
+                if not isinstance(report_ids, list) or any(
+                    not isinstance(rid, str) or rid not in available
+                    for rid in report_ids
+                ):
+                    raise ValueError('关联报告不属于当前成员')
         updated = [r for r in rows if r['id'] != rid]
         if action == 'upsert_record':
             updated.append(record)
@@ -658,14 +677,19 @@ def agent(data):
         else:
             h.replace_state(updated if kind == 'weights' else archive['weights'], archive['done'],
                             updated if kind == 'body' else archive['body'])
-        if action == 'delete_record' and kind in ('reports', 'visits'):
-            with contextlib.closing(h.connect()) as c, c:
-                if kind == 'reports':
-                    c.execute("UPDATE labs SET report_id='' WHERE report_id=?", (rid,))
-                    c.execute("UPDATE visit SET report_id='' WHERE report_id=?", (rid,))
-                else:
-                    c.execute("UPDATE medication SET visit_id='' WHERE visit_id=?", (rid,))
         return {'ok': True, 'id': rid, 'profile_id': pid}
+
+
+def init_member_storage():
+    for profile in profiles():
+        if profile['id'] != 'default':
+            with scope(profile['id']):
+                try:
+                    if h.db_path().is_file():
+                        h.init_db()
+                        init_chat()
+                except WorkspaceError:
+                    continue
 
 
 def install(server):
@@ -675,14 +699,7 @@ def install(server):
         c.execute('CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY,name TEXT NOT NULL,relation TEXT,created_at INTEGER)')
         c.execute("INSERT OR IGNORE INTO members VALUES ('default','我的档案','本人',0)")
     init_chat()
-    for profile in profiles():
-        if profile['id'] != 'default':
-            with scope(profile['id']):
-                try:
-                    if h.db_path().is_file():
-                        init_chat()
-                except WorkspaceError:
-                    continue
+    init_member_storage()
     token_path = h.require_workspace().agent_token_path()
     try:
         with os.fdopen(os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as stream:

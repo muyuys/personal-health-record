@@ -14,7 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import db, legacy
+from . import legacy
 from .deps import profile_context, resolve_profile
 from .routers import features, snapshot, visits
 
@@ -68,13 +68,11 @@ def create_app(*, authorize: Callable[[Request], None] | None = None) -> FastAPI
     async def lifespan(app: FastAPI):
         app.state.workspace = None
         app.state.workspace_error = NO_WORKSPACE
-        snapshot.invalidate_snapshot()
         try:
             workspace = _load_storage(deployed)
             if workspace is not None:
                 legacy.legacy.configure_workspace(workspace)
                 legacy.init_db()
-                db.migrate()
                 features.startup_init(local=not deployed)
                 app.state.workspace = workspace
         except InitializationRequired as e:
@@ -86,7 +84,6 @@ def create_app(*, authorize: Callable[[Request], None] | None = None) -> FastAPI
             yield
         finally:
             app.state.workspace = None
-            snapshot.invalidate_snapshot()
 
     app = FastAPI(title="个人健康档案", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.deployed = deployed

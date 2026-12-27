@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""独立冒烟测试：不依赖 FastAPI，只验证 db.migrate + visit CRUD 的 SQL 逻辑。
+"""独立冒烟测试：验证共享初始化和 visit CRUD 的 SQL 逻辑。
 
 用临时数据库副本，绝不触碰真实 data/health.db。
 """
@@ -15,6 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import app.db as db  # noqa: E402
 from app.legacy import legacy as hs  # noqa: E402
+from health_schema import LEGACY_VERSION, is_current  # noqa: E402
 from health_workspace import load_workspace  # noqa: E402
 
 
@@ -34,18 +35,19 @@ def main(test_db: Path):
     c.close()
 
     # 1) 迁移：应加 revision 列，旧记录 revision=0
-    db.migrate()
+    hs.init_db()
     with db.connect() as c:
         cols = {r["name"] for r in c.execute("PRAGMA table_info(visit)")}
         assert "revision" in cols, "migrate 未添加 revision 列"
         row = c.execute("SELECT revision FROM visit WHERE id='vis-old'").fetchone()
         assert int(row["revision"]) == 0, "旧记录 revision 应为 0"
         ver = c.execute("SELECT v FROM schema_version").fetchone()["v"]
-        assert ver == db.SCHEMA_VERSION
+        assert ver == LEGACY_VERSION
+        assert not is_current(c)
     print(f"[1] migrate OK: revision 列已加, 旧记录 revision=0, schema_version={ver}")
 
     # 幂等：再跑一次不应报错
-    db.migrate()
+    hs.init_db()
     print("[2] migrate 幂等 OK")
 
     # 2) 模拟 CRUD（复刻 visits.py 的 SQL）
