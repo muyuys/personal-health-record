@@ -155,7 +155,7 @@ class LegacyHTTPTests(WorkspaceFixture, unittest.TestCase):
         super().setUp()
         self.project = self.base / "application"
         (self.project / "server").mkdir(parents=True)
-        for name in ("health_workspace.py", "health_server.py", "health_features.py", "health_mcp.py"):
+        for name in ("health_workspace.py", "health_schema.py", "health_server.py", "health_features.py", "health_mcp.py"):
             shutil.copyfile(HERE / name, self.project / "server" / name)
         for name in ("index.html", "assets/demo.js", "docs/HANDOFF.html", "docs/local-report.html",
                      "private_data/visit.html", "data/报告原件/paper.pdf", "config/private.toml"):
@@ -283,7 +283,7 @@ class LegacyHTTPTests(WorkspaceFixture, unittest.TestCase):
                 self.assertNotIn(str(self.base), json.dumps(self.request(url, path)))
             exported = self.request(url, "/api/export", profile=pid)
             self.assertEqual(exported["reports"][0]["file"], "data:image/png;base64,Qg==")
-            self.assertEqual(json.loads(exported["dietDays"][0]["photo"])["lunch"], photo.split("?")[0])
+            self.assertEqual(json.loads(exported["dietDays"][0]["photo"])["lunch"], "data:image/png;base64,Qw==")
             exported["weights"] = [{"id": "restored", "date": "2026-01-01", "kg": 73}]
             self.request(url, "/api/import", profile=pid, method="POST", body=exported)
             self.assertEqual(self.request(url, "/api/all", profile=pid)["weights"][0]["id"], "restored")

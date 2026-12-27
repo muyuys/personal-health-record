@@ -34,9 +34,11 @@
 
 import argparse
 import base64
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 import contextvars
+import hashlib
 import json
+import math
 import mimetypes
 import os
 import re
@@ -62,11 +64,13 @@ BACKUP_KEEP_DAYS = 30        # 每日滚动备份保留天数（每天最多 1 �
 EXPORT_REMIND_DAYS = 7       # 超过多少天没导出 JSON 就提醒用户
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import health_schema
 import health_features                            # 多模态报告解析与档案问答
 from health_workspace import Workspace, WorkspaceError, confined_path, load_workspace, public_runtime, workspace_for_db
 
 _db_lock = threading.RLock()
 _profile_scope = contextvars.ContextVar("health_profile", default="default")
+_active_write = contextvars.ContextVar("health_write", default=None)
 _workspace = None
 _workspace_bound = False
 
@@ -195,11 +199,64 @@ def connect_database(path: Path, *, create: bool = False) -> sqlite3.Connection:
     uri = Path(path).as_uri() + ("?mode=rwc" if create else "?mode=rw")
     c = sqlite3.connect(uri, timeout=10, uri=True)
     c.row_factory = sqlite3.Row
+    c.execute("PRAGMA foreign_keys=ON")
     return c
 
 
 def connect():
     return connect_database(db_path())
+
+
+@contextmanager
+def write_transaction():
+    """Share one member write transaction across legacy snapshot operations."""
+    path = db_path()
+    active = _active_write.get()
+    if active is not None:
+        if active[0] != path:
+            raise WorkspaceError("不可在一个事务中写入多个成员")
+        yield active[1]
+        return
+    with _db_lock, closing(connect_database(path)) as c:
+        c.execute("BEGIN IMMEDIATE")
+        created_files = []
+        token = _active_write.set((path, c, created_files))
+        try:
+            yield c
+            c.commit()
+        except BaseException:
+            for file in created_files:
+                try:
+                    file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            c.rollback()
+            raise
+        finally:
+            _active_write.reset(token)
+
+
+def _sync_rows(c, table, fields, rows, *, key_count=1, strict=False):
+    """Replace a snapshot by key, changing only rows with a differing value."""
+    columns = [f'"{field}"' for field in fields.split(",")]
+    keys, values = columns[:key_count], columns[key_count:]
+    desired = {}
+    for row in rows:
+        key = tuple(row[:key_count])
+        if strict and (not key[0] or key in desired):
+            raise ValueError("缺少记录 ID 或记录 ID 重复")
+        desired[key] = row
+    existing = {tuple(row) for row in c.execute(f'SELECT {",".join(keys)} FROM "{table}"')}
+    match = " AND ".join(f"{key} IS ?" for key in keys)
+    c.executemany(f'DELETE FROM "{table}" WHERE {match}', existing - desired.keys())
+    update = ",".join(f"{v}=excluded.{v}" for v in values)
+    changed = " OR ".join(f'{v} IS NOT excluded.{v}' for v in values)
+    c.executemany(
+        f'INSERT INTO "{table}" ({",".join(columns)}) VALUES ({",".join("?" for _ in columns)}) '
+        f'ON CONFLICT ({",".join(keys)}) DO UPDATE SET {update} WHERE {changed}',
+        desired.values(),
+    )
+    return existing - desired.keys()
 
 
 def init_db(*, database: Path | None = None):
@@ -210,199 +267,12 @@ def init_db(*, database: Path | None = None):
         image_dir().mkdir(parents=True, exist_ok=True)
     with _db_lock, closing(connect_database(path, create=True)) as c, c:
         c.execute("PRAGMA journal_mode=WAL")
-        c.executescript("""
-        CREATE TABLE IF NOT EXISTS labs (
-          id TEXT PRIMARY KEY, date TEXT NOT NULL, category TEXT NOT NULL,
-          name TEXT NOT NULL, value REAL NOT NULL, unit TEXT NOT NULL,
-          low REAL, high REAL, source TEXT DEFAULT '', note TEXT DEFAULT '',
-          report_id TEXT DEFAULT '', qualitative TEXT DEFAULT '', flag TEXT DEFAULT ''
-        );
-        CREATE INDEX IF NOT EXISTS idx_labs_date ON labs(date);
-        CREATE INDEX IF NOT EXISTS idx_labs_name ON labs(name);
-        CREATE TABLE IF NOT EXISTS reports (
-          id TEXT PRIMARY KEY, date TEXT NOT NULL, title TEXT NOT NULL,
-          panel TEXT DEFAULT '', specimen TEXT DEFAULT '', hospital TEXT DEFAULT '',
-          note TEXT DEFAULT '', file TEXT DEFAULT '', created_at INTEGER
-        );
-        -- 体重 / 体脂：字段对齐小米体脂秤导出（bfp / smm / bmi / vfl / bmr / bmc）。
-        -- 这些身体成分列均可空（普通体重秤只填 kg）；一条记录仍以 kg 为主键值。
-        CREATE TABLE IF NOT EXISTS weights (
-          id TEXT PRIMARY KEY, date TEXT, kg REAL, tag TEXT, waist REAL, note TEXT,
-          body_fat REAL, muscle REAL, bmi REAL, visceral_fat REAL, bmr REAL, bone REAL
-        );
-        -- 身体围度：胸 / 腰 / 臀，单位 cm。三项都可空（只量其中一项也能记），
-        -- 但一条记录至少要有一项，由前端保证。waist 以本表为准，weights.waist 仅为旧字段兼容。
-        CREATE TABLE IF NOT EXISTS body (
-          id TEXT PRIMARY KEY, date TEXT NOT NULL,
-          chest REAL, waist REAL, hip REAL,
-          note TEXT DEFAULT '', created_at INTEGER
-        );
-        CREATE INDEX IF NOT EXISTS idx_body_date ON body(date);
-        CREATE TABLE IF NOT EXISTS todo (k TEXT PRIMARY KEY, v INTEGER);
-        CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
-        -- 过敏史：severity = critical（危急，曾致严重/危及生命的反应）/ high / mild
-        CREATE TABLE IF NOT EXISTS allergy (
-          id TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT DEFAULT '',
-          severity TEXT DEFAULT '', reaction TEXT DEFAULT '', note TEXT DEFAULT '',
-          created_at INTEGER
-        );
-        -- 家族史：亲属（relation）+ 疾病/状况（condition）
-        CREATE TABLE IF NOT EXISTS family_history (
-          id TEXT PRIMARY KEY, relation TEXT DEFAULT '', condition TEXT DEFAULT '',
-          note TEXT DEFAULT '', created_at INTEGER
-        );
-        -- 手术 / 住院史
-        CREATE TABLE IF NOT EXISTS surgery (
-          id TEXT PRIMARY KEY, date TEXT DEFAULT '', name TEXT DEFAULT '',
-          hospital TEXT DEFAULT '', note TEXT DEFAULT '', created_at INTEGER
-        );
-        -- 就诊实例：一次实际发生的就诊（门诊 / 急诊 / 住院 / 体检）。
-        -- report_id 可关联一份报告；诊断/小结/主诉供「就诊摘要」与时间线引用。
-        CREATE TABLE IF NOT EXISTS visit (
-          id TEXT PRIMARY KEY, date TEXT NOT NULL, visit_type TEXT DEFAULT '',
-          department TEXT DEFAULT '', hospital TEXT DEFAULT '', doctor TEXT DEFAULT '',
-          chief TEXT DEFAULT '', diagnosis TEXT DEFAULT '', summary TEXT DEFAULT '',
-          report_id TEXT DEFAULT '', note TEXT DEFAULT '', created_at INTEGER
-        );
-        CREATE INDEX IF NOT EXISTS idx_visit_date ON visit(date);
-        -- 用药：剂量 / 频次 / 途径 / 起止日期。status = active（在服）/ stopped（已停）/ unknown（待确认）。
-        -- visit_id 可关联到某次就诊（哪次开/停的药）。
-        CREATE TABLE IF NOT EXISTS medication (
-          id TEXT PRIMARY KEY, name TEXT NOT NULL, dose TEXT DEFAULT '',
-          frequency TEXT DEFAULT '', route TEXT DEFAULT '',
-          start_date TEXT DEFAULT '', end_date TEXT DEFAULT '',
-          purpose TEXT DEFAULT '', status TEXT DEFAULT 'active', note TEXT DEFAULT '',
-          visit_id TEXT DEFAULT '', created_at INTEGER,
-          -- 信息日期：这条用药信息是何时确认/自述的（可能与开始日期不同）
-          info_date TEXT DEFAULT '',
-          -- 来源：该记录回溯到的原始档案（病例 md 相对路径 + 行号）
-          source_ref TEXT DEFAULT '',
-          -- 待核对：仍需向医生/本人确认的事项（浓度、开封日期、是否在用等）
-          to_verify TEXT DEFAULT ''
-        );
-        CREATE INDEX IF NOT EXISTS idx_medication_name ON medication(name);
-        -- 生命体征：血压 / 心率 / 体温 / 血氧 / 血糖，按日记录。各列均可空，
-        -- 一条记录至少填一项（由前端保证）。glucose_tag = 空腹 / 餐后2h / 随机，
-        -- 仅用于血糖参考区间与异常判断；血压用 systolic/diastolic 成对记录。
-        CREATE TABLE IF NOT EXISTS vitals (
-          id TEXT PRIMARY KEY, date TEXT NOT NULL,
-          systolic REAL, diastolic REAL, pulse REAL, temperature REAL,
-          spo2 REAL, glucose REAL, glucose_tag TEXT DEFAULT '',
-          note TEXT DEFAULT '', created_at INTEGER
-        );
-        CREATE INDEX IF NOT EXISTS idx_vitals_date ON vitals(date);
-        -- 症状日记：按日记录主观不适（头痛、咳嗽等），不为每个病单独建页。
-        -- part = 部位 / 主题（筛选维度）；severity = 主观程度 1–10（1 很轻、10 难以忍受）；
-        -- trigger = 诱因；note = 备注。三者均可空，但 part 由前端保证必填。
-        CREATE TABLE IF NOT EXISTS symptom (
-          id TEXT PRIMARY KEY, date TEXT NOT NULL, part TEXT NOT NULL DEFAULT '',
-          severity INTEGER, "trigger" TEXT DEFAULT '', note TEXT DEFAULT '',
-          created_at INTEGER
-        );
-        CREATE INDEX IF NOT EXISTS idx_symptom_date ON symptom(date);
-        CREATE INDEX IF NOT EXISTS idx_symptom_part ON symptom(part);
-        -- 减重每日记录：按日一条，记录晨重 / 腰围 / 睡眠 / 每餐 / 摄入中心与范围 / 完整度。
-        -- 所有数值列可空；空白＝未记录，不代表 0（由前端提示，不补造数据）。
-        CREATE TABLE IF NOT EXISTS diet_day (
-          id TEXT PRIMARY KEY, date TEXT NOT NULL,
-          morning_weight REAL, weight_note TEXT DEFAULT '', waist REAL, sleep REAL,
-          hunger TEXT DEFAULT '', ankle TEXT DEFAULT '',
-          breakfast TEXT DEFAULT '', lunch TEXT DEFAULT '', dinner TEXT DEFAULT '',
-          snack TEXT DEFAULT '',
-          kcal_center REAL, kcal_low REAL, kcal_high REAL, budget REAL,
-          completeness TEXT DEFAULT '', summary TEXT DEFAULT '', note TEXT DEFAULT '',
-          photo TEXT DEFAULT '', meal TEXT DEFAULT '', nutrition TEXT DEFAULT '',
-          created_at INTEGER
-        );
-        CREATE INDEX IF NOT EXISTS idx_diet_day_date ON diet_day(date);
-        -- 减重每周复盘：按周一条（以周起始日 week_start 为准）。
-        CREATE TABLE IF NOT EXISTS diet_week (
-          id TEXT PRIMARY KEY, week_start TEXT NOT NULL, week_end TEXT DEFAULT '',
-          review_date TEXT DEFAULT '', weight_days INTEGER, weight_avg REAL,
-          weight_prev_avg REAL, waist REAL, complete_days INTEGER,
-          kcal_center REAL, kcal_low REAL, kcal_high REAL,
-          ankle TEXT DEFAULT '', energy TEXT DEFAULT '',
-          observe_miss TEXT DEFAULT '', observe_habit TEXT DEFAULT '',
-          observe_diff TEXT DEFAULT '', next_focus TEXT DEFAULT '', adjust TEXT DEFAULT '',
-          note TEXT DEFAULT '', created_at INTEGER
-        );
-        CREATE INDEX IF NOT EXISTS idx_diet_week_start ON diet_week(week_start);
-        -- 睡眠记录：来自小米手环 / App 导出的每日睡眠汇总（一条一天）。
-        -- hours = 总睡眠小时（= minutes/60），由导入时换算；score/bedtime/wake 可空。
-        CREATE TABLE IF NOT EXISTS sleep_log (
-          id TEXT PRIMARY KEY, date TEXT NOT NULL,
-          hours REAL, minutes REAL, score INTEGER,
-          bedtime TEXT DEFAULT '', wake TEXT DEFAULT '',
-          note TEXT DEFAULT '', source TEXT DEFAULT '', created_at INTEGER
-        );
-        CREATE INDEX IF NOT EXISTS idx_sleep_log_date ON sleep_log(date);
-        -- 健康问题状态覆盖：只存用户「页内手动修改」的问题状态 / 备注，key = data.js 里的问题 id。
-        -- 不改静态档案；渲染时若存在覆盖则覆盖 status，并附「我的备注」。删除行即恢复默认。
-        CREATE TABLE IF NOT EXISTS issue_status (
-          id TEXT PRIMARY KEY, status TEXT DEFAULT '', note TEXT DEFAULT '',
-          updated_at INTEGER
-        );
-        -- 复诊待办（用户页内新增）：done 勾选仍复用 todo 表（k = 本表 id，v = 0/1），
-        -- 与旧的静态待办勾选一致，不改旧机制。text 必填。
-        CREATE TABLE IF NOT EXISTS todo_item (
-          id TEXT PRIMARY KEY, text TEXT NOT NULL, group_name TEXT DEFAULT '',
-          meta TEXT DEFAULT '', flag INTEGER DEFAULT 0, created_at INTEGER,
-          due_date TEXT DEFAULT '', follow_type TEXT DEFAULT '', visit_id TEXT DEFAULT ''
-        );
-        CREATE TABLE IF NOT EXISTS visit_reports (
-          visit_id TEXT NOT NULL,
-          report_id TEXT NOT NULL,
-          created_at INTEGER NOT NULL DEFAULT 0,
-          PRIMARY KEY (visit_id, report_id)
-        );
-        -- 个人基础资料用户覆盖值：只存用户「页内编辑保存」的字段值，key = data.js 里
-        -- ARCHIVE.profile.fields 的 k（如「姓名／称呼」「睡眠与作息」）。渲染时 profileFields()
-        -- 优先读用户值，其次回退静态档案；删除行即恢复静态值。不改 data.js 文件本身。
-        CREATE TABLE IF NOT EXISTS profile_override (
-          k TEXT PRIMARY KEY, v TEXT DEFAULT '', updated_at INTEGER
-        );
-        """)
-        # 增量迁移（幂等）：老库补上定性结果与异常标志两列，绝不 DROP / 清空数据。
-        cols = {row[1] for row in c.execute("PRAGMA table_info(labs)")}
-        if "qualitative" not in cols:
-            c.execute("ALTER TABLE labs ADD COLUMN qualitative TEXT DEFAULT ''")
-        tcols = {row[1] for row in c.execute("PRAGMA table_info(todo_item)")}
-        if "visit_id" not in tcols:
-            c.execute("ALTER TABLE todo_item ADD COLUMN visit_id TEXT DEFAULT ''")
-        c.execute(
-            "INSERT OR IGNORE INTO visit_reports (visit_id, report_id, created_at) "
-            "SELECT id, TRIM(report_id), COALESCE(created_at, 0) FROM visit "
-            "WHERE TRIM(COALESCE(report_id, '')) != ''"
-        )
-        if "flag" not in cols:
-            c.execute("ALTER TABLE labs ADD COLUMN flag TEXT DEFAULT ''")
-        # 增量迁移（幂等）：老库的 weights 补上体脂/肌肉量/BMI/内脏脂肪/基础代谢/骨量。
-        # 只 ADD COLUMN，绝不 DROP / 清空；新库已在 CREATE TABLE 里带上这些列。
-        wcols = {row[1] for row in c.execute("PRAGMA table_info(weights)")}
-        for _col in ("body_fat", "muscle", "bmi", "visceral_fat", "bmr", "bone"):
-            if _col not in wcols:
-                c.execute(f"ALTER TABLE weights ADD COLUMN {_col} REAL")
-        # 增量迁移（幂等）：老库的 todo_item 补上到期日（任务 016，供首页到期提醒）。
-        # 只 ADD COLUMN，绝不 DROP / 清空；新库已在 CREATE TABLE 里带上该列。
-        tcols = {row[1] for row in c.execute("PRAGMA table_info(todo_item)")}
-        if "due_date" not in tcols:
-            c.execute("ALTER TABLE todo_item ADD COLUMN due_date TEXT DEFAULT ''")
-        # 增量迁移（幂等）：老库 todo_item 补上随访类型（任务 025，区分复诊/定期检查/复查化验/其他）。
-        # 只 ADD COLUMN，绝不 DROP / 清空；新库已在 CREATE TABLE 里带上该列。空值视为复诊(visit)。
-        if "follow_type" not in tcols:
-            c.execute("ALTER TABLE todo_item ADD COLUMN follow_type TEXT DEFAULT ''")
-        # 增量迁移（幂等）：老库的 medication 补上 信息日期 / 来源 / 待核对 三列。
-        # 只 ADD COLUMN，绝不 DROP / 清空；新库已在 CREATE TABLE 里带上这些列。
-        mcols = {row[1] for row in c.execute("PRAGMA table_info(medication)")}
-        for _col in ("info_date", "source_ref", "to_verify"):
-            if _col not in mcols:
-                c.execute(f"ALTER TABLE medication ADD COLUMN {_col} TEXT DEFAULT ''")
-        # 增量迁移（幂等）：老库的 diet_day 补上 照片 / 餐次 / 营养素 三列（饮食照片 AI 估算）。
-        # 只 ADD COLUMN，绝不 DROP / 清空；新库已在 CREATE TABLE 里带上这些列。
-        dcols = {row[1] for row in c.execute("PRAGMA table_info(diet_day)")}
-        for _col in ("photo", "meal", "nutrition"):
-            if _col not in dcols:
-                c.execute(f"ALTER TABLE diet_day ADD COLUMN {_col} TEXT DEFAULT ''")
+        c.execute("BEGIN IMMEDIATE")
+        if health_schema.is_empty(c):
+            health_schema.upgrade(c)
+        else:
+            health_schema.ensure_legacy(c)
+
 
 
 # ---------------------------------------------------------------- 自动备份
@@ -465,12 +335,14 @@ def prune_backups(keep=BACKUP_KEEP_DAYS):
 
 
 def set_meta(k, v):
-    with closing(connect()) as c, c:
-        c.execute("INSERT OR REPLACE INTO meta (k,v) VALUES (?,?)", (k, str(v)))
+    with write_transaction() as c:
+        c.execute("INSERT INTO meta (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, str(v)))
 
 
 def get_meta(k, default=None):
-    with closing(connect()) as c, c:
+    active = _active_write.get()
+    connection = nullcontext(active[1]) if active is not None and active[0] == db_path() else closing(connect())
+    with connection as c:
         row = c.execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
     return row["v"] if row else default
 
@@ -534,16 +406,22 @@ def _num(v):
     return None if v is None or v == "" else float(v)
 
 
-def get_all(*, database: Path | None = None, profile_links: bool = True):
+def get_all(*, database: Path | None = None, profile_links: bool = True, connection=None):
     """Read the selected member, or a caller-owned temporary import database."""
-    connection = connect() if database is None else connect_database(Path(database).resolve())
-    with closing(connection) as c, c:
-        c.execute("BEGIN")
-        labs = [dict(r) for r in c.execute(
-            "SELECT id,date,category,name,"
-            "CASE WHEN COALESCE(qualitative,'')<>'' AND COALESCE(value,0)=0 THEN NULL ELSE value END AS value,"
-            "unit,low,high,COALESCE(qualitative,'') AS qualitative,COALESCE(flag,'') AS flag,"
-            "source,note,report_id AS reportId FROM labs ORDER BY date")]
+    if connection is None:
+        active = _active_write.get()
+        if active is not None and database is None and active[0] == db_path():
+            connection = active[1]
+    if connection is None:
+        connection = connect() if database is None else connect_database(Path(database).resolve())
+        close, transaction = closing(connection), connection
+    else:
+        close = nullcontext(connection)
+        transaction = nullcontext() if connection.in_transaction else connection
+    with close as c, transaction:
+        if not c.in_transaction:
+            c.execute("BEGIN")
+        labs = _read_labs(c)
         reports = [dict(r) for r in c.execute(
             "SELECT id,date,title,panel,specimen,hospital,note,file,"
             "created_at AS createdAt FROM reports ORDER BY date")]
@@ -586,9 +464,6 @@ def get_all(*, database: Path | None = None, profile_links: bool = True):
             pass
         for v in visits:
             rids = list(vr_map.get(v["id"], []))
-            legacy_rid = _s(v.get("reportId")).strip()
-            if legacy_rid and legacy_rid not in rids:
-                rids.insert(0, legacy_rid)
             v["reportIds"] = rids
             v["reportId"] = rids[0] if rids else ""
         medications = [dict(r) for r in c.execute(
@@ -667,6 +542,57 @@ def _s(v):
     return "" if v is None else str(v)
 
 
+def _valid_visit(c, visit_id):
+    value = _s(visit_id).strip()
+    return value if value and c.execute("SELECT 1 FROM visit WHERE id=?", (value,)).fetchone() else ""
+
+
+def _replace_visits(c, rows):
+    current = {row["id"]: row for row in c.execute("SELECT * FROM visit")}
+    links = {}
+    for row in c.execute("SELECT * FROM visit_reports ORDER BY created_at,report_id"):
+        links.setdefault(row["visit_id"], []).append(row)
+    report_ids = {row[0] for row in c.execute("SELECT id FROM reports")}
+    fields = "date,visit_type,department,hospital,doctor,chief,diagnosis,summary,note,created_at"
+    prepared, relationships = [], []
+    for i, row in enumerate(rows):
+        vid = _s(row.get("id")) or f"vis-{i}"
+        previous = current.get(vid)
+        previous_links = links.get(vid, [])
+        old_ids = [link["report_id"] for link in previous_links]
+        if "reportIds" in row:
+            proposed = row["reportIds"] or []
+            if not isinstance(proposed, list):
+                raise ValueError("reportIds 需要数组")
+        elif "reportId" in row:
+            primary = _s(row["reportId"]).strip()
+            proposed = [primary, *old_ids[1:]] if primary else []
+        else:
+            proposed = old_ids
+        ids = list(dict.fromkeys(_s(rid).strip() for rid in proposed))
+        ids = [rid for rid in ids if rid in report_ids]
+        values = tuple(_s(row.get(key)) for key in
+                       ("date", "visitType", "department", "hospital", "doctor", "chief", "diagnosis", "summary", "note"))
+        created = int(row.get("createdAt", previous["created_at"] if previous else 0) or 0)
+        values += (created,)
+        revision = 0
+        if previous is not None:
+            prior = tuple(previous[field] for field in fields.split(","))
+            revision = int(previous["revision"] or 0) + int(prior != values or old_ids != ids)
+        elif row.get("revision") is not None:
+            revision = max(0, int(row["revision"]))
+        prepared.append((vid, *values, ids[0] if ids else "", revision))
+        if old_ids == ids:
+            relationships.extend(tuple(link) for link in previous_links)
+        else:
+            relationships.extend((vid, rid, created + idx) for idx, rid in enumerate(ids))
+    removed = _sync_rows(c, "visit", f"id,{fields},report_id,revision", prepared, strict=True)
+    _sync_rows(c, "visit_reports", "visit_id,report_id,created_at", relationships, key_count=2)
+    if removed and not health_schema.is_current(c):
+        for table in ("medication", "todo_item"):
+            c.executemany(f"UPDATE {table} SET visit_id='' WHERE visit_id=?", removed)
+
+
 def replace_history(data):
     """按需替换结构化病史/就医表：只处理请求体里出现的键，避免旧客户端或
     局部更新误清空。调用方保证 data 是 dict。返回各表写入条数。
@@ -674,13 +600,11 @@ def replace_history(data):
     涉及：allergy / family_history / surgery / visit / medication。
     """
     counts = {}
-    with _db_lock, closing(connect()) as c, c:
+    with write_transaction() as c:
         if "allergies" in data:
             rows = data.get("allergies") or []
-            c.execute("DELETE FROM allergy")
-            c.executemany(
-                "INSERT OR REPLACE INTO allergy (id,name,category,severity,reaction,note,created_at) "
-                "VALUES (?,?,?,?,?,?,?)",
+            _sync_rows(c, "allergy",
+                       "id,name,category,severity,reaction,note,created_at",
                 [(_s(r.get("id")) or f"alg-{i}", _s(r.get("name")).strip(),
                   _s(r.get("category")), _s(r.get("severity")), _s(r.get("reaction")),
                   _s(r.get("note")), int(r.get("createdAt") or 0))
@@ -688,73 +612,32 @@ def replace_history(data):
             counts["allergies"] = len(rows)
         if "familyHistory" in data:
             rows = data.get("familyHistory") or []
-            c.execute("DELETE FROM family_history")
-            c.executemany(
-                "INSERT OR REPLACE INTO family_history (id,relation,condition,note,created_at) "
-                "VALUES (?,?,?,?,?)",
+            _sync_rows(c, "family_history",
+                       "id,relation,condition,note,created_at",
                 [(_s(r.get("id")) or f"fam-{i}", _s(r.get("relation")), _s(r.get("condition")),
                   _s(r.get("note")), int(r.get("createdAt") or 0))
                  for i, r in enumerate(rows)])
             counts["familyHistory"] = len(rows)
         if "surgeries" in data:
             rows = data.get("surgeries") or []
-            c.execute("DELETE FROM surgery")
-            c.executemany(
-                "INSERT OR REPLACE INTO surgery (id,date,name,hospital,note,created_at) "
-                "VALUES (?,?,?,?,?,?)",
+            _sync_rows(c, "surgery",
+                       "id,date,name,hospital,note,created_at",
                 [(_s(r.get("id")) or f"sur-{i}", _s(r.get("date")), _s(r.get("name")),
                   _s(r.get("hospital")), _s(r.get("note")), int(r.get("createdAt") or 0))
                  for i, r in enumerate(rows)])
             counts["surgeries"] = len(rows)
         if "visits" in data:
             rows = data.get("visits") or []
-            c.execute("DELETE FROM visit")
-            c.execute("DELETE FROM visit_reports")
-            visit_tuples = []
-            vr_tuples = []
-            for i, r in enumerate(rows):
-                vid = _s(r.get("id")) or f"vis-{i}"
-                rids = []
-                seen = set()
-                for rid in (r.get("reportIds") or []):
-                    s = _s(rid).strip()
-                    if s and s not in seen:
-                        seen.add(s)
-                        rids.append(s)
-                legacy_rid = _s(r.get("reportId")).strip()
-                if legacy_rid and legacy_rid not in seen:
-                    rids.insert(0, legacy_rid)
-                primary_rid = rids[0] if rids else ""
-                created_at = int(r.get("createdAt") or 0)
-                visit_tuples.append((
-                    vid, _s(r.get("date")), _s(r.get("visitType")),
-                    _s(r.get("department")), _s(r.get("hospital")), _s(r.get("doctor")),
-                    _s(r.get("chief")), _s(r.get("diagnosis")), _s(r.get("summary")),
-                    primary_rid, _s(r.get("note")), created_at
-                ))
-                for idx, rid in enumerate(rids):
-                    vr_tuples.append((vid, rid, created_at + idx))
-            c.executemany(
-                "INSERT OR REPLACE INTO visit (id,date,visit_type,department,hospital,doctor,"
-                "chief,diagnosis,summary,report_id,note,created_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                visit_tuples)
-            if vr_tuples:
-                c.executemany(
-                    "INSERT OR IGNORE INTO visit_reports (visit_id,report_id,created_at) VALUES (?,?,?)",
-                    vr_tuples)
+            _replace_visits(c, rows)
             counts["visits"] = len(rows)
         if "medications" in data:
             rows = data.get("medications") or []
-            c.execute("DELETE FROM medication")
-            c.executemany(
-                "INSERT OR REPLACE INTO medication (id,name,dose,frequency,route,start_date,"
-                "end_date,purpose,status,note,visit_id,created_at,info_date,source_ref,to_verify) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            _sync_rows(c, "medication",
+                       "id,name,dose,frequency,route,start_date,end_date,purpose,status,note,visit_id,created_at,info_date,source_ref,to_verify",
                 [(_s(r.get("id")) or f"med-{i}", _s(r.get("name")).strip(), _s(r.get("dose")),
                   _s(r.get("frequency")), _s(r.get("route")), _s(r.get("startDate")),
                   _s(r.get("endDate")), _s(r.get("purpose")), _s(r.get("status")) or "active",
-                  _s(r.get("note")), _s(r.get("visitId")), int(r.get("createdAt") or 0),
+                  _s(r.get("note")), _valid_visit(c, r.get("visitId")), int(r.get("createdAt") or 0),
                   _s(r.get("infoDate")), _s(r.get("sourceRef")), _s(r.get("toVerify")))
                  for i, r in enumerate(rows)])
             counts["medications"] = len(rows)
@@ -762,25 +645,98 @@ def replace_history(data):
     return counts
 
 
-def replace_labs(rows):
-    def _value(r):
-        # 定性结果没有数值：用 0.0 作占位以满足 value REAL NOT NULL 的旧约束；
-        # 读取时 get_all() 会按 qualitative 把占位还原成 NULL，不会污染趋势。
-        v = r.get("value")
-        if v is None or v == "":
-            return 0.0
-        return float(v)
+_LAB_FIELDS = "id,date,category,name,value,unit,low,high,source,note,report_id,qualitative,flag"
+_LAB_PUBLIC_FIELDS = {
+    "id", "date", "category", "name", "value", "unit", "low", "high", "source", "note",
+    "reportId", "qualitative", "flag", "comparator", "observedAt", "timePrecision",
+    "context", "metricId", "sourceId", "batchId", "rawValue",
+}
 
-    with _db_lock, closing(connect()) as c, c:
-        c.execute("DELETE FROM labs")
-        c.executemany(
-            "INSERT INTO labs (id,date,category,name,value,unit,low,high,source,note,report_id,qualitative,flag) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            [(r["id"], r["date"], r["category"], r["name"], _value(r), r["unit"],
-              _num(r.get("low")), _num(r.get("high")),
-              r.get("source") or "", r.get("note") or "", r.get("reportId") or "",
-              (r.get("qualitative") or ""), (r.get("flag") or ""))
-             for r in rows])
+
+def _read_labs(c):
+    fields = ("l.id,l.date,l.category,l.name,{value} AS value,l.unit,l.low,l.high,"
+              "l.source,l.note,{report} AS reportId,COALESCE(l.qualitative,'') AS qualitative,"
+              "COALESCE(l.flag,'') AS flag")
+    if not health_schema.is_current(c):
+        value = "CASE WHEN COALESCE(l.qualitative,'')<>'' AND l.value=0 THEN NULL ELSE l.value END"
+        base = fields.format(value=value, report="l.report_id")
+        return [dict(row) for row in c.execute(
+            f"SELECT {base} FROM labs l ORDER BY l.date,l.id")]
+    base = fields.format(value="o.value", report="COALESCE(r.id,'')")
+    out = []
+    for row in c.execute(f"""
+        SELECT {base}, o.comparator,o.observed_at AS observedAt,o.time_precision AS timePrecision,
+          o.metric_id AS metricId,o.source_id AS sourceId,COALESCE(o.batch_id,'') AS batchId,
+          o.context_json AS context,o.raw_value_json AS rawValue,l.extensions_json
+        FROM labs l JOIN health_observation o ON o.origin_table='labs' AND o.origin_id=l.id
+        LEFT JOIN reports r ON r.id=l.report_id
+        ORDER BY l.date,l.id
+    """):
+        item = dict(row)
+        extensions = json.loads(item.pop("extensions_json"))
+        item["context"] = json.loads(item["context"])
+        item["rawValue"] = json.loads(item["rawValue"])
+        out.append({**extensions, **item})
+    return out
+
+
+def _lab_base(row, number):
+    return (row["id"], row["date"], row["category"], row["name"], number if number is not None else 0.0,
+            row["unit"], _num(row.get("low")), _num(row.get("high")), row.get("source") or "",
+            row.get("note") or "", row.get("reportId") or "", row.get("qualitative") or "", row.get("flag") or "")
+
+
+def _json_text(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False)
+
+
+def replace_labs(rows):
+    with write_transaction() as c:
+        upgraded = health_schema.is_current(c)
+        stored = {r["id"]: dict(r) for r in c.execute("SELECT * FROM labs")} if upgraded else {}
+        public = {r["id"]: r for r in _read_labs(c)} if upgraded else {}
+        prepared = []
+        for row in rows:
+            rid = row["id"]
+            number = _num(row.get("value"))
+            if number is not None and not math.isfinite(number):
+                raise ValueError("检验数值必须有限")
+            values = _lab_base(row, number)
+            if upgraded:
+                old = stored.get(rid, {})
+                before = public.get(rid, {})
+                attrs = (
+                    ("comparator", "comparator"), ("observedAt", "observed_at"),
+                    ("timePrecision", "time_precision"), ("metricId", "metric_id"),
+                    ("sourceId", "source_id"), ("batchId", "batch_id"),
+                )
+                extra = {col: _s(row[key]) if key in row and row[key] != before.get(key)
+                         else old.get(col, "") for key, col in attrs}
+                if extra["comparator"] not in health_schema.COMPARATORS:
+                    raise ValueError("无效检验比较符")
+                extra["context_json"] = (_json_text(row["context"]) if "context" in row
+                                         else old.get("context_json", "null"))
+                extra["result_kind"] = ("number" if number is not None
+                                        else "qualitative" if row.get("qualitative") else "missing")
+                unchanged_result = (before and number == before["value"]
+                                    and values[11] == before["qualitative"])
+                if unchanged_result and row.get("rawValue", before["rawValue"]) == before["rawValue"]:
+                    extra["result_kind"] = old["result_kind"]
+                    extra["raw_value_json"] = old["raw_value_json"]
+                else:
+                    raw = row.get("rawValue", row.get("value"))
+                    if before and not unchanged_result and raw == before["rawValue"]:
+                        raw = row.get("value")
+                    extra["raw_value_json"] = _json_text(raw)
+                extensions = json.loads(old.get("extensions_json", "{}"))
+                extensions.update({key: value for key, value in row.items() if key not in _LAB_PUBLIC_FIELDS})
+                extra["extensions_json"] = _json_text(extensions)
+                values += tuple(extra[col] for col in health_schema.LAB_COLUMNS)
+            prepared.append(values)
+        fields = _LAB_FIELDS
+        if upgraded:
+            fields += "," + ",".join(health_schema.LAB_COLUMNS)
+        _sync_rows(c, "labs", fields, prepared, strict=True)
         c.execute("INSERT OR REPLACE INTO meta (k,v) VALUES ('savedAt',?)", (str(int(time.time() * 1000)),))
 
 
@@ -825,94 +781,90 @@ def attachment_path(name: str) -> Path | None:
     return None
 
 
-def _drop_file(name):
+def _store_file(data_url, *, report_id=None):
+    """Store immutable originals. Removing a reference retains the original file."""
+    m = DATA_URL.match(data_url or "")
+    if not m:
+        return ""
+    ext = "png" if m.group(1) == "png" else ("webp" if m.group(1) == "webp" else "jpg")
+    raw = base64.b64decode(m.group(2), validate=True)
+    if len(raw) > MAX_IMAGE:
+        raise ValueError("附件过大")
+    name = f"original-{hashlib.sha256(raw).hexdigest()}.{ext}"
+    if isinstance(report_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,120}", report_id):
+        legacy_name = f"{report_id}.{ext}"
+        existing = attachment_path(legacy_name)
+        if existing is None or existing.read_bytes() == raw:
+            name = legacy_name
+    url = "/files/" + name
+    if attachment_path(name):
+        return url
+    failure = None
     for directory in (image_dir(), diet_photo_dir()):
         path = _attachment_candidate(directory, name)
         if path is None:
             continue
         try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-
-def _write_bytes_with_fallback(name, raw):
-    """Write to the member's primary location, with an in-scope fallback."""
-    path = _attachment_candidate(image_dir(), name)
-    alt = _attachment_candidate(diet_photo_dir(), name)
-    if path is None or alt is None:
-        raise ValueError("附件文件名无效")
-    try:
-        path.write_bytes(raw)
-        return path
-    except OSError:
-        alt.parent.mkdir(parents=True, exist_ok=True)
-        alt.write_bytes(raw)
-        return alt
-
-
-def _store_file(report_id, data_url):
-    """dataURL 落成文件，返回 /files/xxx.jpg。识别不了就原样返回空串。"""
-    m = DATA_URL.match(data_url or "")
-    if not m:
-        return ""
-    ext = "png" if m.group(1) == "png" else ("webp" if m.group(1) == "webp" else "jpg")
-    raw = base64.b64decode(m.group(2))
-    name = f"{report_id}.{ext}"
-    _write_bytes_with_fallback(name, raw)
-    return "/files/" + name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="original-", dir=path.parent) as staging:
+                tmp = Path(staging) / name
+                tmp.write_bytes(raw)
+                os.replace(tmp, path)
+        except OSError as error:
+            failure = error
+            continue
+        _active_write.get()[2].append(path)
+        return url
+    raise OSError("无法保存成员附件") from failure
 
 
 def replace_reports(rows):
-    with _db_lock, closing(connect()) as c, c:
-        old = {r["id"]: r["file"] for r in c.execute("SELECT id,file FROM reports")}
-        c.execute("DELETE FROM reports")
+    with write_transaction() as c:
         prepared = []
         for r in rows:
             f = r.get("file") or ""
             if DATA_URL.match(f):
-                new = _store_file(r["id"], f)
+                new = _store_file(f, report_id=r["id"])
             elif FILE_URL.match(f):
                 new = "/files/" + FILE_URL.match(f).group(1)
             else:
                 new = ""
-            # 换了图或删了图，把旧文件清掉，别在磁盘上越积越多
-            prev = old.get(r["id"], "")
-            pm = FILE_URL.match(prev or "")
-            if pm and ("/files/" + pm.group(1)) != new:
-                _drop_file(pm.group(1))
             prepared.append((r["id"], r["date"], r["title"], r.get("panel") or "",
                              r.get("specimen") or "", r.get("hospital") or "",
                              r.get("note") or "", new, int(r.get("createdAt") or 0)))
-        c.executemany(
-            "INSERT INTO reports (id,date,title,panel,specimen,hospital,note,file,created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?)", prepared)
+        removed = _sync_rows(c, "reports", "id,date,title,panel,specimen,hospital,note,file,created_at",
+                             prepared, strict=True)
+        if removed and not health_schema.is_current(c):
+            c.executemany("UPDATE visit SET revision=revision+1 WHERE id IN "
+                          "(SELECT visit_id FROM visit_reports WHERE report_id=?)", removed)
+            c.executemany("DELETE FROM visit_reports WHERE report_id=?", removed)
+            c.executemany("UPDATE labs SET report_id='' WHERE report_id=?", removed)
+            c.execute("""
+                UPDATE visit SET report_id=COALESCE((
+                    SELECT report_id FROM visit_reports WHERE visit_id=visit.id
+                    ORDER BY created_at,report_id LIMIT 1),'')
+            """)
         c.execute("INSERT OR REPLACE INTO meta (k,v) VALUES ('savedAt',?)", (str(int(time.time() * 1000)),))
     return [_scoped_attachment_url(p[7], _profile_scope.get()) for p in prepared]
 
 
 def replace_state(weights, done, body=None):
-    with _db_lock, closing(connect()) as c, c:
-        c.execute("DELETE FROM weights")
-        c.executemany(
-            "INSERT INTO weights (id,date,kg,tag,waist,note,"
-            "body_fat,muscle,bmi,visceral_fat,bmr,bone) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-            [(w.get("id") or f"w-{i}", w.get("date") or "", float(w.get("kg") or 0),
+    with write_transaction() as c:
+        _sync_rows(c, "weights",
+                   "id,date,kg,tag,waist,note,body_fat,muscle,bmi,visceral_fat,bmr,bone",
+            [(w.get("id") or f"w-{i}", w.get("date") or "", _num(w.get("kg")),
               w.get("tag") or "", _num(w.get("waist")), w.get("note") or "",
               _num(w.get("bodyFat")), _num(w.get("muscle")), _num(w.get("bmi")),
               _num(w.get("visceralFat")), _num(w.get("bmr")), _num(w.get("bone")))
              for i, w in enumerate(weights or [])])
         if body is not None:
-            c.execute("DELETE FROM body")
-            c.executemany(
-                "INSERT OR REPLACE INTO body (id,date,chest,waist,hip,note,created_at) VALUES (?,?,?,?,?,?,?)",
+            _sync_rows(c, "body",
+                       "id,date,chest,waist,hip,note,created_at",
                 [(b.get("id") or f"b-{i}", b.get("date") or "",
                   _num(b.get("chest")), _num(b.get("waist")), _num(b.get("hip")),
                   b.get("note") or "", int(b.get("createdAt") or 0) or int(time.time() * 1000))
                  for i, b in enumerate(body or [])])
-        c.execute("DELETE FROM todo")
-        c.executemany("INSERT INTO todo (k,v) VALUES (?,?)",
-                      [(k, 1 if v else 0) for k, v in (done or {}).items()])
+        _sync_rows(c, "todo", "k,v", [(k, 1 if v else 0) for k, v in (done or {}).items()])
         c.execute("INSERT OR REPLACE INTO meta (k,v) VALUES ('savedAt',?)", (str(int(time.time() * 1000)),))
 
 
@@ -944,10 +896,9 @@ def replace_issue_status(data):
                 continue
             rows.append((_s(v.get("id")) or f"iss-{i}", status, note,
                          int(v.get("updatedAt") or 0)))
-    with _db_lock, closing(connect()) as c, c:
-        c.execute("DELETE FROM issue_status")
-        c.executemany(
-            "INSERT OR REPLACE INTO issue_status (id,status,note,updated_at) VALUES (?,?,?,?)",
+    with write_transaction() as c:
+        _sync_rows(c, "issue_status",
+                   "id,status,note,updated_at",
             rows)
         c.execute("INSERT OR REPLACE INTO meta (k,v) VALUES ('savedAt',?)", (str(int(time.time() * 1000)),))
     return len(rows)
@@ -975,10 +926,12 @@ def replace_profile_overrides(data):
             if not v:
                 continue
             rows.append((_s(r.get("k")) or f"pf-{i}", v, int(time.time() * 1000)))
-    with _db_lock, closing(connect()) as c, c:
-        c.execute("DELETE FROM profile_override")
-        c.executemany(
-            "INSERT OR REPLACE INTO profile_override (k,v,updated_at) VALUES (?,?,?)",
+    with write_transaction() as c:
+        previous = {r["k"]: (r["v"], r["updated_at"]) for r in c.execute("SELECT * FROM profile_override")}
+        rows = [(key, value, previous[key][1] if key in previous and previous[key][0] == value else updated)
+                for key, value, updated in rows]
+        _sync_rows(c, "profile_override",
+                   "k,v,updated_at",
             rows)
         c.execute("INSERT OR REPLACE INTO meta (k,v) VALUES ('savedAt',?)", (str(int(time.time() * 1000)),))
     return len(rows)
@@ -995,24 +948,19 @@ def replace_todo_items(rows):
                         _s(r.get("groupName") or r.get("group")), _s(r.get("meta")),
                         1 if r.get("flag") else 0,
                         int(r.get("createdAt") or 0) or int(time.time() * 1000),
-                        _s(r.get("dueDate")), _s(r.get("followType")),
-                        _s(r.get("visitId"))))
-    with _db_lock, closing(connect()) as c, c:
-        c.execute("DELETE FROM todo_item")
-        c.executemany(
-            "INSERT OR REPLACE INTO todo_item (id,text,group_name,meta,flag,created_at,due_date,follow_type,visit_id) "
-            "VALUES (?,?,?,?,?,?,?,?,?)", cleaned)
+                        _s(r.get("dueDate")), _s(r.get("followType")), r.get("visitId")))
+    with write_transaction() as c:
+        _sync_rows(c, "todo_item",
+                   "id,text,group_name,meta,flag,created_at,due_date,follow_type,visit_id",
+                   [(*row[:-1], _valid_visit(c, row[-1])) for row in cleaned])
         c.execute("INSERT OR REPLACE INTO meta (k,v) VALUES ('savedAt',?)", (str(int(time.time() * 1000)),))
     return len(cleaned)
 
 
 def replace_vitals(rows):
-    """整表替换生命体征记录（事务内）。各体征列可空，由前端保证至少一项。"""
-    with _db_lock, closing(connect()) as c, c:
-        c.execute("DELETE FROM vitals")
-        c.executemany(
-            "INSERT OR REPLACE INTO vitals (id,date,systolic,diastolic,pulse,temperature,"
-            "spo2,glucose,glucose_tag,note,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+    """Replace the supplied vital-sign snapshot by ID."""
+    with write_transaction() as c:
+        _sync_rows(c, "vitals", "id,date,systolic,diastolic,pulse,temperature,spo2,glucose,glucose_tag,note,created_at",
             [(_s(r.get("id")) or f"vit-{i}", _s(r.get("date")),
               _num(r.get("systolic")), _num(r.get("diastolic")), _num(r.get("pulse")),
               _num(r.get("temperature")), _num(r.get("spo2")), _num(r.get("glucose")),
@@ -1024,11 +972,9 @@ def replace_vitals(rows):
 
 def replace_symptoms(rows):
     """整表替换症状日记（事务内）。part 必填，severity 1–10 可空。"""
-    with _db_lock, closing(connect()) as c, c:
-        c.execute("DELETE FROM symptom")
-        c.executemany(
-            "INSERT OR REPLACE INTO symptom (id,date,part,severity,\"trigger\",note,created_at) "
-            "VALUES (?,?,?,?,?,?,?)",
+    with write_transaction() as c:
+        _sync_rows(c, "symptom",
+                   "id,date,part,severity,trigger,note,created_at",
             [(_s(r.get("id")) or f"sym-{i}", _s(r.get("date")), _s(r.get("part")).strip(),
               _num(r.get("severity")), _s(r.get("trigger")), _s(r.get("note")),
               int(r.get("createdAt") or 0) or int(time.time() * 1000))
@@ -1041,17 +987,17 @@ def replace_diet_days(rows):
     photo 字段：每餐一张，存为 JSON 对象（mealKey→/files/xx 路径）。
       - 若收到的是 JSON 对象字符串（{"breakfast": <dataURL或/files/..>, ...}），逐餐落盘；
       - 兼容旧版单张：若 photo 是单个 dataURL/文件路径字符串，按原样处理。
-    将来换用外部存储时，只需把 _store_file 换成外部上传、存外链即可。"""
-    def _persist_one(rid, val, idx):
+    """
+    def _persist_one(val):
         """把单张照片值（dataURL 或 /files/ 路径）落成 /files/xx，返回新路径。"""
         v = val or ""
         if DATA_URL.match(v):
-            return _store_file(f"{rid}-{idx}" if idx is not None else rid, v) or ""
+            return _store_file(v)
         if FILE_URL.match(v):
             return "/files/" + FILE_URL.match(v).group(1)
         return _s(v)
 
-    def _persist_photo(rid, ph):
+    def _persist_photo(ph):
         """photo 可能是 JSON 对象（多餐）或单个字符串（旧版）。返回处理后的字符串。"""
         raw = ph
         obj = None
@@ -1069,43 +1015,16 @@ def replace_diet_days(rows):
             for k, v in obj.items():
                 if not v:
                     continue
-                out[str(k)] = _persist_one(rid, v, k)
+                out[str(k)] = _persist_one(v)
             return json.dumps(out, ensure_ascii=False) if out else ""
         # 旧版单张
-        return _persist_one(rid, raw, None)
+        return _persist_one(raw)
 
-    def _photo_paths(s):
-        """从已存 photo 值里取出所有 /files/ 路径，用于比对清理旧文件。"""
-        if not s:
-            return []
-        obj = None
-        if isinstance(s, str) and s.strip().startswith("{"):
-            try:
-                p = json.loads(s)
-                if isinstance(p, dict):
-                    obj = p
-            except Exception:
-                obj = None
-        if obj is not None:
-            return [("/files/" + FILE_URL.match(v).group(1)) for v in obj.values()
-                    if v and FILE_URL.match(v)]
-        m = FILE_URL.match(s)
-        return [("/files/" + m.group(1))] if m else []
-
-    with _db_lock, closing(connect()) as c, c:
-        old = {r["id"]: r["photo"] for r in c.execute("SELECT id,photo FROM diet_day")}
-        c.execute("DELETE FROM diet_day")
+    with write_transaction() as c:
         prepared = []
         for i, r in enumerate(rows or []):
             rid = _s(r.get("id")) or f"dd-{i}"
-            new_ph = _persist_photo(rid, r.get("photo") or "")
-            # 换图/删图清理旧文件：旧有新无的路径删掉
-            prev_paths = set(_photo_paths(old.get(rid, "")))
-            new_paths = set(_photo_paths(new_ph))
-            for oldp in prev_paths - new_paths:
-                fm = FILE_URL.match(oldp)
-                if fm:
-                    _drop_file(fm.group(1))
+            new_ph = _persist_photo(r.get("photo") or "")
             prepared.append((rid, _s(r.get("date")),
               _num(r.get("morningWeight")), _s(r.get("weightNote")), _num(r.get("waist")),
               _num(r.get("sleep")), _s(r.get("hunger")), _s(r.get("ankle")),
@@ -1114,23 +1033,18 @@ def replace_diet_days(rows):
               _num(r.get("budget")), _s(r.get("completeness")), _s(r.get("summary")),
               _s(r.get("note")), new_ph, _s(r.get("meal")), _s(r.get("nutrition")),
               int(r.get("createdAt") or 0) or int(time.time() * 1000)))
-        c.executemany(
-            "INSERT OR REPLACE INTO diet_day (id,date,morning_weight,weight_note,waist,sleep,"
+        _sync_rows(c, "diet_day",
+            "id,date,morning_weight,weight_note,waist,sleep,"
             "hunger,ankle,breakfast,lunch,dinner,snack,kcal_center,kcal_low,kcal_high,budget,"
-            "completeness,summary,note,photo,meal,nutrition,created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", prepared)
+            "completeness,summary,note,photo,meal,nutrition,created_at", prepared)
         c.execute("INSERT OR REPLACE INTO meta (k,v) VALUES ('savedAt',?)", (str(int(time.time() * 1000)),))
 
 
 def replace_diet_weeks(rows):
     """整表替换减重每周复盘（事务内）。周均值等由前端按模板口径填写，服务端只存。"""
-    with _db_lock, closing(connect()) as c, c:
-        c.execute("DELETE FROM diet_week")
-        c.executemany(
-            "INSERT OR REPLACE INTO diet_week (id,week_start,week_end,review_date,weight_days,"
-            "weight_avg,weight_prev_avg,waist,complete_days,kcal_center,kcal_low,kcal_high,"
-            "ankle,energy,observe_miss,observe_habit,observe_diff,next_focus,adjust,note,created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    with write_transaction() as c:
+        _sync_rows(c, "diet_week",
+                   "id,week_start,week_end,review_date,weight_days,weight_avg,weight_prev_avg,waist,complete_days,kcal_center,kcal_low,kcal_high,ankle,energy,observe_miss,observe_habit,observe_diff,next_focus,adjust,note,created_at",
             [(_s(r.get("id")) or f"dw-{i}", _s(r.get("weekStart")), _s(r.get("weekEnd")),
               _s(r.get("reviewDate")), _num(r.get("weightDays")), _num(r.get("weightAvg")),
               _num(r.get("weightPrevAvg")), _num(r.get("waist")), _num(r.get("completeDays")),
@@ -1146,12 +1060,9 @@ def replace_diet_weeks(rows):
 def replace_sleep_logs(rows):
     """整表替换睡眠记录（事务内）。hours 为主口径（小时），minutes/score 可空。
     一行一天：同一 date 的重复由前端导入时就已去重。"""
-    with _db_lock, closing(connect()) as c, c:
-        c.execute("DELETE FROM sleep_log")
-        c.executemany(
-            "INSERT OR REPLACE INTO sleep_log "
-            "(id,date,hours,minutes,score,bedtime,wake,note,source,created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+    with write_transaction() as c:
+        _sync_rows(c, "sleep_log",
+                   "id,date,hours,minutes,score,bedtime,wake,note,source,created_at",
             [(_s(r.get("id")) or f"sl-{i}", _s(r.get("date")),
               _num(r.get("hours")), _num(r.get("minutes")), _num(r.get("score")),
               _s(r.get("bedtime")), _s(r.get("wake")), _s(r.get("note")), _s(r.get("source")),
@@ -1162,15 +1073,27 @@ def replace_sleep_logs(rows):
 
 def export_payload():
     d = get_all(profile_links=False)
-    for r in d["reports"]:
-        m = FILE_URL.match(r.get("file") or "")
+    def portable_file(value):
+        m = FILE_URL.match(value) if isinstance(value, str) else None
         p = attachment_path(m.group(1)) if m else None
-        if p:
-            ext = p.suffix.lstrip(".").lower()
-            mime = "jpeg" if ext in ("jpg", "jpeg") else ext
-            r["file"] = f"data:image/{mime};base64," + base64.b64encode(p.read_bytes()).decode()
-        else:
-            r["file"] = ""
+        if p is None:
+            return "" if m else value
+        ext = p.suffix.lstrip(".").lower()
+        mime = "jpeg" if ext in ("jpg", "jpeg") else ext
+        return f"data:image/{mime};base64," + base64.b64encode(p.read_bytes()).decode()
+
+    for report in d["reports"]:
+        report["file"] = portable_file(report.get("file") or "")
+    for day in d["dietDays"]:
+        photo = day.get("photo") or ""
+        meals = None
+        if photo.lstrip().startswith("{"):
+            try:
+                meals = json.loads(photo)
+            except ValueError:
+                pass
+        day["photo"] = (_json_text({key: portable_file(value) for key, value in meals.items()})
+                        if isinstance(meals, dict) else portable_file(photo))
     return {
         "format": "health-archive", "version": 2,
         "exportedAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -1365,6 +1288,10 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/all":
             self._json(get_all())
             return
+        if p == "/api/observations":
+            with closing(connect()) as c:
+                self._json({"observations": health_schema.list_observations(c)})
+            return
         if p == "/api/export":
             payload = export_payload()
             try:
@@ -1423,10 +1350,11 @@ class Handler(BaseHTTPRequestHandler):
                 files = replace_reports(data)
                 self._json({"ok": True, "n": len(data), "files": files})
             elif p == "/api/state":
-                replace_state(data.get("weights") or [], data.get("done") or {},
-                              data.get("body"))
-                if "profileOverrides" in data:
-                    replace_profile_overrides(data.get("profileOverrides") or {})
+                with write_transaction():
+                    replace_state(data.get("weights") or [], data.get("done") or {},
+                                  data.get("body"))
+                    if "profileOverrides" in data:
+                        replace_profile_overrides(data.get("profileOverrides") or {})
                 self._json({"ok": True})
             elif p == "/api/history":
                 if not isinstance(data, dict):
@@ -1484,31 +1412,32 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 labs = data.get("labs") or []
                 reports = data.get("reports") or []
-                replace_labs(labs)
-                replace_reports(reports)
-                replace_state(data.get("weights") or [], data.get("done") or {},
-                              data.get("body"))
-                if "vitals" in data:
-                    replace_vitals(data.get("vitals") or [])
-                if "symptoms" in data:
-                    replace_symptoms(data.get("symptoms") or [])
-                if "dietDays" in data:
-                    replace_diet_days(data.get("dietDays") or [])
-                if "dietWeeks" in data:
-                    replace_diet_weeks(data.get("dietWeeks") or [])
-                if "sleepLogs" in data:
-                    replace_sleep_logs(data.get("sleepLogs") or [])
-                if "issueStatus" in data:
-                    replace_issue_status(data.get("issueStatus") or {})
-                if "todoItems" in data:
-                    replace_todo_items(data.get("todoItems") or [])
-                if "profileOverrides" in data:
-                    replace_profile_overrides(data.get("profileOverrides") or {})
-                hist = {k: data[k] for k in
-                        ("allergies", "familyHistory", "surgeries", "visits", "medications")
-                        if k in data}
-                if hist:
-                    replace_history(hist)
+                with write_transaction():
+                    replace_reports(reports)
+                    replace_labs(labs)
+                    replace_state(data.get("weights") or [], data.get("done") or {},
+                                  data.get("body"))
+                    if "vitals" in data:
+                        replace_vitals(data.get("vitals") or [])
+                    if "symptoms" in data:
+                        replace_symptoms(data.get("symptoms") or [])
+                    if "dietDays" in data:
+                        replace_diet_days(data.get("dietDays") or [])
+                    if "dietWeeks" in data:
+                        replace_diet_weeks(data.get("dietWeeks") or [])
+                    if "sleepLogs" in data:
+                        replace_sleep_logs(data.get("sleepLogs") or [])
+                    if "issueStatus" in data:
+                        replace_issue_status(data.get("issueStatus") or {})
+                    if "todoItems" in data:
+                        replace_todo_items(data.get("todoItems") or [])
+                    if "profileOverrides" in data:
+                        replace_profile_overrides(data.get("profileOverrides") or {})
+                    hist = {k: data[k] for k in
+                            ("allergies", "familyHistory", "surgeries", "visits", "medications")
+                            if k in data}
+                    if hist:
+                        replace_history(hist)
                 self._json({"ok": True, "labs": len(labs), "reports": len(reports)})
             except (TypeError, ValueError, KeyError, AttributeError):
                 self._json({"ok": False, "error": "备份文件格式无效"}, 400)
