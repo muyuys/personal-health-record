@@ -1,0 +1,139 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>README · 个人健康档案</title><style>:root{color-scheme:light;--ink:#203831;--muted:#63746e;--accent:#276c59;--line:#dce7df}*{box-sizing:border-box}body{margin:0;background:#f3f7f2;color:var(--ink);font:16px/1.75 system-ui,'Microsoft YaHei',sans-serif}header{background:#163f34;color:#fff;padding:22px max(5vw,24px)}header a{color:#d8f1e5;text-decoration:none;font-weight:600}header span{display:block;font-size:12px;letter-spacing:.16em;color:#aed3c1}main{max-width:1050px;margin:32px auto;padding:36px 48px;background:white;border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 35px #194f3010}h1{font-size:2em;line-height:1.3;margin:0 0 14px}h2{border-top:1px solid var(--line);padding-top:24px;margin-top:32px;font-size:1.4em}h3{margin-top:24px}a{color:var(--accent);overflow-wrap:anywhere}p,li{overflow-wrap:anywhere}table{border-collapse:collapse;width:100%;font-size:.93em}th,td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:top}th{background:#edf5ef} .table-wrap{overflow-x:auto}blockquote{margin:20px 0;padding:1px 18px;border-left:4px solid #91bda7;background:#f1f7f2;color:#415c4e}img{max-width:100%;height:auto}footer{max-width:1050px;margin:auto;padding:0 24px 32px;color:var(--muted);font-size:.85em}@media(max-width:600px){main{margin:12px;padding:24px 20px;border-radius:10px}header{padding:16px 20px}h1{font-size:1.65em}}@media print{body{background:white}main{box-shadow:none;border:0;margin:0;padding:0}header{background:white;color:black}header a{color:black}}</style></head><body><header><span>PERSONAL HEALTH RECORD</span><a href="index.html">个人健康档案 / 首页</a></header><main><h1>个人健康档案</h1>
+<h2>首次连接</h2>
+<p>本机安装后端依赖并在 <code>frontend/</code> 运行 <code>npm run build</code> 后，双击「启动本地档案.bat」打开新版界面（18765）。启动器优先使用显式环境配置，未指定时读取 <code>config/local.toml</code>。双击「启动空白预览.bat」使用独立临时库（18766），忽略已有连接，退出后请勿依赖预览数据留存。</p>
+<p>工程只包含应用和模板。每个实例通过 <code>HEALTH_CONFIG</code> 指向一份 TOML，连接一套家庭档案。先阅读 <a href="docs/%E6%95%B0%E6%8D%AE%E8%BF%9E%E6%8E%A5%E4%B8%8E%E8%BF%81%E7%A7%BB.html">数据连接与迁移</a>，按需选择连接已有外部库、复制旧档案或初始化空库。原工程的 <code>data/</code> 和 <code>private_data/</code> 不会自动迁移。迁移核对前请保留源目录。</p>
+<p>在已安装依赖的环境中，从仓库根目录启动 FastAPI。示例路径请换成本机配置文件。</p>
+<pre><code class="language-powershell">$env:HEALTH_CONFIG = (Resolve-Path config/local.toml).Path
+Set-Location backend
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8001
+</code></pre>
+<p>在另一个终端进入 <code>frontend/</code>，运行 <code>npm run dev</code>，打开 <a href="http://127.0.0.1:5173/">http://127.0.0.1:5173/</a> 。未连接时先检查 <code>GET /api/runtime</code> 和服务端配置。更改数据源后重启服务、刷新页面。旧启动器 <code>启动健康档案.bat</code> 使用同一配置，提供 8765 端口的兼容界面。</p>
+<p>WorkBuddy 使用单独的 部署入口（见 <code>deploy/README.md</code>）。部署包只包含运行代码和前端资源，需另外配置持久存储及可信身份。当前未接入平台登录时，业务接口拒绝访问。</p>
+<p>第一次用先看 <strong><a href="docs/%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97.html">docs/使用指南.md</a></strong>（怎么打开、怎么录入、数据在哪、出问题怎么办）。不想看 Markdown 就双击 <code>README.html</code>，是这一页的渲染版。</p>
+<h2>AI 问答、MCP 与多人档案</h2>
+<p>现支持家庭成员独立档案、带来源的 AI 问答和本机 MCP agent 读写。模型配置、数据范围、成员隔离与备份说明见 <a href="docs/AI%E4%B8%8E%E5%A4%9A%E4%BA%BA%E6%A1%A3%E6%A1%88.html">AI 与多人档案</a>。</p>
+<h2>设置与版本</h2>
+<p>「设置」集中管理平台地址、模型连接和 MCP 配置；「关于」显示应用版本和版本记录，当前为 v0.1.2。完整改动见 <a href="docs/%E6%9B%B4%E6%96%B0%E6%97%A5%E5%BF%97.html">更新日志</a>。版本信息统一维护在 <code>assets/release.json</code>，发布时更新版本号、日期并追加记录。</p>
+<h2>指标趋势</h2>
+<p>新增「指标趋势」入口，按同名、同单位、同样本汇总检验，亦支持日常健康指标；可搜索指标、筛选日期，查看原始变化曲线与逐次来源。报告关联项目可直接跳转到相应指标历史。</p>
+<h2>目录结构</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>位置</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>frontend/</code>、<code>backend/</code></td>
+<td>React 界面与 FastAPI 服务</td>
+</tr>
+<tr>
+<td><code>server/</code></td>
+<td>共享连接配置、数据访问、AI、MCP 和旧服务</td>
+</tr>
+<tr>
+<td><code>config/example.toml</code>、<code>deploy/</code></td>
+<td>外部配置模板及 WorkBuddy 打包与启动</td>
+</tr>
+<tr>
+<td><code>Tools/</code>、<code>docs/</code></td>
+<td>数据工具、回归测试和工程文档</td>
+</tr>
+<tr>
+<td><code>index.html</code>、<code>assets/</code>、<code>js/</code></td>
+<td>兼容界面与共享静态资源</td>
+</tr>
+</tbody></table></div>
+<p>外部配置中的 <code>workspace.root</code> 是数据根目录。<code>database.path</code> 指定主库，<code>storage</code> 分别指定原件、文档、备份、导入和导出目录。每名家庭成员使用独立数据库和附件。两份前端的 <code>assets/data.js</code> 只保留通用配置与空档案，可用 <code>node Tools/test-archive-privacy.cjs</code> 检查。</p>
+<h2>界面与数据存储</h2>
+<p>新版前端位于 <code>frontend/</code>（React 18 + Vite + TypeScript），侧栏（移动端为底栏）提供首页、就医记录、指标趋势、日常健康、健康主题、AI 问答与设置。点击「我的」可打开档案浮层切换或新增家庭成员，并进入成员管理、个人资料与数据管理。</p>
+<p>检验指标页下方保留子页「全部记录」（<code>#/labs-all</code>）：可按日期分组浏览全部结果，支持按项目/备注/医院搜索、按类别与来源报告筛选，逐条编辑或删除。</p>
+<ul>
+<li><strong>唯一数据真相</strong>：可写内容（检验结果、报告原件索引、就诊、用药、体重/围度/体成分、饮食、睡眠、体征、症状、待办与勾选）统一存入所配置的 SQLite 数据库；报告原件与饮食照片落盘至 原件目录下的 <code>files/</code> 等真实文件，不受浏览器存储上限限制。</li>
+<li><strong>备份与恢复</strong>：备份格式 <code>health-archive</code> v2 包含各表记录与报告原件图片（base64），由 <code>GET /api/export</code> 生成、<code>POST /api/import</code> 按记录 ID 合并并去重，同时兼容 v1 备份。请定期导出完整备份或在磁盘层面停服后备份整个外部数据目录。</li>
+<li><strong>前端工程</strong>：<code>frontend/src/</code> 按功能模块划分（<code>home</code>、<code>records</code>、<code>visits</code>、<code>reports</code>、<code>meds</code>、<code>metrics</code>、<code>daily</code>、<code>themes</code>、<code>todos</code>、<code>assistant</code>、<code>me</code>、<code>members</code>、<code>settings</code>、<code>about</code>、<code>summary</code>），通过 Vite 代理访问 <code>127.0.0.1:8001</code> 的 <code>/api</code> 与 <code>/files</code>。</li>
+<li><strong>后端服务</strong>：<code>backend/app/</code>（FastAPI）复用 <code>server/health_server.py</code> 与 <code>server/health_features.py</code> 的存储与多模态/问答/成员能力，提供 <code>/api/health</code>、<code>/api/all</code>、<code>/api/visits</code>（逐条 CRUD + 乐观锁）、<code>/api/ai/*</code>、<code>/api/agent</code>、<code>/api/mcp/config</code>、<code>/files/*</code> 等接口，只监听 <code>127.0.0.1</code>，不对外暴露。</li>
+</ul>
+<h2>导入数据</h2>
+<p>四个通道（都在弹层里；文本与 CSV 解析在本机完成，图片解析连接配置的多模态模型）：</p>
+<ul>
+<li>粘贴文本：把医院 App 或体检报告的文字复制进来，自动识别项目名、数值、单位、参考范围和日期；识别结果先进预览表，逐行确认后才写入。</li>
+<li>图片识别：选报告照片，直接交给配置的多模态模型解析（见下）。识别结果会填进文字框，可以改错字再解析。</li>
+<li>CSV 文件：体检中心导出的表格，需含「项目」和「结果」两列表头（Excel 请先另存为 CSV）。</li>
+<li>JSON 备份：整库恢复或只导入其中一部分。先按记录 ID 合并，再按「日期｜类别｜项目｜单位」去重——同一项以文件里的为准，重复导入不会翻倍。</li>
+</ul>
+<p>预览表里低置信度的行（缺单位、缺参考范围）默认不勾选，需人工看过再勾。同一天、同项目、同单位的记录会按“更新”处理，重复导入不会翻倍。报告没印单位时，勾选后按 <code>—</code> 记录（不编造单位）；没印参考区间就留空，趋势图不画色带，图例写「N 次无参考区间」而不是「均正常」。</p>
+<p>已适配医院报告的常见形态：行首序号、<code>*</code> 互认标记、方法学括注（<code>项目名(酶法)</code>）、尾部英文缩写（<code>项目名 ENG</code>）、双横线区间（<code>下限--上限</code>）、页脚两位年份采样时间（<code>YY-MM-DD</code>，自动补全世纪）。正文日期优先于弹层里填的默认日期。报告写「标本类型」时会据此判类别——尿里的白细胞、红细胞归到「其他」，不会混进血常规。定性结果（阴性/阳性/弱阳性等）支持结构化落库（<code>qualitative</code> 字段），不折算为数值。</p>
+<p>解析引擎在 <code>assets/parse.js</code>（纯函数，可独立测试）。回归用例：<code>Tools/test-parse.cjs</code>（75 项全绿）；前端类型与构建验证：<code>cd frontend &amp;&amp; npm run build</code>。</p>
+<h2>多模态报告解析（可选）</h2>
+<p>报告图片直接交给配置的多模态模型读取，主服务不再加载 RapidOCR 或 ONNX Runtime。启动只需 Python 标准库，无须安装本地 OCR 依赖。历史 OCR 脚本仅留作旧版本参考。</p>
+<p>在「设置 → 模型连接」选择 Magpie 或自定义 API，保存后立即生效。也支持通过 <code>HEALTH_AI_URL</code>、<code>HEALTH_AI_MODEL</code> 与可选密钥设置启动默认值。模型须支持 Chat Completions 的 <code>image_url</code> 输入。使用远程服务时，报告图片会发送至该服务；界面会明确提示。未配置模型时，其余手工录入、文本/CSV 导入和档案功能仍可使用。</p>
+<p>模型输出经本机预览表核对后保存，不自动当成确诊或可信测量值。「存一份报告」页可保留模型解析文字；AI 问答也能直接查看当前成员最多 3 张相关报告图片，不要求先转成文字。详细数据范围见 <a href="docs/AI%E4%B8%8E%E5%A4%9A%E4%BA%BA%E6%A1%A3%E6%A1%88.html">AI 与多人档案</a>。</p>
+<h2>报告原件</h2>
+<p>检验页「报告原件」卡：</p>
+<ul>
+<li>每份报告登记日期、名称、机构、备注，可选一张原件图片（拍照或截图，自动压到长边 1500px 后存进原件目录下的 <code>files/</code>）。</li>
+<li>报告有三层名称，由具体到笼统：<strong>报告名称</strong>（医院打印的申请项目，如「肝肾常规」）→ <strong>项目组套</strong>（大类，如「生化」「血常规」）→ <strong>检验样本</strong>（血清 / 血浆 / 全血 / 尿液 …）。后两项是自由填写 + 候选列表，报告没写就留空，不推测。</li>
+<li>从图片识别或粘贴文本导入时，报告表头里的「标本类型」「申请项目」会自动预填到新建报告表单，预填值可改；没有这两行就空着。</li>
+<li>导入结果时在预览页选「归到」哪份报告，单个录入/编辑时也有「所属报告」下拉；不关联也可以，表格里显示 —。</li>
+<li>「最近录入」表的「报告」列可点开原件；删除报告不会删除结果，只解除关联。</li>
+<li>走「图片识别」导入时，预览页选「＋ 新建一份报告」会把刚才的照片一起存成原件，不用再传一次。</li>
+<li>图片不受浏览器配额限制（保存在配置指定的文件目录），只受磁盘空间限制。原始照片另存在外部原件目录，与应用里那份互不依赖。</li>
+</ul>
+<p>表格里的「提示」是单独一列：<code>↑</code> 高于参考上限、<code>↓</code> 低于下限、<code>·</code> 在区间内、<code>—</code> 未填参考范围无法判断。超范围只影响这一列的符号与数值颜色，不会塞进结果数字里。</p>
+<p>空状态不填假数据：没有检验结果时图表为空，可点“预览示例”查看样式，示例不会写入存储。</p>
+<h2>脚本</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>脚本</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>Tools/test-parse.cjs</code></td>
+<td>解析引擎回归（纯 Node，不用浏览器）</td>
+</tr>
+<tr>
+<td><code>Tools/e2e-import.js</code> / <code>e2e-report.js</code> / <code>e2e-ocr.js</code></td>
+<td>浏览器端到端，<code>?offline=1</code> 走浏览器存储（Playwright + 本机 Chrome）</td>
+</tr>
+<tr>
+<td><code>Tools/e2e-server.js</code></td>
+<td>服务模式端到端：独立端口 8799 + 临时库，验证落库、图片文件、导出、删除</td>
+</tr>
+<tr>
+<td><code>Tools/检查文档链接.py</code></td>
+<td>扫 <code>docs/</code> 下 md/html 的相对链接，report 断链</td>
+</tr>
+<tr>
+<td><code>Tools/生成HTML档案.cjs</code></td>
+<td>Markdown → HTML 渲染（已有 HTML 不覆盖）</td>
+</tr>
+<tr>
+<td><code>Tools/影像分析/</code></td>
+<td>DICOM 渲染与关键图拼版；运行时在其 <code>runtime/</code> 下</td>
+</tr>
+</tbody></table></div>
+<p>改过目录结构或加过文档后，跑一次 <code>python Tools/检查文档链接.py</code>，确认没有断链。</p>
+<h2>更新约定</h2>
+<ol>
+<li>日常新增饮食、体重与活动，写入当月减重记录；每周填写一次复盘。</li>
+<li>就诊或检查后，保存原件，补一条时间线，再更新问题总表、用药和待办。</li>
+<li>日期统一为YYYY-MM-DD；体重以kg为主，同时可写斤（1kg＝2斤）；能量统一用kcal（千卡）。</li>
+<li>明确区分“本人描述”“医院报告”“医生诊断”“辅助分析”“建议计划”。文件夹名称、空文件和未验证的推测不作为确诊依据。</li>
+<li>空白代表未记录，不等于没有症状、没有过敏或数值为0。历史用药不自动视为当前用药。</li>
+<li>页面结构化记录存入外部数据库。病历文档单独保存，禁止将其复制进前端代码。</li>
+<li><strong>README、使用指南等说明性文件里不写任何个人健康信息</strong>：不写指标数值、不写诊断与症状、不写体重、不写药名、不写机构名和就诊日期、不列带病名的目录。需要举例一律用占位符（<code>项目名</code>、<code>YYYY-MM-DD</code>、<code>下限--上限</code>、<code>机构</code>）。档案内容只留在外部档案文件与数据库里。</li>
+<li>新文件先判断归属：<strong>看得懂、能公开</strong>的进 <code>docs/</code>，<strong>原件与导出</strong>进外部数据目录，<strong>代码</strong>进 <code>assets/</code> 或 <code>Tools/</code>。</li>
+</ol>
+<p>本次以结构化记录整理档案，既有文字、报告、影像及其路径保留。各总表只做导航和摘要，详细表述以对应来源为准。</p>
+<h2>本地导入与影像分析</h2>
+<ul>
+<li>小米导入脚本从 <code>--src</code> 下唯一一组配套导出目录读取日期和账号。多个导出批次请分目录存放。</li>
+<li>影像脚本的第一个参数是工作目录。<code>analyze_ct.py</code> 可用 <code>--series 序列号</code> 导出切片，工作目录应限于单次检查。<code>longitudinal_analyze.py</code> 读取工作目录的 <code>检查/</code> 子目录，可选 <code>--render</code>。</li>
+<li><code>ct_focus.py 工作目录 YYYYMMDD 序列号 起始切片号 [更多起始切片号 ...]</code> 每组读取连续 25 张。<code>make_reference.py 工作目录 图片1 图片2 图片3</code> 使用 <code>ct_analysis/</code> 中的文件名。</li>
+<li>旧链接迁移脚本通过环境变量 <code>HEALTH_IMAGE_TOPIC</code> 指定影像主题目录名，默认值为“影像”。</li>
+</ul>
+</main><footer>本地健康档案 · 请根据实际情况更新记录</footer></body></html>

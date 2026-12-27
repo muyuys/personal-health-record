@@ -1,0 +1,220 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HANDOFF · 个人健康档案</title><style>:root{color-scheme:light;--ink:#203831;--muted:#63746e;--accent:#276c59;--line:#dce7df}*{box-sizing:border-box}body{margin:0;background:#f3f7f2;color:var(--ink);font:16px/1.75 system-ui,'Microsoft YaHei',sans-serif}header{background:#163f34;color:#fff;padding:22px max(5vw,24px)}header a{color:#d8f1e5;text-decoration:none;font-weight:600}header span{display:block;font-size:12px;letter-spacing:.16em;color:#aed3c1}main{max-width:1050px;margin:32px auto;padding:36px 48px;background:white;border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 35px #194f3010}h1{font-size:2em;line-height:1.3;margin:0 0 14px}h2{border-top:1px solid var(--line);padding-top:24px;margin-top:32px;font-size:1.4em}h3{margin-top:24px}a{color:var(--accent);overflow-wrap:anywhere}p,li{overflow-wrap:anywhere}table{border-collapse:collapse;width:100%;font-size:.93em}th,td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:top}th{background:#edf5ef} .table-wrap{overflow-x:auto}blockquote{margin:20px 0;padding:1px 18px;border-left:4px solid #91bda7;background:#f1f7f2;color:#415c4e}img{max-width:100%;height:auto}footer{max-width:1050px;margin:auto;padding:0 24px 32px;color:var(--muted);font-size:.85em}@media(max-width:600px){main{margin:12px;padding:24px 20px;border-radius:10px}header{padding:16px 20px}h1{font-size:1.65em}}@media print{body{background:white}main{box-shadow:none;border:0;margin:0;padding:0}header{background:white;color:black}header a{color:black}}</style></head><body><header><span>PERSONAL HEALTH RECORD</span><a href="../README.html">个人健康档案 / 说明主页</a></header><main><h1>交接说明（HANDOFF）</h1>
+<blockquote>
+<p>更新于 2026-12。给<strong>接手维护的人</strong>（或下一个接手的 AI 助手）看。
+只想会用这个档案，看 <a href="%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97.md">使用指南.md</a>；只想了解里面有什么，看 <a href="../README.html">README.md</a>。
+本文不含任何个人健康内容——按项目约定，说明性文档不写指标、诊断、机构、就诊日期。</p>
+</blockquote>
+<hr>
+<h2>1. 一句话现状</h2>
+<p>一个<strong>单机本机优先</strong>的个人健康档案应用，已从旧版单文件原生 JS 升级为 <strong>React 18 + Vite + TypeScript（<code>frontend/</code>） + FastAPI（<code>backend/</code>） + SQLite（<code>data/health.db</code>）</strong>；支持多人家庭档案、多模态报告/餐食解析、带来源的 AI 问答、指标趋势分析、ECharts 交互缩放/聚合/断档图以及本机 MCP agent 读写。</p>
+<p>旧版根目录单文件入口（<code>index.html</code> / <code>js/</code> / <code>server/health_server.py</code> 独立 8765 端口）已归档下线，仅保留 <code>server/</code> 作为后端复用的核心数据与特性模块。</p>
+<hr>
+<h2>2. 现状速览</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>项目</th>
+<th>状态</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>前端开发服务</td>
+<td><code>http://127.0.0.1:5173/</code>（React 18 + Vite + TypeScript，<code>frontend/</code>）</td>
+</tr>
+<tr>
+<td>后端 API 服务</td>
+<td><code>http://127.0.0.1:8001/</code>（FastAPI + Uvicorn，<code>backend/</code>，只 bind 本机）</td>
+</tr>
+<tr>
+<td>数据库</td>
+<td><code>data/health.db</code>（SQLite + WAL，不进 Git；按家庭成员分库隔离）</td>
+</tr>
+<tr>
+<td>报告原件与照片</td>
+<td><code>data/报告原件/files/</code>、<code>data/diet-photos/</code>（真实文件落盘，不进 Git）</td>
+</tr>
+<tr>
+<td>回归与构建</td>
+<td><code>node Tools/test-parse.cjs</code>（75/75 全绿）、<code>frontend</code> <code>tsc -b &amp;&amp; vite build</code> 全绿</td>
+</tr>
+<tr>
+<td>任务进度</td>
+<td><code>docs/tasks/</code> 001–032 主线任务卡均已落地；P1/P2 体验对齐与清理已合入</td>
+</tr>
+</tbody></table></div>
+<hr>
+<h2>3. 架构总览</h2>
+<pre><code class="language-text">浏览器 (http://127.0.0.1:5173)
+  │  React 18 + Vite SPA（frontend/src/）
+  │  Vite 代理 /api、/files ──►
+  ▼
+FastAPI 后端 (http://127.0.0.1:8001, backend/app/)
+  ├─ routers/snapshot.py  ── /api/all（带内存快照缓存）、/api/export、/api/import、整表 PUT
+  ├─ routers/visits.py    ── /api/visits 逐条 CRUD + expected_revision 乐观锁（409）
+  ├─ routers/features.py  ── /api/profiles、/api/ai/*、/api/agent、/api/mcp/config
+  ├─ main.py              ── /api/health（富状态健康检查）、/files/{name}
+  └─ 复用 server/health_server.py &amp; server/health_features.py
+       ▼
+  data/health.db（SQLite） + data/报告原件/files/*（图片原件）
+</code></pre>
+<p>关键设计约束：</p>
+<ol>
+<li><strong>单机 SQLite 是唯一真相</strong>：业务数据全部落盘 <code>data/health.db</code>，图片存真实文件，不依赖浏览器 <code>localStorage</code> 存业务数据。</li>
+<li><strong>前端请求去重与 SWR 缓存</strong>（Task 032）：<code>frontend/src/store/useStore.ts</code> 为共享单例，带并发请求去重与按成员分 key 的 <code>sessionStorage</code> SWR 缓存；后端 <code>snapshot.py</code> 合并 SQLite 连接并做短期快照缓存，任何写操作自动 <code>invalidate_snapshot(pid)</code>。</li>
+<li><strong>多成员隔离</strong>：请求通过 <code>X-Health-Profile</code> 请求头或 <code>?profile=</code> 参数切换成员作用域，由 <code>profile_context(pid)</code> / <code>hf.scope(pid)</code> 隔离数据库与对话记录。</li>
+</ol>
+<hr>
+<h2>4. 怎么跑起来</h2>
+<p>需要同时启动后端与前端两个进程：</p>
+<pre><code class="language-bash"># 1. 启动后端（FastAPI，监听 127.0.0.1:8001）
+cd backend
+.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8001
+
+# 2. 启动前端（Vite，监听 127.0.0.1:5173）
+cd frontend
+pnpm run dev   # 或 npm run dev
+</code></pre>
+<p>打开 <strong><a href="http://127.0.0.1:5173/">http://127.0.0.1:5173/</a></strong> 即可使用。后端健康检查：<code>GET http://127.0.0.1:8001/api/health</code> 返回 <code>{&quot;ok&quot;: true, &quot;service&quot;: &quot;fastapi-upgrade&quot;, ...}</code>。</p>
+<hr>
+<h2>5. 代码地图</h2>
+<h3>前端（<code>frontend/src/</code>）</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>目录 / 文件</th>
+<th>职责</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>App.tsx</code></td>
+<td>路由分发、全局快捷键（<code>/</code> 搜索）、Shell 壳层与 ModalProvider</td>
+</tr>
+<tr>
+<td><code>store/useStore.ts</code></td>
+<td>全局共享单例快照、并发去重、按成员隔离的 SWR 缓存</td>
+</tr>
+<tr>
+<td><code>api/client.ts</code>、<code>types.ts</code>、<code>profile.ts</code></td>
+<td>HTTP 客户端、全量 TypeScript 类型、成员上下文</td>
+</tr>
+<tr>
+<td><code>lib/EChart.tsx</code></td>
+<td>统一 ECharts 封装（time 轴、dataZoom 缩放、自动周/月聚合、断点补空与灰底、参考带与越界标红）</td>
+</tr>
+<tr>
+<td><code>lib/todos.ts</code>、<code>archive.ts</code>、<code>image.ts</code></td>
+<td>待办派生排序、只读档案结构、图片压缩工具</td>
+</tr>
+<tr>
+<td><code>components/Shell.tsx</code>、<code>Modal.tsx</code>、<code>head.tsx</code></td>
+<td>侧栏/移动底栏、焦点管理弹层、页头上下文</td>
+</tr>
+<tr>
+<td><code>features/home/</code></td>
+<td>首页概览、待办提醒、最近记录与快捷入口</td>
+</tr>
+<tr>
+<td><code>features/records/</code>、<code>visits/</code>、<code>reports/</code>、<code>meds/</code></td>
+<td>就医记录时间轴（300ms 搜索防抖 + URL 同步）、就诊速记/详情、报告查看/编辑/拍照/OCR 入库与一键写备注、用药弹窗</td>
+</tr>
+<tr>
+<td><code>features/metrics/</code></td>
+<td>指标趋势中心（<code>MetricsView</code>）、检验指标（<code>LabsView</code>）、全部检验记录（<code>LabsAllView</code>）</td>
+</tr>
+<tr>
+<td><code>features/daily/</code></td>
+<td>日常健康 4 外段（<code>body</code> / <code>vitals</code> / <code>symptoms</code> / <code>sleep</code>）及体重/围度/体成分/饮食/周复盘</td>
+</tr>
+<tr>
+<td><code>features/themes/</code>、<code>todos/</code>、<code>summary/</code></td>
+<td>健康主题、待办与提醒（支持重点标记与就诊锁定分组）、就诊摘要打印页</td>
+</tr>
+<tr>
+<td><code>features/assistant/</code>、<code>settings/</code>、<code>members/</code>、<code>me/</code>、<code>about/</code></td>
+<td>AI 问答（可搜索模型选择器、刷新模型、复制回答、<code>/</code> 引用）、设置、成员管理、个人资料与关于页</td>
+</tr>
+</tbody></table></div>
+<h3>后端（<code>backend/app/</code> 与 <code>server/</code>）</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>文件</th>
+<th>职责</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>backend/app/main.py</code></td>
+<td>FastAPI 入口、启动迁移、<code>GET /api/health</code>（富状态）、<code>GET /files/{name}</code></td>
+</tr>
+<tr>
+<td><code>backend/app/routers/snapshot.py</code></td>
+<td><code>GET /api/all</code>（快照缓存）、<code>GET /api/export</code>、<code>POST /api/import</code>、10 个整表 <code>PUT</code></td>
+</tr>
+<tr>
+<td><code>backend/app/routers/visits.py</code></td>
+<td><code>GET/POST/PUT/DELETE /api/visits</code> 逐条 CRUD + <code>expected_revision</code> 乐观锁（409）</td>
+</tr>
+<tr>
+<td><code>backend/app/routers/features.py</code></td>
+<td><code>/api/profiles</code>、<code>/api/ai/*</code>、<code>POST /api/agent</code>（Bearer token）、<code>/api/mcp/config</code></td>
+</tr>
+<tr>
+<td><code>backend/app/lab_std.py</code></td>
+<td>检验指标标准化匹配与映射缓存</td>
+</tr>
+<tr>
+<td><code>server/health_server.py</code></td>
+<td>SQLite 建表、整表读写、备份导出/导入核心函数</td>
+</tr>
+<tr>
+<td><code>server/health_features.py</code></td>
+<td>多模态报告/餐食解析、带来源 AI 问答、成员管理与 agent 逻辑</td>
+</tr>
+<tr>
+<td><code>server/health_mcp.py</code></td>
+<td>本机 MCP agent stdio 桥接脚本</td>
+</tr>
+</tbody></table></div>
+<hr>
+<h2>6. 核心规则与不变式</h2>
+<ol>
+<li><strong>去重 key = <code>date|category|name|unit</code></strong>：重复导入同一份报告不会翻倍。</li>
+<li><strong>只转写不推断</strong>：未填字段保持未知，绝不把空白推断为「正常」「无过敏」或用 <code>createdAt</code> 冒充报告日期。</li>
+<li><strong>报告三层名称</strong>：<code>title</code>（申请项目原文）、<code>panel</code>（组套大类）、<code>specimen</code>（样本类型）；后两项认不出就留空。</li>
+<li><strong>报告↔就诊关联必须手动选</strong>：不按「同一天」自动关联，避免误挂。</li>
+<li><strong>隐私底线</strong>：<code>README.md</code>、<code>docs/HANDOFF.md</code>、任务卡及提交信息中严禁出现真实个人健康信息（指标数值、诊断、药名、医院名、就诊日期等）；<code>data/</code> 与 <code>private_data/</code> 永远不进 Git。</li>
+<li><strong>备份字段兼容</strong>：<code>PUT /api/state</code> 与 <code>POST /api/import</code> 对 <code>body</code> 须判 <code>if &quot;body&quot; in data</code>，避免旧备份缺字段时清空围度表。</li>
+</ol>
+<hr>
+<h2>7. 已知注意点</h2>
+<ul>
+<li><strong>后端代码改动需重启 <code>uvicorn</code></strong>（或启动时加 <code>--reload</code>）；前端 Vite 支持热更新。</li>
+<li><strong>PowerShell 脚本策略</strong>：Windows 环境若禁止 <code>.ps1</code> 执行，可用 <code>cmd /c npm run build</code> 或 <code>cmd /c pnpm run dev</code>。</li>
+<li><strong>AI 多模态解析</strong>：已全面改用配置的多模态模型 API，不再依赖本地 RapidOCR / ONNX Runtime。</li>
+<li><strong><code>Tools/生成HTML档案.cjs</code> 不覆盖已有 HTML</strong>：改完 <code>.md</code> 后若需同步 <code>.html</code>，需先移除对应旧 <code>.html</code> 再生成。</li>
+<li><strong>解析器日期优先级</strong>：<code>assets/parse.js</code> 正文日期（<code>ctx.found</code>）优先于弹层默认日期（<code>ctx.date</code>），避免整批记录落成当天。</li>
+</ul>
+<hr>
+<h2>8. 验收命令</h2>
+<pre><code class="language-bash"># 1. 前端 TypeScript 类型检查 + 生产构建
+cd frontend &amp;&amp; npm run build
+
+# 2. 解析器单元测试（75 项，纯 Node，无需浏览器）
+node Tools/test-parse.cjs
+
+# 3. 后端语法检查
+python -m py_compile backend/app/main.py backend/app/routers/features.py backend/app/routers/snapshot.py backend/app/routers/visits.py
+
+# 4. 文档断链检查（期望 0 处断链）
+python Tools/检查文档链接.py
+</code></pre>
+<hr>
+<h2>9. 相关文档</h2>
+<ul>
+<li>架构与产品规划：<a href="%E4%B8%AA%E4%BA%BA%E5%81%A5%E5%BA%B7%E6%A1%A3%E6%A1%88%E4%BA%A7%E5%93%81%E4%B8%8E%E6%8A%80%E6%9C%AF%E8%A7%84%E5%88%92.md">个人健康档案产品与技术规划.md</a>、<a href="%E6%8A%80%E6%9C%AF%E6%A0%88%E5%8D%87%E7%BA%A7%E6%96%B9%E6%A1%88.md">技术栈升级方案.md</a></li>
+<li>新老功能对照：<a href="%E6%96%B0%E8%80%81%E6%8A%80%E6%9C%AF%E6%A0%88%E5%8A%9F%E8%83%BD%E5%AF%B9%E7%85%A7%E8%A1%A8.md">新老技术栈功能对照表.md</a></li>
+<li>任务清单：<a href="tasks/README.md">tasks/README.md</a></li>
+<li>AI 与多人档案：<a href="AI%E4%B8%8E%E5%A4%9A%E4%BA%BA%E6%A1%A3%E6%A1%88.md">AI与多人档案.md</a></li>
+<li>日常使用：<a href="%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97.md">使用指南.md</a></li>
+</ul>
+</main><footer>本地健康档案 · 请根据实际情况更新记录</footer></body></html>

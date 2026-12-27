@@ -1,0 +1,21 @@
+# 将本文件复制到本机配置位置，再将 HEALTH_CONFIG 指向该副本。
+# root 可使用绝对路径，也可相对于本 TOML 所在目录。各数据路径相对于 root。
+[runtime]
+adapter = "local"
+
+[workspace]
+id = "family"
+name = "家庭健康档案"
+root = "../../HealthData"
+
+[database]
+provider = "sqlite"
+path = "health.db"
+
+[storage]
+provider = "filesystem"
+originals = "报告原件"
+documents = "private_data"
+backups = "backups"
+exports = "exports"
+imports = "imports"

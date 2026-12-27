@@ -1,0 +1,234 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>架构诊断与重构方案 · 个人健康档案</title><style>:root{color-scheme:light;--ink:#203831;--muted:#63746e;--accent:#276c59;--line:#dce7df}*{box-sizing:border-box}body{margin:0;background:#f3f7f2;color:var(--ink);font:16px/1.75 system-ui,'Microsoft YaHei',sans-serif}header{background:#163f34;color:#fff;padding:22px max(5vw,24px)}header a{color:#d8f1e5;text-decoration:none;font-weight:600}header span{display:block;font-size:12px;letter-spacing:.16em;color:#aed3c1}main{max-width:1050px;margin:32px auto;padding:36px 48px;background:white;border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 35px #194f3010}h1{font-size:2em;line-height:1.3;margin:0 0 14px}h2{border-top:1px solid var(--line);padding-top:24px;margin-top:32px;font-size:1.4em}h3{margin-top:24px}a{color:var(--accent);overflow-wrap:anywhere}p,li{overflow-wrap:anywhere}table{border-collapse:collapse;width:100%;font-size:.93em}th,td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:top}th{background:#edf5ef} .table-wrap{overflow-x:auto}blockquote{margin:20px 0;padding:1px 18px;border-left:4px solid #91bda7;background:#f1f7f2;color:#415c4e}img{max-width:100%;height:auto}footer{max-width:1050px;margin:auto;padding:0 24px 32px;color:var(--muted);font-size:.85em}@media(max-width:600px){main{margin:12px;padding:24px 20px;border-radius:10px}header{padding:16px 20px}h1{font-size:1.65em}}@media print{body{background:white}main{box-shadow:none;border:0;margin:0;padding:0}header{background:white;color:black}header a{color:black}}</style></head><body><header><span>PERSONAL HEALTH RECORD</span><a href="../index.html">个人健康档案 / 首页</a></header><main><h1>健康档案 · 架构诊断与重构方案</h1>
+<blockquote>
+<p>只读分析产出，未改动任何代码或档案文件。分析对象：<code>server/health_server.py</code>、<code>assets/data.js</code>、<code>js/*</code>、<code>data/health.db</code>、<code>private_data/</code>、<code>Tools/*</code>。
+目标：① 诊断&quot;服务与数据&quot;耦合；② 提出 <code>private_data/</code> 去重方案；③ 给出按科室的&quot;病例(case)&quot;目录结构方案与落地步骤。</p>
+</blockquote>
+<hr>
+<h2>第一部分 · 服务与数据耦合诊断</h2>
+<p>结论先行：本项目存在<strong>三重数据轨</strong>——同一份检验/就诊信息同时被写在 <strong>①SQLite DB</strong>、<strong>②手写 <code>assets/data.js</code></strong>、<strong>③<code>private_data/健康档案/*.md</code></strong> 三处，且后端、前端、生成脚本又各自<strong>硬编码了中文主题名/目录结构/指标名</strong>。这是数据腐化、结论过期、迁移困难的总根源。以下逐点列出（文件:行号）。</p>
+<h3>1.1 后端硬编码（server/health_server.py）</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>位置</th>
+<th>硬编码内容</th>
+<th>风险</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>health_server.py:53-56</code></td>
+<td><code>DB_PATH=ROOT/&quot;data&quot;/&quot;health.db&quot;</code>、<code>IMG_DIR=ROOT/&quot;data&quot;/&quot;报告原件&quot;/&quot;files&quot;</code>、<code>ORIG_DIR=ROOT/&quot;data&quot;/&quot;报告原件&quot;</code>——<strong>把中文目录名&quot;报告原件&quot;写进代码</strong></td>
+<td>目录改名/迁移即 500；与 <code>data/&lt;影像主题&gt;/…</code>、<code>data/照片/</code> 等真实原件位置<strong>并不统一</strong>（见 1.4），原件服务只认&quot;报告原件&quot;，其它目录的图片扫不到</td>
+</tr>
+<tr>
+<td><code>health_server.py:67</code></td>
+<td><code>ORIG_EXTS</code> 扩展名白名单</td>
+<td>新增格式（如 .dcm 之外的影像）需改码</td>
+</tr>
+<tr>
+<td><code>health_server.py:109</code> <code>init_db</code></td>
+<td>建 19 张表（labs/reports/weights/body/todo/meta/allergy/family_history/surgery/visit/medication/vitals/symptom/diet_day/diet_week/sleep_log/issue_status/todo_item）</td>
+<td>表结构演进无迁移机制（<code>CREATE TABLE IF NOT EXISTS</code>，加列不会自动 ALTER）</td>
+</tr>
+<tr>
+<td><code>replace_labs</code> 等</td>
+<td>全部&quot;整表替换&quot;写模式：<code>DELETE FROM</code> + <code>executemany</code></td>
+<td>并发/半失败会清空整表；无法做增量审计</td>
+</tr>
+<tr>
+<td><code>health_server.py:940-946</code></td>
+<td>静态托管整个 <code>ROOT</code> 目录（有&quot;target 必须以 ROOT 开头&quot;的路径穿越校验）</td>
+<td>把 <code>data/health.db</code>、<code>server/.venv</code>、<code>private_data/</code> 全部暴露为可下载静态资源（PHI 泄露面）；ACL 冲突也源于此宽托管</td>
+</tr>
+<tr>
+<td><code>health_server.py:58</code></td>
+<td><code>backup_db</code> 每日快照到 <code>data/backups/health-YYYY-MM-DD.db</code> 保留 30 天</td>
+<td>备份与主库同盘同目录，磁盘损坏时一起丢；且 <code>health.db-wal/-shm</code> 存在说明有未 checkpoint 的写入</td>
+</tr>
+</tbody></table></div>
+<h3>1.2 前端硬编码（js/、assets/）</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>位置</th>
+<th>硬编码内容</th>
+<th>风险</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>前端静态档案</td>
+<td>曾包含个人资料、主题和文件路径</td>
+<td>仅保留字段、通用配置和空集合，个人记录由当前档案提供</td>
+</tr>
+</tbody></table></div>
+<p>| <code>app.core.js:58</code> | <code>CATS=[&#39;血常规&#39;,&#39;肝功能&#39;,&#39;肾功能&#39;,&#39;其他&#39;]</code> | 化验分类写死前端；DB 里 category 实际还有&quot;其他&quot;兜底桶，语义不一致 |
+| <code>app.core.js:59-64</code> | <code>PRESETS</code> 硬编码指标名（肾功能预设含肌酐/尿素/尿酸/eGFR 等） | 新增指标要改前端 |
+| 症状日记 | 部位选项写死 | 无法覆盖自定义部位 |
+| <code>app.core.js:430</code> | <code>PANELS</code> 面板名硬编码 | 视图增删需改码 |
+| 资料完整度与检验结论 | 排序和部分派生逻辑依赖固定主题 | 需允许自定义主题 |</p>
+<h3>1.3 生成脚本硬编码（Tools/）</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>位置</th>
+<th>硬编码内容</th>
+<th>风险</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>主题生成脚本</td>
+<td>旧版按固定文件清单渲染</td>
+<td>新增或重命名主题可能遗漏</td>
+</tr>
+<tr>
+<td>文档生成和迁移工具</td>
+<td>部分旧路径依赖主题名称</td>
+<td>主题改名可能导致链接失效</td>
+</tr>
+</tbody></table></div>
+<h3>1.4 DB 与磁盘的&quot;双轨/错位&quot;</h3>
+<ul>
+<li>原件可能散落在多个目录，需检查报告中的文件引用与实际存放位置是否一致。</li>
+</ul>
+<h3>1.5 重复记录的风险</h3>
+<p>检验结果、影像摘要和候诊清单若分别写入数据库、静态常量和 Markdown，更新其中一处后，其余副本可能过期。</p>
+<h3>1.6 耦合点清单小结与风险分级</h3>
+<p><strong>必须改（P0，直接影响数据正确性/安全）</strong></p>
+<ul>
+<li>结论三处手写（<code>data.js</code> + 总表手写行 + md）→ 用户看到过期/错误结论；</li>
+<li>后端宽静态托管整个 ROOT（PHI 泄露 + ACL 冲突根源）；</li>
+<li><code>visit</code>/<code>medication</code> 已有 md 内容却未入库（信息孤岛）。</li>
+</ul>
+<p><strong>应尽快改（P1）</strong></p>
+<ul>
+<li><code>data.js</code> 硬编码中文主题路径（重组即死链）；</li>
+<li>部分主题缺少派生逻辑；</li>
+<li>后端 <code>报告原件</code> 中文目录 vs 真实影像目录错位。</li>
+</ul>
+<p><strong>可规划改（P2）</strong></p>
+<ul>
+<li><code>CATS/PRESETS/SYMPTOM_PARTS/PRIORITY</code> 等前端常量；</li>
+<li>生成脚本主题清单；</li>
+<li>备份与主库同盘。</li>
+</ul>
+<hr>
+<h2>第二部分 · private_data/ 去重方案</h2>
+<h3>2.1 重复类型盘点</h3>
+<p>同一病例的症状记录、用药小记和复诊沟通可能散落在不同文件。合并前应按日期、来源与记录类型核对，区分重复转录与独立的纵向检查。</p>
+<h3>2.2 去重原则（单一事实源 SSOT）</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>信息类型</th>
+<th>唯一事实源（SSOT）</th>
+<th>其它载体角色</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>检验数值/异常</td>
+<td><strong>DB <code>labs</code></strong></td>
+<td>md/前端只读派生，不手写数值</td>
+</tr>
+<tr>
+<td>影像报告结论</td>
+<td><strong>DB <code>reports</code> + 原件文件</strong></td>
+<td>md 只写&quot;解读/对照&quot;，不重复抄报告全文三遍</td>
+</tr>
+<tr>
+<td>就诊事件</td>
+<td><strong>DB <code>visit</code></strong>（当前 0 行，应先补录）</td>
+<td>时间线/待填清单降级为&quot;视图&quot;或干脆取消</td>
+</tr>
+<tr>
+<td>症状主观描述</td>
+<td>对应 case 的 md 正文</td>
+<td>单一文件，不再拆两处</td>
+</tr>
+<tr>
+<td>体重/围度</td>
+<td><strong>DB <code>weights</code>/<code>body</code></strong></td>
+<td>减重.md 只写规则与复盘</td>
+</tr>
+<tr>
+<td>档案结构/模板</td>
+<td>case 模板文件</td>
+<td>空壳由模板+科室归位承载</td>
+</tr>
+</tbody></table></div>
+<h3>2.3 去重执行清单（不改文件的建议动作，供后续执行）</h3>
+<ol>
+<li>按病例归组，核对来源并保留原始附件。</li>
+<li>将重复结论改为由数据库派生的视图，保留独立的解释和复诊问题。</li>
+<li>为迁移后的相对链接运行检查。</li>
+</ol>
+<h2>第三部分 · 按科室的&quot;病例(case)&quot;目录结构方案</h2>
+<h3>3.1 映射规则</h3>
+<p>用科室、病例标识和中文显示名建立本地映射。真实病例清单留在私有目录。</p>
+<h3>3.2 建议目录结构</h3>
+<pre><code>private_data/
+├── cases/                              # 病例根（替代&quot;主题/&quot;，按科室聚合）
+│   └── &lt;department&gt;/
+│       └── &lt;case-id&gt;/
+│           ├── case.md
+│           └── reports/
+
+├── record/                             # 全档级（跨病例共享）
+│   ├── profile.md                      # 个人资料
+│   ├── visits-index.md                 # 就诊总览（改为 visit 表视图，不再手抄）
+│   ├── medications.md                  # 用药记录
+│   ├── problems-summary.md             # 健康问题总表（全部 AUTO 派生）
+│   └── labs/                           # 化验原文 txt 集中
+│       └── import-2026-*.txt
+│
+├── weight-loss/                         # 减重（独立领域，非&quot;病例&quot;）
+│   ├── plan.md / weekly-review.md / rules.md
+│   └── daily/ 2026-10.md
+│
+└── _meta/
+    ├── case-template.md                 # 统一病例模板（五段+科室元数据）
+    └── taxonomy.yaml                    # 科室↔case↔中文名↔源路径 映射配置（供脚本读取）
+</code></pre>
+<p><strong>关键设计点</strong></p>
+<ul>
+<li><strong>科室层（英文 slug）+ case 层</strong>：与 <code>app.core.js</code>、<code>data.js</code>、生成脚本解耦——它们<strong>只读 <code>taxonomy.yaml</code></strong>，不再硬编码中文主题名。</li>
+<li><strong>原件（影像 DICOM / 报告 jpg / 照片）仍留在 <code>data/</code></strong>（体积大、二进制），case 目录只放 <strong>md 解读与链接</strong>；后端 <code>ORIG_DIR</code> 改为&quot;按 <code>taxonomy.yaml</code> 挂多个原件根&quot;或统一迁到一个 <code>data/attachments/&lt;case-id&gt;/</code>，消除&quot;报告原件 vs &lt;影像主题&gt;/照片&quot;错位。</li>
+<li>同一科室下有多个问题时，可以分病例保存，并按需要建立关联。</li>
+</ul>
+<h3>3.3 落地步骤（可执行，分期）</h3>
+<p><strong>Step 0 · 备份与基线（P0 前置）</strong></p>
+<ol>
+<li><code>git add -A &amp;&amp; git commit</code>（<code>docs/tasks/002</code>）；<code>python server/health_server.py</code> 触发一次 <code>backup_db</code> 或手动 <code>sqlite3 .backup</code>，并把 <code>health.db</code> 复制到仓库外。</li>
+<li>停服务，确认 <code>health.db-wal/-shm</code> 已 checkpoint（否则复制库不完整）。</li>
+</ol>
+<p><strong>Step 1 · 建立映射配置（不改任何档案）</strong>
+3. 新建 <code>private_data/_meta/taxonomy.yaml</code>，把本地主题 → 科室/case/中文名列全（含空壳的&quot;待采集&quot;标记）。
+4. 新建 <code>case-template.md</code>（五段 + 科室/医院/医生/关联 visit/reports 字段）。</p>
+<p><strong>Step 2 · 数据先入库，再谈目录（把 md 独有信息迁进 DB）</strong>
+5. 核对待填清单，确认后录入就诊表。
+6. <code>用药记录.md</code> → <code>medication</code> 表；确认 <code>allergy/family_history/surgery</code> 是否要补（<code>docs/tasks/005</code>）。</p>
+<p><strong>Step 3 · 用脚本搬迁目录（避免手移触发 ACL 冲突）</strong>
+7. 写一个<strong>一次性迁移脚本</strong>（仿 <code>迁移修正链接.py</code>，但读 <code>taxonomy.yaml</code> 而非硬编码）：<code>本地移动</code> 每个主题文件到对应 case 路径，核对重复文件，缺少资料的病例保留空模板。
+8. 脚本自动重写 md 内相对链接（改用<strong>基于 taxonomy 的逻辑路径</strong>，不写死层级深度），并触发 <code>build-docs.cjs</code> 重生成 html、<code>检查文档链接.py</code> 验证 0 死链。</p>
+<p><strong>Step 4 · 解耦代码（让服务/前端读配置而非写死名字）</strong>
+9. 后端：<code>ORIG_DIR</code> 等改为读配置；缩窄静态托管范围（只托管 <code>assets/</code>、<code>js/</code>、<code>private_data/</code>，<strong>不再托管 <code>data/</code> 与 <code>server/</code></strong>）修 PHI 泄露+ACL；<code>init_db</code> 加轻量&quot;加列&quot;迁移。
+10. 前端：<code>data.js</code> 的 issues 改为&quot;只存 case 元信息 + 链接&quot;；数值/结论全部由 <code>/api/all</code> + <code>deriveLabIssue</code> 派生；<code>CATS/SYMPTOM_PARTS/PRIORITY</code> 改为从 taxonomy 读。
+11. 生成脚本：<code>生成主题档案.cjs:21-28</code>、<code>生成HTML档案.cjs:6</code>、<code>生成问题总表.cjs:11,124</code> 改为遍历 <code>taxonomy.yaml</code>。</p>
+<p><strong>Step 5 · 收尾与回归</strong>
+12. 跑 <code>build-docs.cjs</code> + <code>检查文档链接.py</code> + <code>e2e-*.js</code>（server/report/ocr/import）确认无回归。
+13. 补 P0 剩余项：<code>健康问题总表</code> 全 AUTO 派生、<code>visit/medication</code> 视图化时间线、<code>todo</code> 表填实（复诊待办不再只读）。
+14. 提交里程碑，写迁移说明到 <code>docs/HANDOFF.md</code>。</p>
+<h3>3.4 风险与注意（执行前必看）</h3>
+<ul>
+<li><p><strong>GUID/文件行号引用会失效</strong>：现有 md 里 <code>../../data/&lt;影像主题&gt;/…</code>、<code>../主题/示例主题/…</code> 等硬链接迁移后全断，必须用脚本统一重写并跑 <code>检查文档链接.py</code>。</p>
+</li>
+<li><p>同名文件合并前先核对时间和内容。缺少资料的病例保留待采集标记。</p>
+</li>
+<li><p><strong>ACL 冲突根因</strong>：宽托管整个 ROOT + 迁移时手移文件。<strong>用脚本（服务态或脚本态）而非人工资源管理器搬迁</strong>，且迁移前停服务。</p>
+</li>
+<li><p><strong>一次只迁一层</strong>：先 <code>data/</code> 原件不动，只迁 <code>private_data/*.md</code> 结构；二进制原件目录后置，避免大范围权限触碰。</p>
+</li>
+</ul>
+<hr>
+<h2>一句话总结</h2>
+<p>系统骨架完整，但<strong>同一事实写在 DB / data.js / md 三处，且三处都硬编码了中文主题名</strong>——这是&quot;结论过期 + 迁移困难 + ACL 冲突&quot;的共同病根。正确的破法是：<strong>先建 <code>taxonomy.yaml</code> 与患者级 <code>visit</code> 入库把单一事实源立起来，再用脚本按&quot;科室/case&quot;目录搬迁并让代码读配置而非写死名字</strong>，而不是逐个手工改名。</p>
+</main><footer>本地健康档案 · 请根据实际情况更新记录</footer></body></html>

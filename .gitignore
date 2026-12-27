@@ -1,0 +1,106 @@
+# =====================================================================
+#  健康档案 · 个人仓库
+#  原则：只把「代码 / 文档」纳入版本控制；个人健康数据 / 影像 / 依赖 一律不进 Git。
+#  采用「默认忽略全部 → 逐项放行」的白名单写法，避免隐私文件误入。
+#
+#  2026-11 目录调整后的结构：
+#    docs/   工程文档（.md + 生成的 .html），可进 Git
+#    private_data/  个人健康记录（病历/就诊/减重等），不进 Git（仅放行 _meta 结构配置）
+#    design/ 界面设计稿（工程产物），可进 Git
+#    data/   健康数据根：数据库、报告原件照片、影像、导出的 CSV，一律不进 Git
+#    assets/ server/ Tools/  应用与脚本
+# =====================================================================
+
+# --- 默认：忽略根目录下的所有条目 ---
+/*
+!/.gitignore
+
+# --- 应用代码 ---
+!/index.html
+!/assets/
+!/js/
+!/server/
+!/Tools/
+!/config/
+/config/*
+!/config/example.toml
+# 界面设计稿（工程产物，非个人健康数据，纳入版本库）
+!/design/
+/design/**/*.png
+# 技术栈升级：新前端 / 新后端（只纳代码，不纳依赖与产物）
+!/frontend/
+!/backend/
+
+# 依赖与缓存
+/server/.venv/
+/server/__pycache__/
+/Tools/影像分析/runtime/
+# 新前端 / 新后端的依赖与构建产物不纳 Git
+/frontend/node_modules/
+/frontend/dist/
+/frontend/*.tsbuildinfo
+/backend/.venv/
+/backend/__pycache__/
+/backend/pip-*/
+/backend/*.pem
+/backend/install*.log
+/backend/.testdb/
+/frontend/*.tsbuildinfo
+**/__pycache__/
+*.pyc
+
+# 第三方工具源码（按约定不纳入）
+/Tools/cloud-dicom-downloader/
+# 本机一次性报告同步脚本内嵌个人检查数据，保留在本地。
+/Tools/同步报告原件.py
+
+# --- 个人健康数据 / 诊断 / 检查记录：绝不进 Git（隐私）---
+# 已迁入 private_data/。注意：不能整目录 /private_data/ 忽略，
+# 否则 _meta（结构配置）无法越过被忽略的父目录放行。
+# 故改为放行目录骨架、忽略其中所有个人数据内容：
+!/private_data/
+/private_data/*
+# 放行结构配置与模板（不含个人数据，可入版本库）
+!/private_data/_meta/
+/private_data/_meta/*
+!/private_data/_meta/case-template.md
+!/private_data/_meta/taxonomy.example.yaml
+
+# --- 文档：docs/ 下只放行文本与页面 ---
+!/docs/
+# （历史遗留：若这些目录残留在 docs/ 下也不进 Git）
+/docs/健康档案/
+/docs/主题/
+/docs/减重记录/
+/docs/**/*.png
+/docs/**/*.jpg
+/docs/**/*.jpeg
+/docs/**/*.csv
+/docs/**/*.pdf
+/docs/**/*.doc
+/docs/**/*.docx
+
+# --- 数据：整目录不进 Git ---
+/data/
+
+# --- 根目录说明 ---
+!/README.md
+!/README.html
+!/GLOSSARY.md
+!/启动健康档案.bat
+!/启动本地档案.bat
+!/启动空白预览.bat
+
+# --- 杂项 ---
+*.pyc
+__pycache__/
+.DS_Store
+Thumbs.db
+*.log
+*.err
+*.out
+
+# playwright CLI 临时产物（测试脚本/截图，不入库）
+/.playwright-cli/
+/frontend/.playwright-cli/
+/backend/.playwright-cli/

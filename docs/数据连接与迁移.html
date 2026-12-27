@@ -1,0 +1,97 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>数据连接与迁移 · 个人健康档案</title><style>:root{color-scheme:light;--ink:#203831;--muted:#63746e;--accent:#276c59;--line:#dce7df}*{box-sizing:border-box}body{margin:0;background:#f3f7f2;color:var(--ink);font:16px/1.75 system-ui,'Microsoft YaHei',sans-serif}header{background:#163f34;color:#fff;padding:22px max(5vw,24px)}header a{color:#d8f1e5;text-decoration:none;font-weight:600}header span{display:block;font-size:12px;letter-spacing:.16em;color:#aed3c1}main{max-width:1050px;margin:32px auto;padding:36px 48px;background:white;border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 35px #194f3010}h1{font-size:2em;line-height:1.3;margin:0 0 14px}h2{border-top:1px solid var(--line);padding-top:24px;margin-top:32px;font-size:1.4em}h3{margin-top:24px}a{color:var(--accent);overflow-wrap:anywhere}p,li{overflow-wrap:anywhere}table{border-collapse:collapse;width:100%;font-size:.93em}th,td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:top}th{background:#edf5ef} .table-wrap{overflow-x:auto}blockquote{margin:20px 0;padding:1px 18px;border-left:4px solid #91bda7;background:#f1f7f2;color:#415c4e}img{max-width:100%;height:auto}footer{max-width:1050px;margin:auto;padding:0 24px 32px;color:var(--muted);font-size:.85em}@media(max-width:600px){main{margin:12px;padding:24px 20px;border-radius:10px}header{padding:16px 20px}h1{font-size:1.65em}}@media print{body{background:white}main{box-shadow:none;border:0;margin:0;padding:0}header{background:white;color:black}header a{color:black}}</style></head><body><header><span>PERSONAL HEALTH RECORD</span><a href="../index.html">个人健康档案 / 首页</a></header><main><h1>数据连接与迁移</h1>
+<h2>本地配置与部署配置</h2>
+<p>本机安装后端依赖并在 <code>frontend/</code> 运行 <code>npm run build</code> 后，双击「启动本地档案.bat」打开新版界面（18765）。启动器优先使用显式环境配置，未指定时读取 <code>config/local.toml</code>。双击「启动空白预览.bat」使用独立临时库（18766），忽略已有连接，退出后请勿依赖预览数据留存。</p>
+<p>将 <code>config/example.toml</code> 复制为 <code>config/local.toml</code>（Git 忽略），编辑其中的 <code>workspace.root</code>。数据库和各存储目录使用相对于数据根目录的路径。业务数据和模型凭据留在工程外。WorkBuddy 的配置文件也必须放在发布目录外。Python 3.10 需要安装 <code>tomli</code>。</p>
+<p>在工程目录打开 PowerShell。以下示例先指定配置，待连接已有库、初始化或迁移完成后再启动服务。</p>
+<pre><code class="language-powershell">$env:HEALTH_CONFIG = (Resolve-Path config/local.toml).Path
+</code></pre>
+<p>新版界面请按 <a href="../README.html">README</a> 分别启动后端和前端。旧版兼容入口为 <code>启动健康档案.bat</code>。启动器也接受相对的配置路径，以启动前的工作目录为基准。使用其他终端或进程时，让该进程继承同一个 <code>HEALTH_CONFIG</code>。配置错误时先修正 TOML。未配置时应用可以显示未连接页面。换用另一套数据时，先停服，再更新配置并重新启动。AI 设置与数据连接分别配置。</p>
+<h3>Windows 外部目录写入检查</h3>
+<p>如果出现权限错误或测试的临时目录落回工程内部，请先确认运行服务的 Python 能在工程外创建文件。以下命令从工程根目录执行。若系统 Python 与后端虚拟环境版本、架构一致，可用系统解释器复用已安装的项目依赖。以下设置只影响当前终端。</p>
+<pre><code class="language-powershell">$env:PYTHONPATH = (Resolve-Path backend/.venv/Lib/site-packages).Path
+$env:HEALTH_PYTHON = (Get-Command python.exe).Source
+python -c &quot;import tempfile, fastapi; print(tempfile.gettempdir())&quot;
+python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8001
+</code></pre>
+<p>应用不会在配置出错时自动更换数据目录。自动化测试应使用可写的工程外临时目录，并在运行前清除真实的 <code>HEALTH_CONFIG</code> 和 <code>HEALTH_DB_PATH</code>。</p>
+<h2>全新档案</h2>
+<p>如果已有旧库，直接走迁移流程。只有需要全新空档案时才执行初始化。</p>
+<pre><code class="language-powershell">python Tools/health_data.py init
+python Tools/health_data.py init --apply
+</code></pre>
+<p>第一条命令预检目标。第二条命令创建配置中的目录和 SQLite 应用表。如果数据库或它的 SQLite 伴随文件已存在，工具会退出。</p>
+<h2>复制旧档案</h2>
+<ol>
+<li>停止旧服务、新服务和导入脚本。保留一份独立备份，并先用临时合成数据或获授权的副本演练。</li>
+<li>将 <code>HEALTH_CONFIG</code> 指向新工作区。选一个与旧工程互不包含的新数据根目录，并预留足够空间存放文件及 SQLite 快照。</li>
+<li>用 <code>--source</code> 明确指定含有 <code>data/health.db</code> 的旧工程目录。先预检并审阅逐文件清单。确认后加 <code>--apply</code>。</li>
+</ol>
+<pre><code class="language-powershell">python Tools/health_data.py migrate --source &#39;D:\LegacyHealth&#39;
+python Tools/health_data.py migrate --source &#39;D:\LegacyHealth&#39; --apply
+python Tools/health_data.py verify --source &#39;D:\LegacyHealth&#39;
+</code></pre>
+<p>预检只检查路径、来源和冲突。执行时使用 SQLite backup API 制作主库、成员库与 SQLite 历史备份的快照，包括已提交到 WAL 的事务。工具逐份检查 SQLite 完整性，并校验复制后的文件。目标同名文件、链接或目录联接会导致退出，旧档案保留在原位。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>旧位置</th>
+<th>新位置</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>data/health.db</code></td>
+<td><code>database.path</code></td>
+</tr>
+<tr>
+<td><code>data/health_members/&lt;成员&gt;</code></td>
+<td>目标库旁的成员目录，保留成员 ID，附件和备份跟随服务布局</td>
+</tr>
+<tr>
+<td><code>private_data</code></td>
+<td><code>storage.documents</code></td>
+</tr>
+<tr>
+<td><code>data/报告原件</code></td>
+<td><code>storage.originals</code>，保留 <code>files/</code> 等子目录</td>
+</tr>
+<tr>
+<td><code>data/照片</code>、<code>data/影像</code></td>
+<td><code>storage.originals</code> 下的同名子目录</td>
+</tr>
+<tr>
+<td><code>data/diet-photos</code></td>
+<td>服务使用的默认成员饮食照片备用目录</td>
+</tr>
+<tr>
+<td><code>data/backups</code></td>
+<td><code>storage.backups</code></td>
+</tr>
+<tr>
+<td><code>data/exports</code>、<code>data/imports</code></td>
+<td><code>storage.exports</code>、<code>storage.imports</code></td>
+</tr>
+<tr>
+<td>小米导出包和报告录入包清单</td>
+<td><code>storage.imports</code> 下原有名称</td>
+</tr>
+<tr>
+<td>其他 <code>data/</code> 项</td>
+<td><code>storage.imports/legacy-data</code>，供人工核对和归档</td>
+</tr>
+</tbody></table></div>
+<p>数据库内已有的附件引用与文档内容按原样保留。手写文档里指向旧工程绝对路径的链接需要人工核对。旧目录中的配置和凭据可能随其他文件保存在归档中，切换前请检查这些文件并单独配置新服务的凭据。</p>
+<h2>核对、切换和回退</h2>
+<p>先保持停服运行 <code>verify</code>。它检查目标 SQLite 的完整性、表结构与逐行内容摘要，并对比附件和文档的 SHA-256。然后启动新服务，确认运行态显示正确的工作区，逐个成员检查关键记录、报告原件、饮食照片和备份。</p>
+<p>发生冲突时，保留已有目标文件并换用新的数据根目录重试。普通写入失败会清理该次创建的文件。进程被强制终止后，目标可能有未完成的副本和锁文件，应换用新目录重试。</p>
+<p>需要回退时，先停掉新服务，再按迁移前的启动方式打开旧档案，或将 <code>HEALTH_CONFIG</code> 改回已验证的上一份配置。先单独备份新工作区在切换后产生的记录，再决定是否要导入旧档案。保留旧源和迁移副本，直到验证完成。</p>
+<h2>独立工具</h2>
+<ul>
+<li><code>python Tools/import_xiaomi.py --dry-run</code> 校验 <code>imports/小米健康数据</code> 中的导出文件。加 <code>--src</code> 可显式指定导出目录。去掉 <code>--dry-run</code> 才导入，目标必须是已有工作区数据库。</li>
+<li><code>node Tools/生成录入包.cjs</code> 从配置的导入目录读取 <code>报告原件录入包清单.json</code>，按工作区的文档、原件目录取材，再写回导入目录。需要 Playwright 和 Chrome。</li>
+<li><code>node Tools/生成问题总表.cjs</code> 与 <code>node Tools/生成主题档案.cjs</code> 使用工作区数据库或文档目录。两者接受 <code>--check</code>。Node 工具与服务共用 Python 配置加载器，可用 <code>HEALTH_PYTHON</code> 显式选择解释器。</li>
+<li><code>node Tools/build-docs.cjs --out=&lt;暂存目录&gt;</code> 只构建工程文档。直接运行时也构建已配置的工作区文档，写回各自目录。</li>
+<li>文档构建工具需要 Node.js 和 <code>marked</code>。问题总表还需要支持 <code>node:sqlite</code> 的 Node.js。</li>
+<li><code>Tools/影像分析/</code> 下的脚本接受显式工作目录，可以指定外部工作区中当次影像处理的目录。</li>
+<li><code>python Tools/test-health-data.py</code> 用系统临时目录和合成样本验证初始化、配置优先级、WAL 迁移、冲突、核对和小米导入。</li>
+</ul>
+</main><footer>本地健康档案 · 请根据实际情况更新记录</footer></body></html>
