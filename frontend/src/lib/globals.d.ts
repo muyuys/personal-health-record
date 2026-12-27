@@ -8,6 +8,7 @@ export interface WindowMetricsRecord {
   note: string;
   createdAt: number;
   qualitative?: string;
+  comparator?: string;
   flag?: string;
   reportId?: string;
   source?: string;
@@ -49,6 +50,7 @@ export interface HealthMetricsGlobal {
 export interface ParsedLabRow {
   kind: string;
   date: string;
+  observedAt?: string;
   category: string;
   name: string;
   value: number | null;

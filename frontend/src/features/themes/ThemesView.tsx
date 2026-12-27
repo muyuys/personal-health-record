@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
+import { showWriteError } from '../../lib/writeFeedback';
 import { api } from '../../api/client';
 import { ARCHIVE } from '../../lib/archive';
 import type { TodoItem } from '../../api/types';
@@ -85,20 +86,42 @@ export function ThemesView({ go, initialId }: { go: (to: string) => void; initia
   const saveStatus = async () => {
     if (!cur) return;
     const next = { ...issueStatus, [cur.id]: { status: statusDraft.status, note: statusDraft.note, updatedAt: Date.now() } };
-    await api.putIssueStatus(next);
-    await reload();
-    setEditingStatus(false);
+    try {
+      await api.putIssueStatus(next, data?.snapshotVersion);
+      await reload();
+      setEditingStatus(false);
+    } catch (error) {
+      showWriteError(error);
+    }
   };
 
   const addTodo = async () => {
     if (!newTodo.trim()) return;
     const next: TodoItem[] = [...todos, { id: uid(), text: newTodo.trim(), groupName: '我新增的待办', meta: '', flag: '', createdAt: Date.now(), dueDate: '', followType: 'other' } as unknown as TodoItem];
-    await api.putTable('todos', next);
-    await reload();
-    setNewTodo('');
+    try {
+      await api.putTable('todos', next, data?.snapshotVersion);
+      await reload();
+      setNewTodo('');
+    } catch (error) {
+      showWriteError(error);
+    }
   };
-  const toggleTodo = async (id: string) => { await api.putState({ done: { ...done, [id]: !done[id] } }); await reload(); };
-  const delTodo = async (id: string) => { await api.putTable('todos', todos.filter((t) => t.id !== id)); await reload(); };
+  const toggleTodo = async (id: string) => {
+    try {
+      await api.putState({ weights: data?.weights, done: { ...done, [id]: !done[id] } }, data?.snapshotVersion);
+      await reload();
+    } catch (error) {
+      showWriteError(error);
+    }
+  };
+  const delTodo = async (id: string) => {
+    try {
+      await api.putTable('todos', todos.filter((t) => t.id !== id), data?.snapshotVersion);
+      await reload();
+    } catch (error) {
+      showWriteError(error);
+    }
+  };
 
   const openCount = todos.filter((t) => !done[t.id]).length;
 

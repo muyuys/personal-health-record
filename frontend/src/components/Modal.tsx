@@ -76,7 +76,7 @@ export function toast(msg: string): void {
   }
 }
 
-export function ModalProvider({ children }: { children: ReactNode }) {
+export function ModalProvider({ children, renderNotice }: { children: ReactNode; renderNotice?: (inModal: boolean) => ReactNode }) {
   const [state, setState] = useState<ModalState | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [toastState, setToastState] = useState<ToastState>({ msg: '', visible: false });
@@ -231,6 +231,7 @@ export function ModalProvider({ children }: { children: ReactNode }) {
   return (
     <Ctx.Provider value={{ openModal, closeModal, confirm: showConfirm, toast: showToast }}>
       {children}
+      {!state && renderNotice?.(false)}
       {state &&
         createPortal(
           <div className="modal-root" onClick={onOverlay}>
@@ -242,6 +243,7 @@ export function ModalProvider({ children }: { children: ReactNode }) {
               tabIndex={-1}
               onClick={(e) => e.stopPropagation()}
             >
+              {renderNotice?.(true)}
               {state.node}
             </div>
           </div>,

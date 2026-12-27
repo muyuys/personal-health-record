@@ -1,13 +1,14 @@
 // 日常健康 · 体重与饮食段（复刻旧 renderWeight / slImWeightHTML，js/app.views.body.js:331）。
 // 内层三 tab：体重 / 饮食 / 复盘。体重段含：最近记录摘要、体重趋势、身体围度、身体成分、
 // 记录明细（可编辑）、称重规则、当前计划（含减重进度）、两套口径说明。
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
 import { api } from '../../api/client';
 import { ARCHIVE } from '../../lib/archive';
-import type { BodyMeasure, Weight } from '../../api/types';
+import type { Weight } from '../../api/types';
+import { dailyMeasurements, type DisplayMeasurement } from './measurements';
 import { EChart, type EChartPoint } from '../../lib/EChart';
 import { DietSeg } from './DietSeg';
 import { WeekSeg } from './WeekSeg';
@@ -36,7 +37,7 @@ const INNER = [
   { k: 'review', label: '复盘' },
 ] as const;
 
-function weightList(ws: Weight[]): Weight[] {
+function weightList(ws: DisplayMeasurement<Weight>[]) {
   return ws.slice().sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
 }
 function morningSeries(ws: Weight[]) {
@@ -53,36 +54,18 @@ function morningSeries(ws: Weight[]) {
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
-/**
- * 旧版腰围记在体重记录里（weights.waist）。围度表建立后腰围只认 body，
- * 这里把残留值搬过去；id 用 'b-' + 体重 id，重复执行不会翻倍（老版 migrateWaistToBody）。
- */
-function migrateWaistToBody(weights: Weight[], body: BodyMeasure[]): { body: BodyMeasure[]; moved: number } {
-  const out = body.slice();
-  let moved = 0;
-  for (const w of weights) {
-    if (!finite(w.waist) || !(w.waist > 0)) continue;
-    if (out.some((b) => b.id === 'b-' + w.id || (b.date === w.date && finite(b.waist)))) continue;
-    out.push({
-      id: 'b-' + w.id, date: w.date, chest: null, waist: w.waist, hip: null,
-      note: '由旧体重记录里的腰围迁移', createdAt: Date.now(),
-    });
-    moved++;
-  }
-  return { body: out, moved };
-}
 
 interface Draft {
-  date: string; kg: string; tag: string; waist: string; note: string;
+  date: string; kg: string; tag: string; note: string;
   bodyFat: string; muscle: string; bmi: string; visceralFat: string; bmr: string; bone: string;
 }
 const emptyDraft = (): Draft => ({
-  date: today(), kg: '', tag: 'morning', waist: '', note: '',
+  date: today(), kg: '', tag: 'morning', note: '',
   bodyFat: '', muscle: '', bmi: '', visceralFat: '', bmr: '', bone: '',
 });
 const draftOf = (w: Weight): Draft => ({
   date: w.date, kg: finite(w.kg) ? String(w.kg) : '', tag: w.tag || 'morning',
-  waist: '', note: w.note || '',
+  note: w.note || '',
   bodyFat: finite(w.bodyFat) ? String(w.bodyFat) : '',
   muscle: finite(w.muscle) ? String(w.muscle) : '',
   bmi: finite(w.bmi) ? String(w.bmi) : '',
@@ -100,10 +83,9 @@ export function WeightSeg() {
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [msg, setMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const migrated = useRef(false);
 
   const ws = data?.weights ?? [];
-  const list = weightList(ws);
+  const list = weightList(dailyMeasurements(data).weights);
   const cur = list.length ? list[list.length - 1] : null;
 
   useEffect(() => {
@@ -144,14 +126,10 @@ export function WeightSeg() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inner]);
 
-  /**
-   * 写入体重。nextBody 传 undefined 表示本次不动围度表 ——
-   * 后端 replace_state 对 body 是「传了就整表替换」，传 [] 会清空围度。
-   */
-  const persist = async (nextWeights: Weight[], nextBody?: BodyMeasure[]) => {
+  const persist = async (nextWeights: Weight[]) => {
     setSaving(true);
     try {
-      await api.putState({ weights: nextWeights, done: data?.done ?? {}, body: nextBody });
+      await api.putState({ weights: nextWeights, done: data?.done ?? {} }, data?.snapshotVersion);
       await reload();
       return true;
     } catch (e) {
@@ -161,15 +139,6 @@ export function WeightSeg() {
       setSaving(false);
     }
   };
-
-  // 启动时把旧体重记录里的腰围搬进围度表（幂等，只在真有残留时写一次）
-  useEffect(() => {
-    if (migrated.current || !data) return;
-    migrated.current = true;
-    const { body: nextBody, moved } = migrateWaistToBody(data.weights ?? [], data.body ?? []);
-    if (moved > 0) void persist(data.weights ?? [], nextBody);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data]);
 
   const submit = async () => {
     const kg = parseFloat(draft.kg);
@@ -186,27 +155,15 @@ export function WeightSeg() {
 
     const rec: Weight = {
       id: editingId || uid(), date: draft.date, kg, tag: draft.tag,
-      waist: null, // 腰围只存 body.waist，不再往 weights 写
+      waist: ws.find((row) => row.id === editingId)?.waist ?? null,
       note: draft.note,
       bodyFat: metrics.bodyFat, muscle: metrics.muscle, bmi: metrics.bmi,
       visceralFat: metrics.visceralFat, bmr: metrics.bmr, bone: metrics.bone,
     };
     const nextWeights = editingId ? ws.map((w) => (w.id === editingId ? rec : w)) : [...ws, rec];
 
-    // 体重表单里填的腰围 → 补进当天那一组围度（老版 upsertBody 语义）
-    let nextBody: BodyMeasure[] | undefined;
-    const waistRaw = draft.waist.trim();
-    if (waistRaw !== '') {
-      const waist = Number(waistRaw);
-      if (!Number.isFinite(waist) || waist <= 1 || waist > 300) { setMsg('腰围请填 1–300 之间的厘米数'); return; }
-      const body = data?.body ?? [];
-      const same = bodyOf(body, draft.date);
-      nextBody = same
-        ? body.map((b) => (b.id === same.id ? { ...b, waist } : b))
-        : [...body, { id: uid().replace(/^w/, 'b'), date: draft.date, chest: null, waist, hip: null, note: '', createdAt: Date.now() } as BodyMeasure];
-    }
 
-    if (await persist(nextWeights, nextBody)) {
+    if (await persist(nextWeights)) {
       setEditingId(null);
       setDraft(emptyDraft());
       setMsg(null);
@@ -258,7 +215,7 @@ export function WeightSeg() {
 function WeightBody({
   list, cur, data, editingId, setEditingId, draft, setDraft, msg, setMsg, saving, submit, delWeight,
 }: {
-  list: Weight[];
+  list: DisplayMeasurement<Weight>[];
   cur: Weight | null;
   data: NonNullable<ReturnType<typeof useStore>['data']> | null;
   editingId: string | null;
@@ -271,8 +228,8 @@ function WeightBody({
   submit: () => Promise<void>;
   delWeight: (id: string) => Promise<void>;
 }) {
-  const body = data?.body ?? [];
-  const mSeries = morningSeries(data?.weights ?? []);
+  const body = dailyMeasurements(data).body;
+  const mSeries = morningSeries(list);
   const bl = mSeries.length >= 7
     ? { ok: true, kg: mSeries.slice(-7).reduce((s, x) => s + x.kg, 0) / 7, days: mSeries.length, need: 0 }
     : { ok: false, kg: null as number | null, days: mSeries.length, need: 7 - mSeries.length };
@@ -358,7 +315,6 @@ function WeightBody({
                 <option value="morning">晨重</option><option value="device">设备测量</option><option value="reported">自报</option><option value="other">其他时段</option>
               </select>
             </label>
-            <label className="field"><span>腰围 (cm)</span><input type="number" step="0.1" value={draft.waist} placeholder="补进当天围度，可留空" onChange={(e) => setDraft((d) => ({ ...d, waist: e.target.value }))} /></label>
             <label className="field wide"><span>备注</span><input value={draft.note} onChange={(e) => setDraft((d) => ({ ...d, note: e.target.value }))} /></label>
           </div>
           <p className="hint" style={{ margin: '12px 0 6px' }}>身体成分（体脂秤，可全部留空）：</p>
@@ -477,8 +433,10 @@ function WeightBody({
                         <td>{b && finite(b.waist) ? `${b.waist} cm` : '—'}</td>
                         <td style={{ color: 'var(--ink-4)', fontSize: 10.5 }}>{w.note || '—'}</td>
                         <td className="act">
-                          <button type="button" onClick={() => { setEditingId(w.id); setDraft(draftOf(w)); setMsg(null); }}>编辑</button>
-                          <button className="danger" type="button" onClick={() => void delWeight(w.id)}>删除</button>
+                          {w.measurementSource || <>
+                            <button type="button" onClick={() => { setEditingId(w.id); setDraft(draftOf(w)); setMsg(null); }}>编辑</button>
+                            <button className="danger" type="button" onClick={() => void delWeight(w.id)}>删除</button>
+                          </>}
                         </td>
                       </tr>
                     );

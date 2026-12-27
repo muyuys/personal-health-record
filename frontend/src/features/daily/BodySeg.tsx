@@ -2,15 +2,16 @@
 //
 // 约定（不可违反）：
 //   - 围度是独立记录（body 表），与体重记录不合并、不互相换算，只做「同日关联展示」。
-//   - 腰围只有一份：只存 body.waist。weights.waist 是旧字段，由 migrateWaistToBody 幂等搬过来。
+//   - 新录入的腰围存于 body.waist，历史值按原记录展示。
 //   - 围度没有参考区间，只做本人前后对比，绝不给「正常 / 异常」。
-//   - 三项都可空但至少填一项；新增时同日已有记录则补进那一组，编辑时留空表示清掉这一项。
+//   - 三项都可空但至少填一项，编辑时留空表示清掉该项。
 import { useState } from 'react';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
 import { api } from '../../api/client';
 import { EChart, type EChartSeries } from '../../lib/EChart';
 import type { BodyMeasure, Weight } from '../../api/types';
+import { dailyMeasurements } from './measurements';
 
 const todayISO = () => new Date().toISOString().slice(0, 10);
 const uid = () => 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -26,7 +27,7 @@ export const BODY_FIELDS = [
 ];
 type BodyKey = (typeof BODY_FIELDS)[number]['k'];
 
-export function bodyList(list: BodyMeasure[]): BodyMeasure[] {
+export function bodyList<T extends BodyMeasure>(list: T[]): T[] {
   return list.slice().sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0));
 }
 /** 同一天可能有多条，取最后一条（老版 bodyOf 语义）。 */
@@ -53,14 +54,15 @@ export function BodySeg() {
   const [msg, setMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const list = bodyList(body);
+  const measurements = dailyMeasurements(data);
+  const list = bodyList(measurements.body);
 
   // 写入 body 必须同时带上 weights/done —— 后端 replace_state 是整表替换，漏传会清空。
   // body 必须传真实数组（传 [] 会 DELETE FROM body），没有改动时传 undefined 不碰这张表。
   const persist = async (nextBody: BodyMeasure[] | undefined) => {
     setSaving(true);
     try {
-      await api.putState({ weights, done: data?.done ?? {}, body: nextBody });
+      await api.putState({ weights, done: data?.done ?? {}, body: nextBody }, data?.snapshotVersion);
       await reload();
       return true;
     } catch (e) {
@@ -105,11 +107,7 @@ export function BodySeg() {
         ? { ...b, date: draft.date, chest: null, waist: null, hip: null, ...vals, note }
         : b));
     } else {
-      const cur = bodyOf(body, draft.date);
-      next = cur
-        // 新增且同日已有记录：补进当天那一组，不多出一条；备注留空时保留原备注
-        ? body.map((b) => (b.id === cur.id ? { ...b, ...vals, note: note || b.note } : b))
-        : [...body, { id: uid(), date: draft.date, chest: null, waist: null, hip: null, ...vals, note, createdAt: Date.now() } as BodyMeasure];
+      next = [...body, { id: uid(), date: draft.date, chest: null, waist: null, hip: null, ...vals, note, createdAt: Date.now() }];
     }
     if (await persist(next)) { setEditing(null); setMsg(null); }
   };
@@ -171,7 +169,7 @@ export function BodySeg() {
             ))}
             <label className="field wide"><span>备注</span><input maxLength={120} value={draft.note} placeholder="如量尺位置、衣着、测量时间" onChange={(e) => setDraft((d) => ({ ...d, note: e.target.value }))} /></label>
           </div>
-          <p className="hint" style={{ marginTop: 10 }}>三项都可以不填，但至少填一项。同一天再记会更新当天那一组，不会多出一条；编辑时留空表示清掉这一项。</p>
+          <p className="hint" style={{ marginTop: 10 }}>至少填写一项。同日复测可另记一条，修改旧结果请选对应记录的「编辑」。</p>
           {msg && <p className="hint" style={{ color: 'var(--st-danger-fg)', margin: '6px 0 0' }} role="alert">{msg}</p>}
           <div className="form-actions">
             <button className="btn btn-primary" type="button" disabled={saving} onClick={() => void submit()}>{saving ? '保存中…' : editing ? '保存修改' : '保存围度'}</button>
@@ -208,8 +206,10 @@ export function BodySeg() {
                       <td className="ref" style={{ textAlign: 'left' }}>{w && finite(w.kg) ? `${num(w.kg)} kg` : '—'}</td>
                       <td style={{ color: 'var(--muted)', fontSize: 10.5 }}>{b.note || '—'}</td>
                       <td className="act">
-                        <button type="button" onClick={() => openEdit(b)}>编辑</button>
-                        <button className="danger" type="button" onClick={() => void del(b)}>删除</button>
+                        {b.measurementSource || <>
+                          <button type="button" onClick={() => openEdit(b)}>编辑</button>
+                          <button className="danger" type="button" onClick={() => void del(b)}>删除</button>
+                        </>}
                       </td>
                     </tr>
                   );

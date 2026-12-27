@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
+import { showWriteError } from '../../lib/writeFeedback';
 import { RecCard } from '../records/RecCard';
 import { homeRecent, type RecEvent } from '../records/recordsEvents';
 import { TodoRow } from '../common/TodoRow';
@@ -17,7 +18,7 @@ import type { Allergy } from '../../api/types';
 
 export function HomeView({ go }: { go: (to: string) => void }) {
   const { setHead } = useHead();
-  const { data, loading, error, reload, setData } = useStore();
+  const { data, loading, error, reload } = useStore();
   const openReport = useReportModal();
   const openMed = useMedModal();
   const openRecordPicker = useRecordPickerModal(go, () => void reload());
@@ -94,11 +95,11 @@ export function HomeView({ go }: { go: (to: string) => void }) {
 
   const toggleTodo = async (id: string) => {
     const done = { ...data.done, [id]: !data.done[id] };
-    setData((prev) => ({ ...prev, done }));
     try {
-      await api.putState({ done });
-    } catch {
-      void reload();
+      await api.putState({ weights: data.weights, done }, data.snapshotVersion);
+      await reload();
+    } catch (error) {
+      showWriteError(error);
     }
   };
 

@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { Icon } from '../../components/icons';
 import { useModal } from '../../components/Modal';
 import { useStore } from '../../store/useStore';
+import { showWriteError } from '../../lib/writeFeedback';
 import { api } from '../../api/client';
 import type { Medication } from '../../api/types';
 
@@ -84,10 +85,12 @@ function MedModalBody({ mode, med, presetVisitId, onSaved, onDeleted, close }: O
       } else {
         next = [...meds, { ...draft, id: uid(), createdAt: Date.now() } as unknown as Medication];
       }
-      await api.putHistory({ medications: next });
+      await api.putHistory({ medications: next }, data?.snapshotVersion);
       await reload();
       onSaved?.();
       close();
+    } catch (error) {
+      showWriteError(error);
     } finally {
       setSaving(false);
     }
@@ -96,10 +99,14 @@ function MedModalBody({ mode, med, presetVisitId, onSaved, onDeleted, close }: O
   const del = async () => {
     if (!med) return;
     if (!window.confirm('删除这条用药记录？')) return;
-    await api.putHistory({ medications: meds.filter((m) => m.id !== med.id) });
-    await reload();
-    onDeleted?.();
-    close();
+    try {
+      await api.putHistory({ medications: meds.filter((m) => m.id !== med.id) }, data?.snapshotVersion);
+      await reload();
+      onDeleted?.();
+      close();
+    } catch (error) {
+      showWriteError(error);
+    }
   };
 
   const set = <K extends keyof Draft>(k: K, v: Draft[K]) => setDraft((d) => ({ ...d, [k]: v }));

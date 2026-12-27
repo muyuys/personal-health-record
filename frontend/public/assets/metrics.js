@@ -39,7 +39,7 @@ var HealthMetrics = (() => {
       (data[kind] || []).forEach(row => definitions.forEach(([field, label, unit]) => {
         const detail = field === 'glucose' ? ({ fasting: '空腹', post2h: '餐后 2 小时', random: '随机 / 其他' }[row.glucoseTag] || text(row.glucoseTag) || '测量条件未记录') : '';
         add(JSON.stringify([kind, field, detail]), { kind, label, unit, category: categories[kind], detail },
-          row, row[field], { source: categories[kind] + (detail ? ' · ' + detail : '') });
+          row, row[field], { source: row.measurementSource || categories[kind] + (detail ? ' · ' + detail : '') });
       }));
     }
     return [...groups.values()].map(group => {
@@ -52,7 +52,7 @@ var HealthMetrics = (() => {
     return records.filter(r => (!from || r.date >= from) && (!to || r.date <= to));
   }
   function summary(records) {
-    const numeric = records.filter(r => finite(r.value));
+    const numeric = records.filter(r => finite(r.value) && (!r.comparator || r.comparator === '='));
     const latest = records.at(-1) || null;
     const values = numeric.map(r => r.value);
     const previous = numeric.at(-2);

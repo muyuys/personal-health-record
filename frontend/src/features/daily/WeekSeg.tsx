@@ -1,6 +1,7 @@
 // 日常健康 · 体重与饮食 · 复盘段（周复盘）。复刻旧 slImWeekHTML / 周复盘表单意图。
 import { useState } from 'react';
 import { useStore } from '../../store/useStore';
+import { showWriteError } from '../../lib/writeFeedback';
 import { api } from '../../api/client';
 import type { DietWeek } from '../../api/types';
 
@@ -29,16 +30,22 @@ export function WeekSeg() {
       const existing = !form.id ? weeks.find((w) => w.weekStart === rec.weekStart) : null;
       if (existing) next = (data?.dietWeeks ?? []).map((w) => (w.id === existing.id ? { ...rec, id: existing.id, createdAt: existing.createdAt } : w));
       else next = [...(data?.dietWeeks ?? []), rec];
-      await api.putTable('diet-weeks', next);
+      await api.putTable('diet-weeks', next, data?.snapshotVersion);
       await reload();
       setForm(null);
+    } catch (error) {
+      showWriteError(error);
     } finally {
       setSaving(false);
     }
   };
   const del = async (id: string) => {
-    await api.putTable('diet-weeks', (data?.dietWeeks ?? []).filter((w) => w.id !== id));
-    await reload();
+    try {
+      await api.putTable('diet-weeks', (data?.dietWeeks ?? []).filter((w) => w.id !== id), data?.snapshotVersion);
+      await reload();
+    } catch (error) {
+      showWriteError(error);
+    }
   };
 
   const text = (label: string, key: keyof DietWeek, wide = true) => (

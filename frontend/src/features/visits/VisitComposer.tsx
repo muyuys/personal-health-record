@@ -34,6 +34,7 @@ const empty = (date?: string, visitType?: string): Draft => ({
 });
 
 interface File1 {
+  id: string;
   name: string;
   dataUrl: string;
 }
@@ -121,7 +122,8 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
     for (const f of Array.from(list)) {
       try {
         const dataUrl = await shrinkImage(f);
-        setFiles((prev) => [...prev, { name: f.name || '资料', dataUrl }]);
+        const id = 'rep' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+        setFiles((prev) => [...prev, { id, name: f.name || '资料', dataUrl }]);
       } catch {
         /* 读不出就跳过 */
       }
@@ -144,7 +146,9 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
       if (files.length) {
         const nextReports: Report[] = [...reports];
         for (const f of files) {
-          const id = 'rep' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+          const id = f.id;
+          mergedIds.add(id);
+          if (reports.some((report) => report.id === id)) continue;
           nextReports.push({
             id,
             date: draft.date || '',
@@ -156,9 +160,10 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
             file: f.dataUrl,
             createdAt: Date.now(),
           });
-          mergedIds.add(id);
         }
-        await api.putTable('reports', nextReports);
+        if (nextReports.length !== reports.length) {
+          await api.putTable('reports', nextReports, store.data?.snapshotVersion);
+        }
       }
       const reportIds = Array.from(mergedIds);
       const payload = { ...draft, reportIds, reportId: reportIds[0] || '' };

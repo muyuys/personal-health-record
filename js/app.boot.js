@@ -562,7 +562,7 @@ document.addEventListener('click', e => {
         break;
       }
       imp.err = '';
-      applyParsed(LabParse.text(imp.raw, { date: imp.date }));
+      applyParsed(parseLegacyLabImport(imp.raw, false, imp.date));
       break;
     }
     case 'imp-file-csv':
@@ -655,7 +655,6 @@ function editWeight(w) {
           <option value="other" ${w.tag === 'other' ? 'selected' : ''}>其他时段</option>
           <option value="reported" ${w.tag === 'reported' ? 'selected' : ''}>自报</option>
         </select></div>
-        <div class="field"><label>腰围 cm</label><input type="number" step="0.1" name="waist" value="${bodyOf(w.date)?.waist ?? ''}" placeholder="可空，记入围度"></div>
         ${weightMetricInputsHTML(w)}
         <div class="field wide"><label>备注</label><input name="note" value="${esc(w.note || '')}" maxlength="120"></div>
       </div>
@@ -670,15 +669,12 @@ function editWeight(w) {
     const fd = new FormData(e.target);
     const kg = Number(fd.get('kg'));
     if (!Number.isFinite(kg) || kg <= 20 || kg > 300) { toast('体重填写有误'); return; }
-    const waist = fd.get('waist') === '' ? null : Number(fd.get('waist'));
     const date = fd.get('date');
     state.weights = state.weights.map(x => x.id === w.id ? {
       ...x, date, kg, tag: fd.get('tag'),
-      waist: null, note: String(fd.get('note') || '').trim(),
+      note: String(fd.get('note') || '').trim(),
       ...readWeightMetrics(fd)
     } : x);
-    // 围度是独立的一组测量，改体重日期不会搬动已有的围度；只把这里填的腰围补进去
-    if (Number.isFinite(waist) && waist > 0) upsertBody(date, { waist });
     persistState(); closeModal(); renderWeight(); toast('已保存');
   });
 }
@@ -1238,8 +1234,8 @@ $('#importFile').addEventListener('change', async e => {
     const s = $('#impSource'); if (s) imp.source = s.value.trim();
     try {
       const txt = await f.text();
-      const res = LabParse.csv(txt, { date: imp.date });
-      applyParsed(res.error ? LabParse.text(txt, { date: imp.date }) : res);
+      const res = parseLegacyLabImport(txt, true, imp.date);
+      applyParsed(res.error || !res.rows.length ? parseLegacyLabImport(txt, false, imp.date) : res);
     } catch (err) {
       imp.err = '文件读取失败，请确认是可读的 CSV 文本文件';
       imp.parsed = false;
@@ -1420,7 +1416,6 @@ window.addEventListener('pageshow', event => {
       return;
     }
   }
-  if (migrateWaistToBody()) persistState();
   buildNav();
   appReady = true;
   route();

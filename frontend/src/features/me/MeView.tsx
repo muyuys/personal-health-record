@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
+import { showWriteError } from '../../lib/writeFeedback';
 import { api } from '../../api/client';
 import { getCapabilities, getWorkspace } from '../../api/runtime';
 import { ARCHIVE } from '../../lib/archive';
@@ -294,9 +295,11 @@ export function MeView({ go }: { go: (to: string) => void }) {
     setSaving(true);
     try {
       const next = { ...ov, [k]: val };
-      await api.putState({ weights, done: data?.done ?? {}, profileOverrides: next });
+      await api.putState({ weights, done: data?.done ?? {}, profileOverrides: next }, data?.snapshotVersion);
       await reload();
       setEditKey(null);
+    } catch (error) {
+      showWriteError(error);
     } finally { setSaving(false); }
   };
 
@@ -304,21 +307,27 @@ export function MeView({ go }: { go: (to: string) => void }) {
     setSaving(true);
     try {
       if (addKind === 'allergy') {
-        await api.putHistory({ allergies: [...allergies, { id: uid('alg-'), name: histDraft.name || '', category: histDraft.category || '', severity: histDraft.severity || '', reaction: histDraft.reaction || '', note: '', createdAt: Date.now() }] });
+        await api.putHistory({ allergies: [...allergies, { id: uid('alg-'), name: histDraft.name || '', category: histDraft.category || '', severity: histDraft.severity || '', reaction: histDraft.reaction || '', note: '', createdAt: Date.now() }] }, data?.snapshotVersion);
       } else if (addKind === 'family') {
-        await api.putHistory({ familyHistory: [...family, { id: uid('fam-'), relation: histDraft.relation || '', condition: histDraft.condition || '', note: histDraft.note || '', createdAt: Date.now() }] });
+        await api.putHistory({ familyHistory: [...family, { id: uid('fam-'), relation: histDraft.relation || '', condition: histDraft.condition || '', note: histDraft.note || '', createdAt: Date.now() }] }, data?.snapshotVersion);
       } else if (addKind === 'surgery') {
-        await api.putHistory({ surgeries: [...surgeries, { id: uid('sur-'), date: histDraft.date || '', name: histDraft.name2 || '', hospital: histDraft.hospital || '', note: histDraft.note || '', createdAt: Date.now() }] });
+        await api.putHistory({ surgeries: [...surgeries, { id: uid('sur-'), date: histDraft.date || '', name: histDraft.name2 || '', hospital: histDraft.hospital || '', note: histDraft.note || '', createdAt: Date.now() }] }, data?.snapshotVersion);
       }
       await reload();
       setAddKind(''); setHistDraft({});
+    } catch (error) {
+      showWriteError(error);
     } finally { setSaving(false); }
   };
   const delHist = async (kind: 'allergy' | 'family' | 'surgery', id: string) => {
-    if (kind === 'allergy') await api.putHistory({ allergies: allergies.filter((a: any) => a.id !== id) });
-    else if (kind === 'family') await api.putHistory({ familyHistory: family.filter((f: any) => f.id !== id) });
-    else await api.putHistory({ surgeries: surgeries.filter((s: any) => s.id !== id) });
-    await reload();
+    try {
+      if (kind === 'allergy') await api.putHistory({ allergies: allergies.filter((a: any) => a.id !== id) }, data?.snapshotVersion);
+      else if (kind === 'family') await api.putHistory({ familyHistory: family.filter((f: any) => f.id !== id) }, data?.snapshotVersion);
+      else await api.putHistory({ surgeries: surgeries.filter((s: any) => s.id !== id) }, data?.snapshotVersion);
+      await reload();
+    } catch (error) {
+      showWriteError(error);
+    }
   };
 
   const fileRef = useMemo(() => ({ current: null as HTMLInputElement | null }), []);

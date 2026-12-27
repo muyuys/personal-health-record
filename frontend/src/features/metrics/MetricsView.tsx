@@ -10,6 +10,7 @@ import { api } from '../../api/client';
 import { EChart } from '../../lib/EChart';
 import { useImportModal } from './ImportModal';
 import { collectLabsStd, type StdGroup } from './labsStd';
+import { dailyMeasurements } from '../daily/measurements';
 import type { WindowMetricGroup, WindowMetricsRecord } from '../../lib/globals.d';
 
 const PAGE = 20;
@@ -18,6 +19,9 @@ const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${pad(
 
 function metricNumber(v: number | null | undefined): string {
   return v === null || v === undefined || !Number.isFinite(v) ? '—' : String(Number(Number(v).toPrecision(10)));
+}
+function metricResult(row: WindowMetricsRecord): string {
+  return row.value === null ? row.qualitative || '—' : (row.comparator || '') + metricNumber(row.value);
 }
 function rangeText(row: WindowMetricsRecord): string {
   if (row.low === null && row.high === null) return '未记录';
@@ -77,10 +81,9 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
 
   const groups = useMemo<WindowMetricGroup[]>(() => {
     if (!data || !HM) return [];
-    const all = HM.collect(data as unknown as Record<string, unknown>);
-    const nonLab = all.filter((g) => g.kind !== 'labs');
+    const nonLab = HM.collect(dailyMeasurements(data));
     // 检验指标改用「标准指标」聚合（跨单位/方法按基准单位对齐）
-    const labStd = collectLabsStd((data as any).labs ?? [], (data as any).reports ?? []) as WindowMetricGroup[];
+    const labStd = collectLabsStd(data.labs, data.reports);
     return [...labStd, ...nonLab].sort(
       (a, b) => (a.kind === 'labs' ? 0 : 1) - (b.kind === 'labs' ? 0 : 1) ||
         b.records.length - a.records.length || a.label.localeCompare(b.label, 'zh'),
@@ -299,7 +302,7 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
                       </small>
                     </span>
                     <span className="metric-index-value" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                      {lastRec.value === null ? (lastRec.qualitative || '—') : metricNumber(lastRec.value)}
+                      {metricResult(lastRec)}
                       <small style={{ display: 'block', color: 'var(--ink-4)', fontSize: 11 }}>{g.records.length} 条</small>
                     </span>
                   </button>
@@ -359,7 +362,7 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
             <div>
               <span>最近结果{stats.latest ? `　${stats.latest.date}` : ''}</span>
               <strong>
-                {stats.latest ? (stats.latest.value === null ? (stats.latest.qualitative || '—') : metricNumber(stats.latest.value)) : '—'}
+                {stats.latest ? metricResult(stats.latest) : '—'}
                 {stats.latest && stats.latest.value !== null && selected.unit ? <small className="metric-unit">{selected.unit}</small> : null}
               </strong>
             </div>
@@ -419,16 +422,17 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
             <thead><tr><th>日期</th><th>结果{selected.unit ? `（${selected.unit}）` : ''}</th><th>参考范围</th><th>来源 / 备注</th></tr></thead>
             <tbody>
               {pageRows.map((row) => {
-                const hi = row.flag === 'H' || (row.value !== null && row.high !== null && row.value > row.high);
-                const lo = row.flag === 'L' || (row.value !== null && row.low !== null && row.value < row.low);
+                const exact = !row.comparator || row.comparator === '=';
+                const hi = row.flag === 'H' || (exact && row.value !== null && row.high !== null && row.value > row.high);
+                const lo = row.flag === 'L' || (exact && row.value !== null && row.low !== null && row.value < row.low);
                 const sr = row as unknown as StdGroup['records'][number];
                 return (
                   <tr key={row.id}>
                     <td className="date">{row.date}</td>
                     <td className={'metric-result' + (hi || lo ? ' is-flagged' : '')} style={hi || lo ? { color: '#B4553F', fontWeight: 600 } : undefined}>
-                      {row.value === null ? (row.qualitative || '—') : metricNumber(row.value)}{hi ? ' ↑' : lo ? ' ↓' : ''}
+                      {metricResult(row)}{hi ? ' ↑' : lo ? ' ↓' : ''}
                       {sr.converted && sr.rawValue !== null && sr.rawValue !== undefined ? (
-                        <small style={{ display: 'block', color: 'var(--ink-4)', fontSize: 11 }}>原始 {metricNumber(sr.rawValue)} {sr.rawUnit}</small>
+                        <small style={{ display: 'block', color: 'var(--ink-4)', fontSize: 11 }}>原始 {row.comparator}{metricNumber(sr.rawValue)} {sr.rawUnit}</small>
                       ) : null}
                     </td>
                     <td data-label="参考范围">{rangeText(row)}</td>

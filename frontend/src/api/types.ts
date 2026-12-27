@@ -30,7 +30,10 @@ export interface Report {
   createdAt?: number;
 }
 
+export type Comparator = '' | '<' | '<=' | '>' | '>=' | '=';
+
 export interface Lab {
+  [key: string]: unknown;
   id: string;
   date: string;
   category: string;
@@ -44,6 +47,12 @@ export interface Lab {
   source: string;
   note: string;
   reportId: string;
+  comparator?: Comparator;
+  observedAt?: string;
+  context?: unknown;
+  metricId?: string;
+  sourceId?: string;
+  batchId?: string;
   // —— 后端读取时派生的「标准化」字段（只读，便于跨单位/跨方法对齐趋势）——
   analyteId?: string;        // 命中的标准指标 id，空=未映射
   stdName?: string;          // 标准指标名
@@ -246,6 +255,7 @@ export interface ExportStatus {
 
 /** GET /api/all 全量快照 */
 export interface Snapshot {
+  snapshotVersion?: string;
   labs: Lab[];
   reports: Report[];
   weights: Weight[];

@@ -18,8 +18,19 @@ function metricRangeText(row) {
   if (row.low === null && row.high === null) return '未记录';
   return `${row.low === null ? '—' : metricNumber(row.low)} – ${row.high === null ? '—' : metricNumber(row.high)}`;
 }
+function metricResultText(row) {
+  return row.value === null ? row.qualitative || '—' : (row.comparator || '') + metricNumber(row.value);
+}
 function renderMetrics() {
-  const groups = HealthMetrics.collect({ labs, reports, weights: state.weights, body: state.body, vitals, sleepLogs });
+  const measurements = dailyMeasurementRows();
+  const groups = HealthMetrics.collect({ labs, reports, ...measurements });
+  const labById = new Map(labs.map(row => [row.id, row]));
+  const historicSources = new Map(Object.values(measurements).flat()
+    .filter(row => row.measurementSource).map(row => [row.id, row.measurementSource]));
+  groups.forEach(group => group.records.forEach(row => {
+    if (group.kind === 'labs') row.comparator = labComparator(labById.get(row.id));
+    else row.source = historicSources.get(row.id) || row.source;
+  }));
   const query = hashQuery();
   const requested = query.get('key');
   const selected = requested ? groups.find(group => group.key === requested) : groups[0];
@@ -28,7 +39,11 @@ function renderMetrics() {
   const from = HealthMetrics.dateOK(query.get('from')) ? query.get('from') : '';
   const to = HealthMetrics.dateOK(query.get('to')) ? query.get('to') : '';
   const records = selected ? HealthMetrics.filter(selected.records, from, to) : [];
-  const stats = HealthMetrics.summary(records);
+  const measured = records.filter(row => !row.comparator || row.comparator === '=');
+  const stats = HealthMetrics.summary(measured);
+  if (measured.at(-1) !== records.at(-1)) stats.delta = null;
+  stats.latest = records.at(-1) || null;
+  stats.days = new Set(records.map(row => row.date)).size;
   setHead('当前档案 · ' + activeMemberName(), '指标趋势', '按指标汇总记录，查看每一次结果和变化。',
     '<a class="btn" href="#/labs-all">全部检验记录</a><button class="btn btn-primary" data-act="newlab">录入检验</button>', false);
   $('#view').innerHTML = `<div class="metric-workspace"><button class="metric-mobile-toggle" type="button" aria-expanded="false" id="metricMobileToggle">切换指标 · ${esc(selected?.label || '选择指标')}<span>⌄</span></button><aside class="metric-index" aria-label="指标列表">
@@ -37,7 +52,7 @@ function renderMetrics() {
     <header class="metric-detail-head"><div><h2>${esc(selected.label)}</h2><p>${esc([selected.category, selected.unit || '单位未记录', selected.detail].filter(Boolean).join(' · '))}</p></div><span>${selected.records.length} 条历史记录</span></header>
     <div class="metric-time-controls"><label>从<input type="date" id="metricHubFrom" value="${esc(from)}" aria-label="起始日期"></label><label>至<input type="date" id="metricHubTo" value="${esc(to)}" aria-label="结束日期"></label><button class="btn" id="metricHubApply">应用</button><div class="metric-quick"><button data-metric-period="all">全部</button><button data-metric-period="90">近 90 天</button><button data-metric-period="365">近一年</button></div></div>
     <p id="metricDateError" role="status" class="metric-error"></p>
-    <div class="metric-statistics"><div><span>最近结果${stats.latest ? '<time>' + esc(stats.latest.date) + '</time>' : ''}</span><strong>${stats.latest ? esc(stats.latest.value === null ? stats.latest.qualitative : metricNumber(stats.latest.value)) : '—'}<small>${stats.latest?.value !== null && stats.latest ? esc(selected.unit) : ''}</small></strong></div><div><span>较上一条${stats.previous ? '<time>' + esc(stats.previous.date) + '</time>' : ''}</span><strong>${stats.delta === null ? '—' : esc((stats.delta > 0 ? '+' : '') + metricNumber(stats.delta))}<small>${stats.delta === null ? '' : esc(selected.unit)}</small></strong></div><div><span>筛选范围内最低 / 最高</span><strong class="metric-extremes">${metricNumber(stats.min)} / ${metricNumber(stats.max)}<small>${esc(selected.unit)}</small></strong></div></div>
+    <div class="metric-statistics"><div><span>最近结果${stats.latest ? '<time>' + esc(stats.latest.date) + '</time>' : ''}</span><strong>${stats.latest ? esc(metricResultText(stats.latest)) : '—'}<small>${stats.latest?.value !== null && stats.latest ? esc(selected.unit) : ''}</small></strong></div><div><span>较上一条${stats.previous ? '<time>' + esc(stats.previous.date) + '</time>' : ''}</span><strong>${stats.delta === null ? '—' : esc((stats.delta > 0 ? '+' : '') + metricNumber(stats.delta))}<small>${stats.delta === null ? '' : esc(selected.unit)}</small></strong></div><div><span>筛选范围内最低 / 最高</span><strong class="metric-extremes">${metricNumber(stats.min)} / ${metricNumber(stats.max)}<small>${esc(selected.unit)}</small></strong></div></div>
     <div id="metricHubChart" class="metric-chart"></div><p class="metric-chart-note">${stats.variedRange ? '各次参考范围不同，请以明细中各自的范围为准。' : stats.sharedRange ? '底色为这些记录共同的参考范围。' : '未显示参考区间底色；以每条记录实际填写的范围为准。'} 连接线仅辅助观察，未测日期不补值；升降不直接代表健康改善或恶化。</p>
     <div class="metric-history-head"><h3>逐次记录</h3><span>${records.length} 条 · ${stats.days} 个记录日</span></div><div id="metricHubHistory"></div>`}</section></div>`;
   const paintIndex = () => {
@@ -46,7 +61,7 @@ function renderMetrics() {
       [group.label, group.unit, group.category, group.detail].join(' ').toLowerCase().includes(needle));
     $('#metricHubIndex').innerHTML = visible.length ? visible.map(group => {
       const last = group.records.at(-1);
-      return `<a href="${esc(metricHref(group.key))}" class="metric-index-row${selected?.key === group.key ? ' is-selected' : ''}" ${selected?.key === group.key ? 'aria-current="true"' : ''}><span class="metric-index-name">${esc(group.label)}<small>${esc([group.unit || '无单位', group.detail].filter(Boolean).join(' · '))}</small></span><span class="metric-index-value">${esc(last.value === null ? last.qualitative : metricNumber(last.value))}<small>${group.records.length} 条</small></span></a>`;
+      return `<a href="${esc(metricHref(group.key))}" class="metric-index-row${selected?.key === group.key ? ' is-selected' : ''}" ${selected?.key === group.key ? 'aria-current="true"' : ''}><span class="metric-index-name">${esc(group.label)}<small>${esc([group.unit || '无单位', group.detail].filter(Boolean).join(' · '))}</small></span><span class="metric-index-value">${esc(metricResultText(last))}<small>${group.records.length} 条</small></span></a>`;
     }).join('') : '<p class="metric-no-results">没有匹配的指标，试试其他名称或来源。</p>';
   };
   $('#metricHubSearch').addEventListener('input', e => { metricHubFilter.q = e.target.value; paintIndex(); });
@@ -63,9 +78,10 @@ function renderMetrics() {
     metricHubPage = Math.min(Math.max(1, metricHubPage), pages);
     const rows = records.slice().reverse().slice((metricHubPage - 1) * 20, metricHubPage * 20);
     $('#metricHubHistory').innerHTML = rows.length ? `<div class="metric-table-wrap"><table class="metric-table"><thead><tr><th>日期</th><th>结果${selected.unit ? '（' + esc(selected.unit) + '）' : ''}</th><th>参考范围</th><th>来源 / 备注</th></tr></thead><tbody>${rows.map(row => {
-      const high = row.flag === 'H' || row.value !== null && row.high !== null && row.value > row.high;
-      const low = row.flag === 'L' || row.value !== null && row.low !== null && row.value < row.low;
-      return `<tr><td>${esc(row.date)}</td><td class="metric-result${high || low ? ' is-flagged' : ''}">${esc(row.value === null ? row.qualitative : metricNumber(row.value))}${high ? ' ↑' : low ? ' ↓' : ''}</td><td data-label="参考范围">${esc(metricRangeText(row))}</td><td data-label="来源 / 备注">${row.reportId ? `<button class="link-btn" data-act="viewreport" data-id="${esc(row.reportId)}">${esc(row.source)}</button>` : esc(row.source)}${row.note ? `<small>${esc(row.note)}</small>` : ''}</td></tr>`;
+      const exact = !row.comparator || row.comparator === '=';
+      const high = row.flag === 'H' || exact && row.value !== null && row.high !== null && row.value > row.high;
+      const low = row.flag === 'L' || exact && row.value !== null && row.low !== null && row.value < row.low;
+      return `<tr><td>${esc(row.date)}</td><td class="metric-result${high || low ? ' is-flagged' : ''}">${esc(metricResultText(row))}${high ? ' ↑' : low ? ' ↓' : ''}</td><td data-label="参考范围">${esc(metricRangeText(row))}</td><td data-label="来源 / 备注">${row.reportId ? `<button class="link-btn" data-act="viewreport" data-id="${esc(row.reportId)}">${esc(row.source)}</button>` : esc(row.source)}${row.note ? `<small>${esc(row.note)}</small>` : ''}</td></tr>`;
     }).join('')}</tbody></table></div>${pages > 1 ? `<div class="metric-pagination"><button class="btn" id="metricPrev" ${metricHubPage === 1 ? 'disabled' : ''}>上一页</button><span>${metricHubPage} / ${pages}</span><button class="btn" id="metricNext" ${metricHubPage === pages ? 'disabled' : ''}>下一页</button></div>` : ''}` : '<p class="metric-no-results">这个时间范围内没有记录，请调整日期或查看全部。</p>';
     $('#metricPrev')?.addEventListener('click', () => { metricHubPage--; paintHistory(); });
     $('#metricNext')?.addEventListener('click', () => { metricHubPage++; paintHistory(); });

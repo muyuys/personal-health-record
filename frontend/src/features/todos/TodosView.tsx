@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
+import { showWriteError } from '../../lib/writeFeedback';
 import { api } from '../../api/client';
 import { ARCHIVE } from '../../lib/archive';
 import { followTypeLabel, daysFromToday, openTodos, allTodos } from '../../lib/todos';
@@ -96,8 +97,12 @@ export function TodosView(_props: { go: (to: string) => void }) {
   }, []);
 
   const toggle = async (id: string) => {
-    await api.putState({ done: { ...done, [id]: !done[id] } });
-    await reload();
+    try {
+      await api.putState({ weights: data?.weights, done: { ...done, [id]: !done[id] } }, data?.snapshotVersion);
+      await reload();
+    } catch (error) {
+      showWriteError(error);
+    }
   };
 
   const beginAdd = (presetGroup?: string) => {
@@ -165,14 +170,22 @@ export function TodosView(_props: { go: (to: string) => void }) {
         },
       ];
     }
-    await api.putTable('todos', next);
-    await reload();
-    cancel();
+    try {
+      await api.putTable('todos', next, data?.snapshotVersion);
+      await reload();
+      cancel();
+    } catch (error) {
+      showWriteError(error);
+    }
   };
 
   const del = async (id: string) => {
-    await api.putTable('todos', todoItems.filter((t) => t.id !== id));
-    await reload();
+    try {
+      await api.putTable('todos', todoItems.filter((t) => t.id !== id), data?.snapshotVersion);
+      await reload();
+    } catch (error) {
+      showWriteError(error);
+    }
   };
 
   return (

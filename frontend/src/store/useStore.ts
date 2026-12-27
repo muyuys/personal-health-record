@@ -27,16 +27,16 @@ subscribeRuntime(() => {
 });
 
 // 进入应用前先读取一次授权快照；保存后由调用方显式刷新。
-export async function reloadSnapshot(): Promise<Snapshot | null> {
+export async function reloadSnapshot({ preserveOnError = false } = {}): Promise<Snapshot | null> {
   const mine = ++sequence;
   try {
-    const data = await api.getAll();
+    const data = await api.getAll(preserveOnError);
     if (!Array.isArray(data?.labs) || !Array.isArray(data?.reports)) throw new Error('档案响应无效');
     if (mine !== sequence) return null;
     setState({ data, loading: false, error: null });
     return data;
   } catch (error) {
-    if (mine === sequence) {
+    if (mine === sequence && !preserveOnError) {
       setState({ data: null, loading: false, error: error instanceof Error ? error.message : '无法读取档案' });
     }
     return null;
@@ -48,12 +48,7 @@ function subscribe(listener: () => void) {
   return () => { listeners.delete(listener); };
 }
 
-function setData(updater: (previous: Snapshot) => Snapshot) {
-  if (!getWorkspace() || !state.data) return;
-  setState({ ...state, data: updater(state.data) });
-}
-
 export function useStore() {
   const snapshot = useSyncExternalStore(subscribe, () => state);
-  return { ...snapshot, reload: reloadSnapshot, setData };
+  return { ...snapshot, reload: reloadSnapshot };
 }
