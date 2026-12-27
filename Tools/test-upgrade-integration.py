@@ -1,6 +1,7 @@
 ﻿"""Exercise the real model and offline utility together on two synthetic pre-037 databases."""
 from contextlib import closing
 import os
+import sys
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -51,6 +52,8 @@ class UpgradeIntegration(unittest.TestCase):
             folder = tool.backup_path(source, "baseline")
             self.assertTrue(tool.apply_upgrade(source, schema, folder))
             self.assertFalse(tool.apply_upgrade(source, schema, tool.backup_path(source, "second")))
+            if "--api" in sys.argv:
+                self.check_api(root)
             tool.restore(source, target, folder, True)
             for pid, number in [("default", 0), ("p_sample", 23)]:
                 for ws in (source, target):
@@ -66,5 +69,28 @@ class UpgradeIntegration(unittest.TestCase):
                                              {"one": number, "two": 42})
 
 
+    def check_api(self, root):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from fastapi.testclient import TestClient
+        from backend.app.main import create_app
+
+        os.environ["HEALTH_CONFIG"] = str(root / "original.toml")
+        with TestClient(create_app()) as client:
+            self.assertTrue(client.get("/api/health").json()["ready"])
+            for pid, number in [("default", 0), ("p_sample", 23)]:
+                headers = {"X-Health-Profile": pid}
+                snapshot = client.get("/api/all", headers=headers).json()
+                self.assertEqual(sorted(row["value"] for row in snapshot["labs"]), [number, 42])
+                versioned = {**headers, "X-Health-Version": snapshot["snapshotVersion"]}
+                result = client.put("/api/labs", json=snapshot["labs"], headers=versioned)
+                self.assertEqual(result.status_code, 200, result.text)
+                refreshed = client.get("/api/all", headers=headers).json()
+                self.assertEqual(result.json()["snapshotVersion"], refreshed["snapshotVersion"])
+                stale = client.put("/api/labs", json=[], headers=versioned)
+                self.assertEqual(stale.status_code, 409)
+                observations = client.get("/api/observations", headers=headers).json()["observations"]
+                self.assertEqual(len(observations), 2)
+
+
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(argv=[arg for arg in sys.argv if arg != "--api"])

@@ -164,6 +164,6 @@ def startup_init(*, local: bool):
             "CREATE TABLE IF NOT EXISTS members "
             "(id TEXT PRIMARY KEY, name TEXT NOT NULL, relation TEXT, created_at INTEGER)"
         )
-        registry.execute("INSERT OR IGNORE INTO members VALUES ('default','我的档案','本人',0)")
+        registry.execute("INSERT OR IGNORE INTO members (id,name,relation,created_at) VALUES ('default','我的档案','本人',0)")
     hf.init_chat()
     hf.init_member_storage()

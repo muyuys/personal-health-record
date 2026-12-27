@@ -175,7 +175,7 @@ def save_member(data, *, new_id=None):
                     raise ValueError('档案码已有未登记的数据库')
                 h.init_db()
                 init_chat()
-            c.execute('INSERT INTO members VALUES (?,?,?,?)', (pid, name, relation, time.time_ns()))
+            c.execute('INSERT INTO members (id,name,relation,created_at) VALUES (?,?,?,?)', (pid, name, relation, time.time_ns()))
     return {'id': pid, 'name': name, 'relation': relation}
 
 
@@ -697,7 +697,7 @@ def install(server):
     h = server
     with contextlib.closing(registry()) as c, c:
         c.execute('CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY,name TEXT NOT NULL,relation TEXT,created_at INTEGER)')
-        c.execute("INSERT OR IGNORE INTO members VALUES ('default','我的档案','本人',0)")
+        c.execute("INSERT OR IGNORE INTO members (id,name,relation,created_at) VALUES ('default','我的档案','本人',0)")
     init_chat()
     init_member_storage()
     token_path = h.require_workspace().agent_token_path()

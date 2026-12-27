@@ -740,6 +740,10 @@ def upgrade(connection):
     if is_current(connection):
         return
     ensure_legacy(connection)
+    # Only the registry database owns a members table. Early registries can
+    # contain just id and name, while both application entry points need four fields.
+    if _columns(connection, "members"):
+        _add_columns(connection, "members", {"relation": "TEXT", "created_at": "INTEGER"})
     _add_columns(connection, "labs", LAB_COLUMNS)
     _run_ddl(connection, MODEL_DDL)
     columns = ",".join(OBSERVATION_COLUMNS)
@@ -759,6 +763,9 @@ def validate(connection):
     try:
         if not is_current(connection):
             return ["health schema version is not current"]
+        registry = _columns(connection, "members")
+        if registry and not {"id", "name", "relation", "created_at"}.issubset(registry):
+            errors.append("incomplete member registry")
         if any(row[0] != "ok" for row in connection.execute("PRAGMA quick_check")):
             errors.append("SQLite integrity check failed")
         if connection.execute("PRAGMA foreign_key_check").fetchone():
