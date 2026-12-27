@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
+import { showWriteError } from '../../lib/writeFeedback';
 import { api } from '../../api/client';
 import type { Vital } from '../../api/types';
 import { TrendChart } from './TrendChart';
@@ -75,16 +76,22 @@ export function VitalsSeg() {
       const rec: Vital = { ...form, id: form.id || uid(), createdAt: form.createdAt || Date.now() };
       const isNew = !form.id;
       const next = isNew ? [...(data?.vitals ?? []), rec] : (data?.vitals ?? []).map((v) => (v.id === rec.id ? rec : v));
-      await api.putTable('vitals', next);
+      await api.putTable('vitals', next, data?.snapshotVersion);
       await reload();
       setForm(null);
+    } catch (error) {
+      showWriteError(error);
     } finally {
       setSaving(false);
     }
   };
   const del = async (id: string) => {
-    await api.putTable('vitals', (data?.vitals ?? []).filter((v) => v.id !== id));
-    await reload();
+    try {
+      await api.putTable('vitals', (data?.vitals ?? []).filter((v) => v.id !== id), data?.snapshotVersion);
+      await reload();
+    } catch (error) {
+      showWriteError(error);
+    }
   };
 
   const tile = (k: string) => {

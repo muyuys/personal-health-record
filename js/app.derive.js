@@ -6,8 +6,14 @@ function labRange(r) {
 }
 /* 定性结果没有数值：value 为 null，结果看 qualitative 文本；异常用统一 flag(H/L/N) 表达 */
 function labValueRaw(r) {
-  if (r && r.value !== null && r.value !== undefined && Number.isFinite(r.value)) return r.value;
+  if (r && Number.isFinite(r.value)) return labComparator(r) + String(r.value);
   return r ? (r.qualitative || '') : '';
+}
+function labComparator(r) {
+  if (!r) return '';
+  const old = /^报告记为[ \t]+([<>=]+)[ \t]*(-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)$/im.exec(r.note || '');
+  const cmp = r.comparator || r.cmp || (old && Number(old[2]) === r.value ? old[1] : '');
+  return /^(?:<=?|>=?|=)$/.test(cmp) ? cmp : '';
 }
 function labValueText(r) { return esc(labValueRaw(r)); }
 function calcLabFlag(value, low, high) {
@@ -27,7 +33,7 @@ function qualFlagOf(q) {
 function isAbnormal(r) {
   if (!r) return false;
   if (r.flag === 'H' || r.flag === 'L') return true;   // 已给出的统一标志优先（含定性、报告箭头）
-  if (typeof r.value !== 'number' || !Number.isFinite(r.value)) return false;
+  if (!Number.isFinite(r.value) || labComparator(r)) return false;
   return (r.low !== null && r.low !== undefined && r.value < r.low)
     || (r.high !== null && r.high !== undefined && r.value > r.high);
 }
@@ -146,7 +152,7 @@ function applyIssueOverrides() {
 }
 
 function weightList() {
-  return state.weights.slice().sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
+  return dailyMeasurementRows().weights.sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
 }
 function latestWeight() { return weightList().at(-1); }
 

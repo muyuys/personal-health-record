@@ -25,6 +25,7 @@ import type { Visit } from './api/types';
 import { getCapabilities, getRuntimeStatus, loadRuntime, RuntimeError, setRuntimeStatus, subscribeRuntime } from './api/runtime';
 import { loadActiveProfile } from './api/profile';
 import { reloadSnapshot } from './store/useStore';
+import { clearSnapshotConflict, hasSnapshotConflict, subscribeSnapshotConflict } from './api/snapshotConflict';
 
 let connecting = false;
 
@@ -44,6 +45,7 @@ async function connect() {
       if (getRuntimeStatus() === 'checking') setRuntimeStatus('unreachable');
       return;
     }
+    clearSnapshotConflict();
     setRuntimeStatus('connected');
   } catch (error) {
     setRuntimeStatus(error instanceof RuntimeError ? error.reason : 'unreachable');
@@ -59,6 +61,43 @@ const connectionCopy = {
   unauthorized: ['无法访问健康档案', '请在部署平台登录并确认具有当前档案的访问权限，然后重试。'],
   unreachable: ['暂时无法连接档案服务', '请检查服务是否已启动、外部档案是否可用，然后重试。'],
 };
+
+function SnapshotConflictNotice({ inModal }: { inModal: boolean }) {
+  const conflicted = useSyncExternalStore(subscribeSnapshotConflict, hasSnapshotConflict);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [refreshed, setRefreshed] = useState(false);
+  const readLatest = async () => {
+    setLoading(true);
+    setFailed(false);
+    const latest = await reloadSnapshot({ preserveOnError: true });
+    setLoading(false);
+    if (!latest) { setFailed(true); return; }
+    setRefreshed(true);
+    clearSnapshotConflict();
+  };
+  if (!conflicted && !refreshed) return null;
+  return (
+    <aside className="card" style={inModal
+      ? { margin: '12px 0' }
+      : { position: 'fixed', right: 16, bottom: 16, width: 'min(420px, calc(100vw - 32px))', zIndex: 10000 }}>
+      {conflicted ? (
+        <>
+          <p role="alert">档案已在别处更新。当前输入已保留，请先读取最新档案，再核对并保存。</p>
+          {failed && <p role="alert">暂时无法读取，当前输入仍可查看。</p>}
+          <button className="btn btn-primary" type="button" disabled={loading} onClick={() => void readLatest()}>
+            {loading ? '读取中…' : '读取最新档案'}
+          </button>
+        </>
+      ) : (
+        <>
+          <p role="status">已读取最新档案。请核对当前表单和最新记录，再决定是否保存。</p>
+          <button className="btn" type="button" onClick={() => setRefreshed(false)}>知道了</button>
+        </>
+      )}
+    </aside>
+  );
+}
 
 function Views() {
   const { route, go } = useRoute();
@@ -243,7 +282,7 @@ export function App() {
   }
   return (
     <HeadProvider>
-      <ModalProvider>
+      <ModalProvider renderNotice={(inModal) => <SnapshotConflictNotice inModal={inModal} />}>
         <Views />
       </ModalProvider>
     </HeadProvider>

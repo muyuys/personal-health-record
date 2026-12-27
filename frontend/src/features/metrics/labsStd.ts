@@ -5,6 +5,7 @@
 // 输出结构兼容 WindowMetricGroup，方便 LabsView / MetricsView 最小改动接入。
 import type { Lab, Report } from '../../api/types';
 import type { WindowMetricGroup, WindowMetricsRecord } from '../../lib/globals.d';
+import { labComparator } from './labImport';
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const text = (v: unknown) => String(v ?? '').trim();
@@ -102,6 +103,7 @@ export function collectLabsStd(labs: Lab[], reports: Report[] = []): StdGroup[] 
       note: lab.note || '',
       createdAt: 0,
       qualitative: lab.qualitative || '',
+      comparator: labComparator(lab),
       flag: lab.flag || '',
       reportId: lab.reportId || '',
       source:

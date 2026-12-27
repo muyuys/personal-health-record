@@ -8,15 +8,15 @@
 // 不可违反的口径：
 //   - 只做转写不做推断：识别不到就留空 + 标 problems，低置信度默认不勾选。
 //   - 报告没印单位 → 写入时记「—」，不编造单位。
-//   - 去重 key = date|category|name|unit，命中则更新，重复导入不翻倍。
 import { useRef, useState } from 'react';
 import { Icon } from '../../components/icons';
 import { useModal } from '../../components/Modal';
 import { useStore } from '../../store/useStore';
-import { api } from '../../api/client';
+import { api, nextSnapshotVersion } from '../../api/client';
 import { getCapabilities } from '../../api/runtime';
 import { shrinkImage, IMAGE_PRESETS } from '../../lib/image';
-import type { Lab, Report } from '../../api/types';
+import type { Report } from '../../api/types';
+import { importedLab, mergeReportLabs } from './labImport';
 
 const CATS = ['血常规', '肝功能', '肾功能', '其他'];
 const PANELS = ['生化', '血常规', '尿常规', '肝功能', '肾功能', '血脂', '影像'];
@@ -32,6 +32,8 @@ interface Row {
   value: number | null; qualitative: string; unit: string;
   low: number | null; high: number | null; flag: string; cmp: string;
   conf: string; problems: string[]; raw: string; no: number;
+  note?: string;
+  observedAt?: string;
   include: boolean;
 }
 
@@ -52,23 +54,6 @@ const readImportImage = async (file: File): Promise<string> => {
   }
 };
 
-/** 老版 calcLabFlag：只做「越界标记」，不是诊断。 */
-function calcLabFlag(value: number | null, low: number | null, high: number | null): string {
-  if (value === null || !Number.isFinite(value)) return '';
-  if (high !== null && value > high) return 'H';
-  if (low !== null && value < low) return 'L';
-  if (low !== null || high !== null) return 'N';
-  return '';
-}
-/** 老版 qualFlagOf：定性结果 → N/H。 */
-function qualFlagOf(q: string): string {
-  const s = String(q || '').trim();
-  if (!s) return '';
-  if (/^(阴性|未见异常|正常|未检出)$/.test(s)) return 'N';
-  if (/^(阳性|弱阳性|异常|可疑|±|\+\-|\+−|\+{1,4})$/.test(s)) return 'H';
-  return '';
-}
-
 export function useImportModal() {
   const { openModal, closeModal } = useModal();
   return (args: { mode?: Mode; onDone?: () => void } = {}) => {
@@ -78,6 +63,7 @@ export function useImportModal() {
 
 function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone?: () => void; close: () => void }) {
   const { data, reload } = useStore();
+  const { toast } = useModal();
   const reports = data?.reports ?? [];
   const labs = data?.labs ?? [];
 
@@ -96,6 +82,8 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
   const [reportId, setReportId] = useState('');
   const [newRep, setNewRep] = useState({ date: todayISO(), title: '', panel: '', specimen: '', hospital: '' });
   const fileRef = useRef<HTMLInputElement>(null);
+  const newReportId = useRef('');
+  const batchId = useRef('');
 
   const parse = (text: string, viaCsv: boolean) => {
     const LP = window.LabParse;
@@ -161,81 +149,44 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
   const picked = (rows || []).filter((r) => r.include);
   const need = (rows || []).filter((r) => r.conf !== 'high').length;
   const setRow = (i: number, patch: Partial<Row>) =>
-    setRows((prev) => (prev ? prev.map((r, j) => (j === i ? { ...r, ...patch } : r)) : prev));
+    setRows((prev) => (prev ? prev.map((r, j) => (j === i ? { ...r, ...patch, observedAt: patch.date ?? r.observedAt } : r)) : prev));
 
   const commit = async () => {
+    if (!data || busy) return;
     if (!picked.length) { setErr('还没有勾选任何记录'); return; }
+    if (reportId === '__new' && !newRep.title.trim()) { setErr('新报告还没填名称'); return; }
+    if (reportId && reportId !== '__new' && !reports.some((report) => report.id === reportId)) {
+      setErr('所选报告已移除，请重新选择。');
+      return;
+    }
+
+    const rid = reportId === '__new' ? (newReportId.current ||= uid().replace(/^lab/, 'rep')) : reportId;
+    const batch = (batchId.current ||= uid().replace(/^lab/, 'batch'));
+    const incoming = picked.flatMap(({ include: _include, conf: _conf, problems: _problems, raw: _raw, no: _no, ...row }) => {
+      const lab = importedLab({ ...row, batchId: batch }, uid(), rid, source);
+      return lab ? [lab] : [];
+    });
+    if (!incoming.length) { setErr('没有可写入的记录，请检查日期和结果。'); return; }
+    const merged = mergeReportLabs(labs, incoming);
     setBusy(true);
     setErr(null);
     try {
-      // 1) 这批结果归到哪份报告
-      let rid = reportId && reportId !== '__new' ? reportId : '';
-      if (reportId === '__new') {
-        const t = newRep.title.trim();
-        if (!t) { setErr('新报告还没填名称'); setBusy(false); return; }
+      let version = data.snapshotVersion;
+      if (reportId === '__new' && !reports.some((report) => report.id === rid)) {
         const rec: Report = {
-          id: 'rep' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-          date: newRep.date, title: t, panel: newRep.panel.trim(), specimen: newRep.specimen.trim(),
-          hospital: newRep.hospital.trim(), note: '',
-          // 走图片识别来的，照片已经在手里，直接一起存成原件
+          id: rid, date: newRep.date, title: newRep.title.trim(), panel: newRep.panel.trim(),
+          specimen: newRep.specimen.trim(), hospital: newRep.hospital.trim(), note: '',
           file: ocrFiles[0] || '', createdAt: Date.now(),
-        } as Report;
-        await api.putTable('reports', [...reports, rec]);
-        rid = rec.id;
+        };
+        version = nextSnapshotVersion(version, await api.putTable('reports', [...reports, rec], version));
       }
-
-      // 2) 按 date|category|name|unit 去重，命中则更新
-      const byKey = new Map(labs.map((r) => [`${r.date}|${r.category}|${(r.name || '').trim()}|${(r.unit || '').trim()}`, r]));
-      const next: Lab[] = labs.slice();
-      let added = 0, updated = 0, bad = 0;
-
-      for (const r of picked) {
-        const d = String(r.date || '').trim();
-        const name = String(r.name || '').trim();
-        const qual = String(r.qualitative || '').trim();
-        const hasNum = typeof r.value === 'number' && Number.isFinite(r.value);
-        const isQual = !!qual && !hasNum;
-        // 报告没印单位时用 — 占位，不编造单位
-        const unit = isQual ? String(r.unit || '').trim() : (String(r.unit || '').trim() || '—');
-        const value = isQual ? null : Number(r.value);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !name) { bad++; continue; }
-        if (!isQual && !Number.isFinite(value as number)) { bad++; continue; }
-        if (!isQual && !unit) { bad++; continue; }
-
-        const flag = r.flag || (isQual ? qualFlagOf(qual) : calcLabFlag(value, r.low, r.high));
-        const note = !isQual && r.cmp ? `报告记为 ${r.cmp}${value}` : '';
-        const k = `${d}|${r.category}|${name}|${unit}`;
-        const old = byKey.get(k);
-        if (old) {
-          old.value = value;
-          old.qualitative = isQual ? qual : '';
-          old.flag = flag;
-          old.low = isQual ? null : r.low;
-          old.high = isQual ? null : r.high;
-          if (source) old.source = source;
-          if (note) old.note = note;
-          if (rid) old.reportId = rid;
-          updated++;
-        } else {
-          const rec = {
-            id: uid(), date: d, category: r.category, name, value,
-            qualitative: isQual ? qual : '',
-            unit, low: isQual ? null : r.low, high: isQual ? null : r.high, flag,
-            source: source || '', note, reportId: rid,
-          } as Lab;
-          next.push(rec);
-          byKey.set(k, rec);
-          added++;
-        }
-      }
-
-      if (!added && !updated) { setErr('没有可写入的记录，请检查日期与单位'); setBusy(false); return; }
-      await api.putTable('labs', next);
+      if (merged.added) await api.putTable('labs', merged.rows, version);
       await reload();
+      toast(`新增 ${merged.added} 条，跳过同报告重复 ${merged.skipped} 条，跳过无效 ${picked.length - incoming.length} 条`);
       onDone?.();
       close();
-    } catch (e: any) {
-      setErr('写入失败：' + (e?.message || '未知错误'));
+    } catch (e) {
+      setErr('写入失败：' + (e instanceof Error ? e.message : String(e)));
     } finally {
       setBusy(false);
     }
@@ -348,7 +299,7 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
               <tbody>
                 {rows.map((r, i) => {
                   const hasNum = typeof r.value === 'number' && Number.isFinite(r.value);
-                  const out = hasNum && ((r.low !== null && (r.value as number) < r.low) || (r.high !== null && (r.value as number) > r.high));
+                  const out = hasNum && !r.cmp && ((r.low !== null && (r.value as number) < r.low) || (r.high !== null && (r.value as number) > r.high));
                   const ref = r.low === null && r.high === null ? '—' : `${r.low === null ? '—' : r.low} – ${r.high === null ? '—' : r.high}`;
                   return (
                     <tr key={i} className={(r.include ? '' : 'off') + (r.conf === 'low' ? ' low' : '')}>
@@ -358,7 +309,7 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
                         <input className="imp-in name" maxLength={80} value={r.name} onChange={(e) => setRow(i, { name: e.target.value })} />
                         {r.problems.length ? <span className="imp-note">{r.problems.join('、')}</span> : null}
                       </td>
-                      <td className={'num' + (out || r.flag ? ' mark' : '')}>{hasNum ? String(r.value) : (r.qualitative || '—')}</td>
+                      <td className={'num' + (out || r.flag ? ' mark' : '')}>{hasNum ? `${r.cmp}${r.value}` : (r.qualitative || '—')}</td>
                       <td className="flag">{r.flag === 'H' || out ? '↑' : r.flag === 'L' ? '↓' : '—'}</td>
                       <td><input className="imp-in unit" maxLength={40} value={r.unit} placeholder="—" onChange={(e) => setRow(i, { unit: e.target.value })} /></td>
                       <td className="ref">{ref}</td>
@@ -401,6 +352,7 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
                   ? '选「＋ 新建一份报告」会把刚才的照片一并存成原件'
                   : reports.length ? '这批结果会指向所选报告的原件' : '还没有报告原件，可以选「＋ 新建一份报告」'}
             </span>
+            <p className="hint">同一报告重导会跳过完全匹配的结果，保留同批复测次数。未关联报告的结果会逐条新增。</p>
           </div>
 
           {skipped.length > 0 && (

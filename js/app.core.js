@@ -291,48 +291,42 @@ function normBody(x) {
   };
 }
 
-/* 旧版的腰围是记在体重记录里的（weights.waist）。围度表建立后腰围只认 body，
-   启动时把残留值搬进来；id 用 'b-' + 体重 id，重复执行不会翻倍。 */
-function migrateWaistToBody() {
-  let n = 0;
-  state.weights.forEach(w => {
-    if (!Number.isFinite(w.waist) || !(w.waist > 0)) return;
-    if (state.body.some(b => b.id === 'b-' + w.id || (b.date === w.date && Number.isFinite(b.waist)))) return;
-    state.body.push({
-      id: 'b-' + w.id, date: w.date, chest: null, waist: w.waist, hip: null,
-      note: '由旧体重记录里的腰围迁移', createdAt: Date.now()
-    });
-    n++;
+/* 历史体重、饮食中的测量按来源只读展示。用旧迁移生成的 ID 识别明确关联的腰围。 */
+function dailyMeasurementRows() {
+  const historicDiet = '饮食历史记录';
+  const migratedWaists = new Set(state.body.filter(row => Number.isFinite(row.waist)).map(row => row.id));
+  const weights = [...state.weights], body = [...state.body], sleep = [...sleepLogs];
+  state.weights.forEach(row => {
+    if (!Number.isFinite(row.waist) || migratedWaists.has('b-' + row.id)) return;
+    body.push({ id: 'weight-waist:' + row.id, date: row.date, waist: row.waist, note: row.note, measurementSource: '体重历史记录' });
   });
-  return n;
+  dietDays.forEach(day => {
+    if (Number.isFinite(day.morningWeight)) {
+      weights.push({
+        id: 'diet-weight:' + day.id, date: day.date, kg: day.morningWeight, tag: 'morning',
+        note: day.weightNote, measurementSource: historicDiet
+      });
+    }
+    if (Number.isFinite(day.waist)) {
+      body.push({ id: 'diet-waist:' + day.id, date: day.date, waist: day.waist, note: day.weightNote,
+        createdAt: day.createdAt, measurementSource: historicDiet });
+    }
+    if (day.sleep !== null && day.sleep !== undefined && String(day.sleep).trim() && Number.isFinite(Number(day.sleep))) {
+      sleep.push({ id: 'diet-sleep:' + day.id, date: day.date, hours: Number(day.sleep), createdAt: day.createdAt,
+        note: historicDiet, measurementSource: historicDiet });
+    }
+  });
+  return { weights, body, sleepLogs: sleep, vitals };
 }
 
 function bodyList() {
-  return state.body.slice().sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0));
+  return dailyMeasurementRows().body.sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0));
 }
 function bodyOf(date) { return bodyList().filter(b => b.date === date).at(-1) || null; }
-/* 围度记录和体重记录是两条独立的线，日期相同也不合并 —— 只做同日关联展示 */
+/* 同日体重仅用于关联展示。 */
 function weightOf(date) {
-  return state.weights.filter(w => w.date === date).sort((a, b) => (a.tag === 'morning' ? -1 : 1))[0] || null;
-}
-
-/* 记围度时如果当天已有记录，就补到那一组里，而不是再加一条同日的 */
-function upsertBody(date, patch) {
-  const cur = bodyOf(date);
-  const filled = {};
-  ['chest', 'waist', 'hip'].forEach(k => { if (Number.isFinite(patch[k]) && patch[k] > 0) filled[k] = patch[k]; });
-  if (!Object.keys(filled).length) return null;
-  if (cur) {
-    Object.assign(cur, filled);
-    if (patch.note) cur.note = String(patch.note).trim().slice(0, 120);
-    return cur;
-  }
-  const rec = normBody({
-    id: (crypto.randomUUID && crypto.randomUUID()) || 'b-' + Date.now(),
-    date, ...filled, note: patch.note || '', createdAt: Date.now()
-  });
-  state.body.push(rec);
-  return rec;
+  return dailyMeasurementRows().weights.filter(w => w.date === date)
+    .sort((a, b) => Number(b.tag === 'morning') - Number(a.tag === 'morning'))[0] || null;
 }
 
 /* 生命体征：血压 / 心率 / 体温 / 血氧 / 血糖。
@@ -466,7 +460,6 @@ function normDietDay(x) {
   return rec;
 }
 function dietDaysSorted() { return dietDays.slice().sort((a, b) => b.date.localeCompare(a.date)); }
-function dietDayOf(date) { return dietDays.find(d => d.date === date) || null; }
 /* 睡眠记录：一条 = 一天。hours 为主口径（小时），minutes/score 可空。空白=未记录，不补 0。 */
 function validSleepLog(x) {
   if (!x || typeof x.id !== 'string') return false;
@@ -484,7 +477,7 @@ function normSleepLog(x) {
     createdAt: Number(x.createdAt) || Date.now()
   };
 }
-function sleepLogsSorted() { return sleepLogs.slice().sort((a, b) => b.date.localeCompare(a.date)); }
+function sleepLogsSorted() { return dailyMeasurementRows().sleepLogs.sort((a, b) => b.date.localeCompare(a.date)); }
 function sleepLogOf(date) { return sleepLogs.find(s => s.date === date) || null; }
 /* 每周复盘：一条 = 一周（以 weekStart 为准）。周均值由用户按模板口径手填。 */
 function validDietWeek(x) {
@@ -514,13 +507,13 @@ function normDietWeek(x) {
 function dietWeeksSorted() { return dietWeeks.slice().sort((a, b) => b.weekStart.localeCompare(a.weekStart)); }
 function dietWeekOf(start) { return dietWeeks.find(w => w.weekStart === start) || null; }
 
-function validLab(r) {
+function validLab(r, allowMissing = false) {
   if (!r || typeof r.id !== 'string' || typeof r.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(r.date)) return false;
-  if (!CATS.includes(r.category) || typeof r.name !== 'string' || !r.name.trim()) return false;
+  if (typeof r.category !== 'string' || !r.category.trim() || typeof r.name !== 'string' || !r.name.trim()) return false;
   if (typeof r.unit !== 'string') return false;
   const hasVal = typeof r.value === 'number' && Number.isFinite(r.value);
   const qual = typeof r.qualitative === 'string' ? r.qualitative.trim() : '';
-  if (!hasVal && !qual) return false;                 // 既无数值也非定性 → 无效
+  if (!hasVal && !qual && allowMissing !== true) return false;
   if (!hasVal && r.value !== null && r.value !== undefined) return false;
   if (hasVal && !r.unit.trim()) return false;         // 数值结果仍必须有单位（保持原约束）
   if (!['low', 'high'].every(k => r[k] === null || r[k] === undefined || (typeof r[k] === 'number' && Number.isFinite(r[k])))) return false;
@@ -549,6 +542,7 @@ function validReport(x) {
 
 function normReport(x) {
   return {
+    ...x,
     id: x.id, date: x.date,
     title: String(x.title || '').trim().slice(0, 60),
     panel: String(x.panel || '').trim().slice(0, 20),
@@ -800,7 +794,7 @@ function loadAll() {
     const raw = localStorage.getItem(LS_LABS);
     if (raw !== null) {
       const p = JSON.parse(raw);
-      if (!Array.isArray(p) || !p.every(validLab)) throw new Error('bad labs');
+      if (!Array.isArray(p) || !p.every(row => validLab(row, true))) throw new Error('bad labs');
       labs = p;
     }
   } catch (e) {
@@ -902,8 +896,8 @@ function loadAll() {
 
 /* 联网模式只通过当前服务保存。 */
 function pushJSON(path, body) {
-  if (storeMode !== 'server') return;
-  fetch(API + path, {
+  if (storeMode !== 'server') return Promise.resolve(false);
+  return fetch(API + path, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
@@ -913,11 +907,13 @@ function pushJSON(path, body) {
   }).then(j => {
     if (!j || !j.ok) throw new Error((j && j.error) || '写入失败');
     if (syncBad) { syncBad = false; toast('已重新连上本机数据库'); }
+    return true;
   }).catch(() => {
     if (!syncBad) {
       syncBad = true;
       toast('写入本机数据库失败，最后一次改动可能没存下');
     }
+    return false;
   });
 }
 
@@ -929,7 +925,7 @@ async function bootStore() {
     if (!r.ok) throw new WorkspaceError('unreachable');
     const d = await r.json();
     if (!Array.isArray(d?.labs) || !Array.isArray(d?.reports)) throw new WorkspaceError('unreachable');
-    labs = (d.labs || []).filter(validLab);
+    labs = (d.labs || []).filter(row => validLab(row, true));
     reports = (d.reports || []).filter(validReport).map(normReport);
     /* 服务端是唯一真相：库里没有体重记录就是没有，
        不能拿档案里的起点值补成一条「记录」（否则明细表会凭空多一条） */
@@ -961,11 +957,11 @@ async function bootStore() {
 
 function persistLabs(next) {
   if (storeMode === 'blocked') return false;
-  labs = next;
-  touchSaved();
-  if (storeMode === 'server') { pushJSON('/labs', next); return true; }
+  if (storeMode === 'server') { labs = next; touchSaved(); pushJSON('/labs', next); return true; }
   try {
     localStorage.setItem(LS_LABS, JSON.stringify(next));
+    labs = next;
+    touchSaved();
     return true;
   } catch (e) { toast('保存失败：浏览器存储不可用或空间不足'); return false; }
 }
@@ -989,10 +985,22 @@ function persistProfileOverrides() {
 }
 function persistReports(next) {
   if (storeMode === 'blocked') return false;
-  reports = next;
-  if (storeMode === 'server') { pushJSON('/reports', next); return true; }
-  try { localStorage.setItem(LS_REPORTS, JSON.stringify(next)); return true; }
+  if (storeMode === 'server') { reports = next; pushJSON('/reports', next); return true; }
+  try { localStorage.setItem(LS_REPORTS, JSON.stringify(next)); reports = next; return true; }
   catch (e) { toast('保存失败：存储空间不足，报告图片可能太大'); return false; }
+}
+async function persistImportedLabs(next) {
+  if (storeMode !== 'server') return persistLabs(next);
+  if (!await pushJSON('/labs', next)) return false;
+  labs = next;
+  touchSaved();
+  return true;
+}
+async function persistImportedReports(next) {
+  if (storeMode !== 'server') return persistReports(next);
+  if (!await pushJSON('/reports', next)) return false;
+  reports = next;
+  return true;
 }
 /* 过敏 / 家族史 / 手术住院 / 就诊 / 用药：整组写回。服务模式走 /api/history。 */
 function persistHistory() {

@@ -227,11 +227,10 @@ function renderRecordBody(kind, presetDate) {
             <option value="other">同日其他时段</option>
             <option value="reported">自报 / 条件不明</option>
           </select></div>
-          <div class="field"><label>腰围 cm</label><input type="number" step="0.1" name="waist" placeholder="可空，会记进围度"></div>
           ${weightMetricInputsHTML(null)}
           <div class="field wide"><label>备注</label><input name="note" maxlength="120" placeholder="如衣着、是否空腹、秤是否更换"></div>
         </div>
-        <p class="hint" style="margin-top:10px">只有“晨重”会进入 7 天均值基线；自报体重单列显示，不混入均值。这里填的腰围会同步到围度记录，胸围和臀围请用上方「胸腰臀围度」页签。体脂率 / 肌肉量 / BMI / 内脏脂肪 / 基础代谢 / 骨量来自体脂秤，可空着不填。</p>
+        <p class="hint" style="margin-top:10px">晨重用于计算 7 天均值。胸围、腰围和臀围请在「胸腰臀围度」中记录。体脂秤指标可留空。</p>
         <div class="form-actions">
           <button class="btn btn-primary" type="submit">保存记录</button>
           <button class="btn btn-ghost" type="button" data-act="close">取消</button>
@@ -243,7 +242,6 @@ function renderRecordBody(kind, presetDate) {
       const fd = new FormData(e.target);
       const kg = Number(fd.get('kg'));
       if (!Number.isFinite(kg) || kg <= 20 || kg > 300) { $('#wMsg').textContent = '请填写 20–300 之间的体重。'; $('#wMsg').className = 'form-msg err'; return; }
-      const waist = fd.get('waist') === '' ? null : Number(fd.get('waist'));
       const date = fd.get('date');
       state.weights.push({
         id: (crypto.randomUUID && crypto.randomUUID()) || String(Date.now()),
@@ -252,12 +250,10 @@ function renderRecordBody(kind, presetDate) {
         note: String(fd.get('note') || '').trim(),
         ...readWeightMetrics(fd)
       });
-      // 腰围只存一份：填了就写进围度记录（同一天已有则补进去）
-      if (Number.isFinite(waist) && waist > 0) upsertBody(date, { waist });
       persistState();
       closeModal();
       route();
-      toast(Number.isFinite(waist) && waist > 0 ? '体重与腰围已记录' : '体重已记录');
+      toast('体重已记录');
     });
   } else if (kind === 'body') {
     body.innerHTML = bodyFormHTML(null, presetDate);
@@ -287,7 +283,7 @@ function bodyFormHTML(rec, presetDate) {
           <input type="number" step="0.1" min="1" max="300" name="${f.k}" value="${r[f.k] ?? ''}" placeholder="${f.hint}"></div>`).join('')}
         <div class="field wide"><label>备注</label><input name="note" maxlength="120" value="${esc(r.note || '')}" placeholder="如量尺位置、衣着、测量时间"></div>
       </div>
-      <p class="hint" style="margin-top:10px">三项都可以不填，但至少填一项。同一天再记会更新当天那一组，不会多出一条；编辑时留空表示清掉这一项。</p>
+      <p class="hint" style="margin-top:10px">至少填写一项。同日复测可另记一条，修改旧结果请选对应记录的「编辑」。</p>
       <div class="form-actions">
         <button class="btn btn-primary" type="submit">${rec ? '保存修改' : '保存围度'}</button>
         <button class="btn btn-ghost" type="button" data-act="close">取消</button>
@@ -323,15 +319,7 @@ function bindBodyForm() {
       const full = { chest: null, waist: null, hip: null, ...vals };
       state.body = state.body.map(b => b.id === editingId ? { ...b, date, ...full, note } : b);
     } else {
-      const cur = bodyOf(date);
-      if (cur) {
-        state.body = state.body.map(b => b.id === cur.id ? { ...b, ...vals, note: note || b.note } : b);
-      } else {
-        state.body.push(normBody({
-          id: (crypto.randomUUID && crypto.randomUUID()) || 'b-' + Date.now(),
-          date, ...vals, note, createdAt: Date.now()
-        }));
-      }
+      state.body.push(normBody({ id: newId('b'), date, ...vals, note, createdAt: Date.now() }));
     }
     persistState();
     closeModal();
@@ -488,13 +476,15 @@ function labFormHTML(rec) {
     <form id="labForm" data-id="${rec ? esc(rec.id) : ''}">
       <div class="form-grid">
         <div class="field"><label>检查日期 <b>*</b></label><input type="date" name="date" value="${esc(r.date)}" required></div>
-        <div class="field"><label>项目类别 <b>*</b></label><select name="category">${CATS.map(c => `<option ${c === r.category ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+        <div class="field"><label>项目类别 <b>*</b></label><select name="category">${[...new Set([...CATS, r.category])].map(c => `<option ${c === r.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
         <div class="field"><label>指标名称 <b>*</b></label><input name="name" list="labSug" value="${esc(r.name)}" placeholder="如 肌酐、ALT" maxlength="80" required><datalist id="labSug"></datalist></div>
         <div class="field"><label>结果形式</label><select name="vtype" id="labVType">
           <option value="num" ${isQual ? '' : 'selected'}>数值结果</option>
           <option value="qual" ${isQual ? 'selected' : ''}>定性结果（阴/阳、+−）</option>
         </select></div>
-        <div class="field" id="labValWrap"><label>结果数值 <b>*</b></label><input type="number" step="any" name="value" value="${r.value ?? ''}" placeholder="如 88"></div>
+        <div class="field" id="labValWrap"><label>结果数值 <b>*</b></label>
+          <input name="value" value="${Number.isFinite(r.value) ? esc(labValueRaw(r)) : ''}" placeholder="如 0 或 ≤0.5">
+        </div>
         <div class="field" id="labQualWrap" ${isQual ? '' : 'hidden'}><label>定性结果 <b>*</b></label>
           <input name="qualitative" list="labQualSug" value="${esc(r.qualitative || '')}" placeholder="如 阴性、阳性、+" maxlength="20">
           <datalist id="labQualSug"><option value="阴性"></option><option value="阳性"></option><option value="弱阳性"></option><option value="±"></option><option value="+"></option><option value="++"></option><option value="+++"></option><option value="++++"></option><option value="未见异常"></option></datalist>
@@ -557,23 +547,33 @@ function bindLabForm() {
     const qual = String(fd.get('qualitative') || '').trim();
     const valRaw = String(fd.get('value') || '').trim();
     const unit = String(fd.get('unit') || '').trim();
-    let value = null, qualitative = '';
+    let value = null, qualitative = '', comparator = '';
     if (vtype === 'qual') {
       if (!qual) { msg.textContent = '请填写定性结果（如 阴性、阳性、+）。'; msg.className = 'form-msg err'; return; }
       qualitative = qual;
     } else {
-      value = valRaw === '' ? NaN : Number(valRaw);
+      const normalized = valRaw.replace(/[＜＞＝]/g, c => ({ '＜': '<', '＞': '>', '＝': '=' }[c])).replace('≤', '<=').replace('≥', '>=');
+      const parts = /^([<>]=?|=)?\s*(-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)$/i.exec(normalized);
+      value = parts ? Number(parts[2]) : NaN;
+      comparator = parts?.[1] || '';
       if (!Number.isFinite(value)) { msg.textContent = '请填写数值结果。'; msg.className = 'form-msg err'; return; }
       if (!unit) { msg.textContent = '数值结果请填写单位。'; msg.className = 'form-msg err'; return; }
     }
+    const previous = labs.find(row => row.id === form.dataset.id);
+    const date = fd.get('date');
+    const note = String(fd.get('note') || '').replace(/^报告记为[ \t]+[<>=]+[ \t]*-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?\r?\n?/gim, '').trim();
     const rec = {
+      ...previous,
       id: form.dataset.id || (crypto.randomUUID && crypto.randomUUID()) || `${Date.now()}-${Math.random()}`,
-      date: fd.get('date'), category: fd.get('category'),
+      date, category: fd.get('category'), comparator,
+      observedAt: previous?.date === date ? (previous.observedAt || date) : date,
+      timePrecision: previous?.date === date ? previous.timePrecision : 'day',
       name: String(fd.get('name') || '').trim(),
       value, qualitative,
       unit, low: vtype === 'qual' ? null : low, high: vtype === 'qual' ? null : high,
-      flag: vtype === 'qual' ? qualFlagOf(qualitative) : calcLabFlag(value, low, high),
-      source: String(fd.get('source') || '').trim(), note: String(fd.get('note') || '').trim(),
+      flag: vtype === 'qual' ? qualFlagOf(qualitative) : comparator && comparator !== '=' ? (previous?.flag || '') : calcLabFlag(value, low, high),
+      source: String(fd.get('source') || '').trim(),
+      note: [note, comparator ? `报告记为 ${comparator}${value}` : ''].filter(Boolean).join('\n'),
       reportId: String(fd.get('reportId') || '').trim()
     };
     if (!validLab(rec)) { msg.textContent = '请检查日期、指标和结果（数值结果需填数值与单位；定性结果需填结果）。'; msg.className = 'form-msg err'; return; }
@@ -816,36 +816,22 @@ function exportAll() {
   toast(reports.some(r => r.file) ? `备份已生成（含报告图片，约 ${mb} MB）` : '备份已生成，请保存到安全位置');
 }
 
-/* 合并导入的检验记录：同一天 / 同项目 / 同单位的视为同一条，以文件里的为准。
-   和粘贴导入的规则保持一致，重复导入不会翻倍。 */
-function mergeLabsByKey(recs) {
-  const keyOf = r => `${r.date}|${String(r.category || '').trim()}|${String(r.name || '').trim()}|${String(r.unit || '').trim()}`;
-  const inc = new Map(recs.map(r => [keyOf(r), r]));
-  const kept = labs.filter(r => {
-    const h = inc.get(keyOf(r));
-    return !h || h.id === r.id;
-  });
-  const map = new Map(kept.map(r => [r.id, r]));
-  recs.forEach(r => map.set(r.id, r));
+/* 备份已经携带稳定 ID。按 ID 更新，并保留旧客户端不认识的字段。 */
+function mergeBackupLabs(recs) {
+  const map = new Map(labs.map(r => [r.id, r]));
+  recs.forEach(r => map.set(r.id, { ...map.get(r.id), ...r }));
   return [...map.values()];
 }
 
-/* 合并导入的报告：先按 id；再按「日期 + 名称」认作同一份（换过设备的备份、
-   重新生成的录入包都不会多出一份）。同一份时用文件里非空的字段覆盖，
-   文件里没有的（比如没带图）保留本机已有的。
-   返回 idMap：文件里的报告 id → 本机实际的 id，供重指检验记录的 reportId。 */
+/* 只用稳定 ID 识别备份里的报告。文件里缺失的内容保留本机原值。 */
 function mergeReports(recs) {
   const next = reports.map(r => ({ ...r }));
-  const idMap = new Map();
   recs.forEach(src => {
-    let hit = next.find(r => r.id === src.id) || next.find(r => r.date === src.date && r.title === src.title);
+    const hit = next.find(r => r.id === src.id);
     if (!hit) {
-      const rec = { ...src };
-      next.push(rec);
-      idMap.set(src.id, rec.id);
+      next.push({ ...src });
       return;
     }
-    idMap.set(src.id, hit.id);
     Object.keys(src).forEach(k => {
       if (k === 'id') return;
       const v = src[k];
@@ -854,13 +840,7 @@ function mergeReports(recs) {
     });
     if (!hit.createdAt) hit.createdAt = src.createdAt || Date.now();
   });
-  return { list: next, idMap };
-}
-/* 把文件里记录的 reportId 换成本机实际的报告 id，避免指向不存在的报告 */
-function remapReportIds(recs, idMap) {
-  if (!idMap.size) return recs;
-  return recs.map(r => (r.reportId && idMap.has(r.reportId) && idMap.get(r.reportId) !== r.reportId)
-    ? { ...r, reportId: idMap.get(r.reportId) } : r);
+  return next;
 }
 
 async function importFile(file) {
@@ -868,23 +848,19 @@ async function importFile(file) {
   try {
     const obj = JSON.parse(await file.text());
     let okCount = 0, wCount = 0, rCount = 0, bCount = 0;
-    // 报告先合，拿到 id 映射；再把检验记录的 reportId 换成本机实际的报告
-    let idMap = new Map();
     if (obj.format === 'health-archive' && Array.isArray(obj.reports)) {
       const valid = obj.reports.filter(validReport).map(normReport);
-      const merged = mergeReports(valid);
-      idMap = merged.idMap;
-      if (!persistReports(merged.list)) return;
+      if (!await persistImportedReports(mergeReports(valid))) return;
       rCount = valid.length;
     }
     if (obj.format === 'health-labs' && Array.isArray(obj.records)) {
-      const recs = obj.records.filter(validLab);
+      const recs = obj.records.filter(row => validLab(row, true));
       if (!recs.length && obj.records.length) throw new Error('invalid');
-      if (!persistLabs(mergeLabsByKey(recs))) return;
+      if (!await persistImportedLabs(mergeBackupLabs(recs))) return;
       okCount = recs.length;
     } else if (obj.format === 'health-archive' && Array.isArray(obj.labs)) {
-      const recs = remapReportIds(obj.labs.filter(validLab), idMap);
-      if (!persistLabs(mergeLabsByKey(recs))) return;
+      const recs = obj.labs.filter(row => validLab(row, true));
+      if (!await persistImportedLabs(mergeBackupLabs(recs))) return;
       if (Array.isArray(obj.weights)) {
         const wm = new Map(state.weights.map(w => [w.id, w]));
         obj.weights.filter(w => w && typeof w.date === 'string' && Number.isFinite(w.kg)).forEach(w => wm.set(w.id, w));
@@ -1403,6 +1379,7 @@ function importPreviewHTML() {
       <span class="hint">${imp.ocrFiles && imp.ocrFiles.length
         ? '选「＋ 新建一份报告」会把刚才的照片一并存成原件'
         : (reports.length ? '这批结果会指向所选报告的原件' : '还没有报告原件，可以选「＋ 新建一份报告」')}</span>
+      <span class="hint">同一报告重导会跳过完全匹配的结果，保留同批复测次数。未关联报告的结果会逐条新增。</span>
     </div>
     <details class="imp-skip" ${imp.skipped.length ? '' : 'hidden'}>
       <summary>跳过 ${imp.skipped.length} 行，查看原因</summary>
@@ -1429,6 +1406,7 @@ function probText(p) { return PROB_TEXT[p] || p; }
 function flagCell(r) {
   if (r.flag === 'H') return '<span class="fl up" title="报告标 ↑ / 定性异常">↑</span>';
   if (r.flag === 'L') return '<span class="fl down" title="报告标 ↓">↓</span>';
+  if (labComparator(r)) return '<span class="fl na">—</span>';
   if (r.qualitative && !(typeof r.value === 'number' && Number.isFinite(r.value))) {
     if (r.flag === 'N') return '<span class="fl ok">正常</span>';
     return '<span class="fl na" title="定性结果">—</span>';
@@ -1443,7 +1421,7 @@ function flagCell(r) {
 function impRowHTML(r, i) {
   const bad = r.conf === 'low';
   const hasNum = typeof r.value === 'number' && Number.isFinite(r.value);
-  const out = hasNum && ((r.low !== null && r.value < r.low) || (r.high !== null && r.value > r.high));
+  const out = hasNum && !labComparator(r) && ((r.low !== null && r.value < r.low) || (r.high !== null && r.value > r.high));
   return `<tr class="${r.include ? '' : 'off'}${bad ? ' low' : ''}" data-row="${i}">
     <td><input type="checkbox" data-imp-check="${i}" ${r.include ? 'checked' : ''} aria-label="选择这一行"></td>
     <td><input type="date" class="imp-in date" value="${esc(r.date)}" data-imp="date" data-i="${i}"></td>
@@ -1479,92 +1457,121 @@ function applyParsed(res) {
   renderImportBody();
 }
 
-async function commitImport() {
-  const picked = imp.rows.filter(r => r.include);
-  if (!picked.length) { toast('还没有勾选任何记录'); return; }
-
-  // 先确定这批结果归到哪份报告：已有 / 现场新建 / 不关联
-  let rid = imp.reportId && imp.reportId !== '__new' ? imp.reportId : '';
-  if (imp.reportId === '__new') {
-    const d = ($('#impNewDate') || {}).value || imp.date;
-    const t = (($('#impNewTitle') || {}).value || '').trim();
-    const pn = (($('#impNewPanel') || {}).value || '').trim();
-    const sp = (($('#impNewSpec') || {}).value || '').trim();
-    const h = (($('#impNewHospital') || {}).value || '').trim();
-    if (!t) { toast('新报告还没填名称'); return; }
-    // 走图片识别来的，照片已经在手里，直接一起存成原件，不用再传一次
-    let file = '';
-    if (imp.ocrFiles && imp.ocrFiles.length) {
-      try {
-        file = await shrinkImage(imp.ocrFiles[0]);
-      } catch (e) {
-        file = '';
-        toast('照片存原件失败，报告仍会创建，可以稍后补传');
+// The legacy parser accepts < and >. Recover extended operators from the
+// source result after giving that parser its compatible spelling.
+function parseLegacyLabImport(raw, csv, date) {
+  const signs = /([<＜>＞]\s*[=＝]?|[=＝≤≥])\s*(?=-?\d)/g;
+  const normalized = String(raw).replace(signs, (match) => /[>＞≥]/.test(match) ? '>' : '<');
+  const result = csv ? LabParse.csv(normalized, { date }) : LabParse.text(normalized, { date });
+  const lines = String(raw).split(/\r?\n/);
+  const cells = csv && !result.error ? LabParse.splitRows(raw, result.delim) : null;
+  const resultColumn = cells?.slice(0, 15)
+    .map(row => row.findIndex(column => /^(检验结果|结果值|测定值|结果|数值|value|result)(?:\s*[(（].*)?$/i.test(column.trim())))
+    .find(index => index >= 0);
+  const timeColumn = cells?.slice(0, 15)
+    .map(row => row.findIndex(column => /^(采样时间|采集时间|检查时间|检验时间|日期|时间|date)$/i.test(column.trim())))
+    .find(index => index >= 0);
+  const timestamp = /20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}(?:日)?[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)(?![\d:])/;
+  const operators = /([<＜>＞]\s*[=＝]?|[=＝≤≥])\s*(-?\d+(?:\.\d+)?)/g;
+  result.rows.forEach(row => {
+    const timeSource = cells ? cells[row.no - 1]?.[timeColumn] : lines[row.no - 1];
+    const time = timestamp.exec(timeSource || '');
+    if (time && LabParse.findDate(timeSource) === row.date) row.observedAt = row.date + 'T' + time[1];
+    if (!row.cmp) return;
+    const src = cells ? cells[row.no - 1]?.[resultColumn] : lines[row.no - 1];
+    for (const match of (src || '').matchAll(operators)) {
+      const token = match[1].replace(/\s/g, '').replace(/＜/g, '<').replace(/＞/g, '>')
+        .replace(/＝/g, '=').replace('≤', '<=').replace('≥', '>=');
+      if (Number(match[2]) === row.value && row.cmp === (token.startsWith('>') ? '>' : '<')) {
+        row.cmp = token;
+        break;
       }
     }
-    const rec = normReport({
-      id: (crypto.randomUUID && crypto.randomUUID()) || String(Date.now()),
-      date: d, title: t, panel: pn, specimen: sp, hospital: h, note: '', file, createdAt: Date.now()
-    });
-    if (!persistReports([...reports, rec])) return;
-    rid = rec.id;
-  }
+  });
+  return result;
+}
 
-  const byKey = new Map(labs.map(r => [`${r.date}|${r.category}|${r.name.trim()}|${r.unit.trim()}`, r]));
-  const next = labs.slice();
-  let added = 0, updated = 0, bad = 0;
-
-  for (const r of picked) {
-    const date = String(r.date || '').trim();
-    const name = String(r.name || '').trim();
-    const qual = String(r.qualitative || '').trim();
-    const hasNum = typeof r.value === 'number' && Number.isFinite(r.value);
-    const isQual = !!qual && !hasNum;   // 定性结果：没有数值
-    const unit = isQual ? String(r.unit || '').trim() : (String(r.unit || '').trim() || '—');   // 报告没印单位时用 — 占位，不编造单位
-    const value = isQual ? null : Number(r.value);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !name) { bad++; continue; }
-    if (!isQual && !Number.isFinite(value)) { bad++; continue; }
-    if (!isQual && !unit) { bad++; continue; }
-
-    const flag = r.flag || (isQual ? qualFlagOf(qual) : calcLabFlag(value, r.low, r.high));
-    const note = (!isQual && r.cmp) ? `报告记为 ${r.cmp}${value}` : '';
-    const k = `${date}|${r.category}|${name}|${unit}`;
-    const old = byKey.get(k);
-    if (old) {
-      old.value = value;
-      old.qualitative = isQual ? qual : '';
-      old.flag = flag;
-      old.low = isQual ? null : r.low;
-      old.high = isQual ? null : r.high;
-      if (imp.source) old.source = imp.source;
-      if (note) old.note = note;
-      if (rid) old.reportId = rid;
-      updated++;
-    } else {
-      const rec = {
-        id: (crypto.randomUUID && crypto.randomUUID()) || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        date, category: r.category, name, value,
-        qualitative: isQual ? qual : '',
-        unit, low: isQual ? null : r.low, high: isQual ? null : r.high, flag,
-        source: imp.source || '', note,
-        reportId: rid
-      };
-      next.push(rec);
-      byKey.set(k, rec);
-      added++;
+function mergeImportedReportLabs(existing, incoming) {
+  function contextKey(value) {
+    if (Array.isArray(value)) return value.map(contextKey);
+    if (value && typeof value === 'object') {
+      const values = Object.entries(value).sort(([a], [b]) => a.localeCompare(b));
+      return values.length ? values.map(([key, item]) => [key, contextKey(item)]) : '';
     }
+    return value ?? '';
   }
+  const clean = value => String(value ?? '').trim();
+  const fingerprint = row => JSON.stringify([
+    row.reportId, clean(row.observedAt) || row.date, clean(row.category), clean(row.name), clean(row.unit),
+    row.value ?? null, clean(row.qualitative), labComparator(row), row.low ?? null, row.high ?? null,
+    clean(row.method), contextKey(row.context)
+  ]);
+  const counts = new Map();
+  existing.forEach(row => {
+    if (!row.reportId) return;
+    const key = fingerprint(row);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  });
+  return incoming.filter(row => {
+    if (!row.reportId) return true;
+    const key = fingerprint(row);
+    const count = counts.get(key) || 0;
+    if (!count) return true;
+    counts.set(key, count - 1);
+    return false;
+  });
+}
 
-  if (!added && !updated) { toast('没有可写入的记录，请检查日期与单位'); return; }
-  if (!persistLabs(next)) return;
-  closeModal();
-  // 一次导入多条时不强行停在最后一条，交给默认规则挑（记录最多 / 有异常）
-  if (picked.length === 1) ui.metric = labKey(next[next.length - 1]);
-  if (currentPage() !== 'labs') location.hash = '#/labs';
-  else renderLabs();
-  const parts = [];
-  if (added) parts.push(`新增 ${added} 条`);
-  if (updated) parts.push(`更新 ${updated} 条`);
-  if (bad) parts.push(`${bad} 条不完整已跳过`);
-  toast('已写入：' + parts.join('、'));
+async function commitImport() {
+  if (imp.saving) return;
+  const picked = imp.rows.filter(r => r.include);
+  if (!picked.length) { toast('还没有勾选任何记录'); return; }
+  const creating = imp.reportId === '__new';
+  const rid = creating ? (imp.newReportId ||= newId('rep')) : imp.reportId;
+  const batchId = (imp.batchId ||= newId('batch'));
+  const incoming = picked.map(row => {
+    const value = Number.isFinite(row.value) ? row.value : null;
+    const comparator = value === null ? '' : labComparator(row);
+    return {
+      id: newId('lab'), date: row.date, observedAt: row.observedAt || row.date,
+      category: row.category, name: String(row.name || '').trim(), value,
+      qualitative: String(row.qualitative || '').trim(),
+      unit: String(row.unit || '').trim() || (value === null ? '' : '—'),
+      low: row.low ?? null, high: row.high ?? null, flag: row.flag || '',
+      comparator, batchId, source: imp.source || '',
+      note: [row.note, comparator ? `报告记为 ${comparator}${value}` : ''].filter(Boolean).join('\n'),
+      reportId: rid
+    };
+  }).filter(validLab);
+  if (!incoming.length) { toast('没有可写入的记录，请检查日期和结果'); return; }
+  if (rid && !creating && !reports.some(r => r.id === rid)) { toast('所选报告已移除，请重新选择'); return; }
+
+  imp.saving = true;
+  try {
+    if (creating && !reports.some(r => r.id === rid)) {
+      const t = ($('#impNewTitle')?.value || '').trim();
+      if (!t) { toast('新报告还没填名称'); return; }
+      let file = '';
+      if (imp.ocrFiles?.length) {
+        try { file = await shrinkImage(imp.ocrFiles[0]); }
+        catch { toast('照片存原件失败，报告仍会创建，可以稍后补传'); }
+      }
+      const rec = normReport({
+        id: rid, date: $('#impNewDate')?.value || imp.date, title: t,
+        panel: $('#impNewPanel')?.value || '', specimen: $('#impNewSpec')?.value || '',
+        hospital: $('#impNewHospital')?.value || '', note: '', file, createdAt: Date.now()
+      });
+      if (!await persistImportedReports([...reports, rec])) return;
+    }
+
+    const added = mergeImportedReportLabs(labs, incoming);
+    if (added.length && !await persistImportedLabs([...labs, ...added])) return;
+    closeModal();
+    if (incoming.length === 1) ui.metric = labKey(incoming[0]);
+    if (currentPage() !== 'labs') location.hash = '#/labs';
+    else renderLabs();
+    toast(`新增 ${added.length} 条，跳过同报告重复 ${incoming.length - added.length} 条，跳过无效 ${picked.length - incoming.length} 条`);
+  } finally {
+    imp.saving = false;
+  }
 }

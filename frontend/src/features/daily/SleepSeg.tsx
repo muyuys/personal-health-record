@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
+import { showWriteError } from '../../lib/writeFeedback';
+import { dailyMeasurements } from './measurements';
 import { api } from '../../api/client';
 import type { SleepLog } from '../../api/types';
 import { EChart, type EChartPoint } from '../../lib/EChart';
@@ -86,12 +88,14 @@ export function SleepSeg() {
   const { setHead } = useHead();
   const [form, setForm] = useState<null | SleepLog>(null);
   const [saving, setSaving] = useState(false);
+  const [pendingImport, setPendingImport] = useState<SleepLog[] | null>(null);
+  const [importing, setImporting] = useState(false);
   const [page, setPage] = useState(1);
   const [msg, setMsg] = useState<string | null>(null);
   const [group, setGroup] = useState<SleepGroupKey>('duration');
   const [range, setRange] = useState<SleepRangeKey>('all');
   const fileRef = useRef<HTMLInputElement>(null);
-  const list = (data?.sleepLogs ?? []).slice().sort((a, b) => b.date.localeCompare(a.date));
+  const list = dailyMeasurements(data).sleepLogs.sort((a, b) => b.date.localeCompare(a.date));
 
   useEffect(() => {
     setHead({
@@ -143,36 +147,57 @@ export function SleepSeg() {
       const rec: SleepLog = { ...form, id: form.id || uid(), createdAt: form.createdAt || Date.now() };
       const isNew = !form.id;
       const next = isNew ? [...(data?.sleepLogs ?? []), rec] : (data?.sleepLogs ?? []).map((s) => (s.id === rec.id ? rec : s));
-      await api.putTable('sleep-logs', next);
+      await api.putTable('sleep-logs', next, data?.snapshotVersion);
       await reload();
       setForm(null);
+    } catch (error) {
+      showWriteError(error);
     } finally {
       setSaving(false);
     }
   };
   const del = async (id: string) => {
-    await api.putTable('sleep-logs', (data?.sleepLogs ?? []).filter((s) => s.id !== id));
-    await reload();
+    try {
+      await api.putTable('sleep-logs', (data?.sleepLogs ?? []).filter((s) => s.id !== id), data?.snapshotVersion);
+      await reload();
+    } catch (error) {
+      showWriteError(error);
+    }
   };
   const onFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f) return;
-    setMsg('解析中…');
-    const text = await f.text();
-    const { rows, error } = parseXiaomiSleepCSV(text);
-    if (error) { setMsg('解析失败：' + error); return; }
-    // 按日期去重合并
-    const byDate = new Map((data?.sleepLogs ?? []).map((s) => [s.date, s]));
-    let added = 0;
-    for (const r of rows) if (!byDate.has(r.date)) { byDate.set(r.date, r); added++; }
+    e.target.value = '';
     try {
-      await api.putTable('sleep-logs', Array.from(byDate.values()));
+      const { rows, error } = parseXiaomiSleepCSV(await f.text());
+      if (error) { setMsg('解析失败：' + error); return; }
+      setPendingImport(rows);
+      setMsg(null);
+      await saveImport(rows);
+    } catch {
+      setMsg('读取 CSV 文件失败。');
+    }
+  };
+  const saveImport = async (rows: SleepLog[]) => {
+    if (!data || importing) return;
+    setImporting(true);
+    // 按日期去重合并
+    const current = data.sleepLogs ?? [];
+    const importedDates = new Set(current.filter((s) => s.source === 'mi-band').map((s) => s.date));
+    const added = rows.filter((row) => {
+      if (importedDates.has(row.date)) return false;
+      importedDates.add(row.date);
+      return true;
+    });
+    try {
+      if (added.length) await api.putTable('sleep-logs', [...current, ...added], data.snapshotVersion);
       await reload();
-      setMsg(`导入完成：新增 ${added} 条睡眠记录（重复日期已跳过）。`);
+      setPendingImport(null);
+      setMsg(`导入完成：新增 ${added.length} 条睡眠记录（同一设备的重复日期已跳过）。`);
     } catch (err) {
       setMsg('保存失败：' + (err instanceof Error ? err.message : String(err)));
     } finally {
-      if (fileRef.current) fileRef.current.value = '';
+      setImporting(false);
     }
   };
 
@@ -180,6 +205,14 @@ export function SleepSeg() {
     <div className="stack">
       <input ref={fileRef} type="file" accept=".csv,.txt" style={{ display: 'none' }} onChange={(e) => void onFile(e)} />
       {msg && <div className="notice" role="status">{msg}</div>}
+      {pendingImport && (
+        <div className="form-actions">
+          <button className="btn btn-primary" type="button" disabled={importing} onClick={() => void saveImport(pendingImport)}>
+            {importing ? '写入中…' : `写入 ${pendingImport.length} 条设备记录`}
+          </button>
+          <button className="btn btn-secondary" type="button" disabled={importing} onClick={() => setPendingImport(null)}>取消</button>
+        </div>
+      )}
 
       {list.length === 0 ? (
         <section className="card">
@@ -289,7 +322,10 @@ export function SleepSeg() {
                         <td className="num">{Number.isFinite(s.score as number) ? s.score : '—'}</td>
                         <td style={{ color: 'var(--ink-4)', fontSize: 10.5 }}>{[s.bedtime, s.wake].filter(Boolean).join(' → ') || '—'}</td>
                         <td style={{ color: 'var(--ink-4)', fontSize: 10.5 }}>{s.note || (s.source === 'mi-band' ? '小米手环' : '—')}</td>
-                        <td className="act"><button type="button" onClick={() => setForm({ ...s })}>编辑</button><button className="danger" type="button" onClick={() => void del(s.id)}>删除</button></td>
+                        <td className="act">{s.measurementSource || <>
+                          <button type="button" onClick={() => setForm({ ...s })}>编辑</button>
+                          <button className="danger" type="button" onClick={() => void del(s.id)}>删除</button>
+                        </>}</td>
                       </tr>
                     ))}
                   </tbody>

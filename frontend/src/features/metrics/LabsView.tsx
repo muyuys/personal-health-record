@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
+import { labComparator } from './labImport';
 import { attachmentUrl } from '../../api/profile';
 import { EChart } from '../../lib/EChart';
 import { useReportModal } from '../reports/ReportModal';
@@ -16,10 +17,10 @@ import type { Lab, Report } from '../../api/types';
 const pad = (n: number) => String(n).padStart(2, '0');
 const num = (v: number | null | undefined) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? '—' : String(Number(Number(v).toPrecision(10))));
 function cutoffDate() { const d = new Date(); d.setFullYear(d.getFullYear() - 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
-function labValueText(r: Lab) { return r.value !== null && Number.isFinite(r.value as number) ? num(r.value) : (r.qualitative || ''); }
+function labValueText(r: Lab) { return Number.isFinite(r.value) ? labComparator(r) + num(r.value) : (r.qualitative || ''); }
 function isAbnormal(r: Lab) {
   if (r.flag === 'H' || r.flag === 'L') return true;
-  if (typeof r.value !== 'number' || !Number.isFinite(r.value)) return false;
+  if (typeof r.value !== 'number' || !Number.isFinite(r.value) || (labComparator(r) && labComparator(r) !== '=')) return false;
   return (r.low !== null && r.value < (r.low as number)) || (r.high !== null && r.value > (r.high as number));
 }
 const labRange = (r: Lab) => (r.low === null && r.high === null ? '—' : `${r.low === null ? '—' : num(r.low)} – ${r.high === null ? '—' : num(r.high)}`);
@@ -73,7 +74,7 @@ export function LabsView({ go }: { go: (to: string) => void }) {
 
   const selGroup = metricOptions.find((g) => g.key === selKey) || null;
   const ids = useMemo(() => new Set(scoped.map((r) => r.id)), [scoped]);
-  const pts = selGroup ? selGroup.records.filter((r) => ids.has(r.id) && r.value !== null && Number.isFinite(r.value as number)).map((r) => ({ date: r.date, value: r.value as number })) : [];
+  const pts = selGroup ? selGroup.records.filter((r) => ids.has(r.id) && (!r.comparator || r.comparator === '=') && Number.isFinite(r.value)).map((r) => ({ date: r.date, value: r.value as number })) : [];
   const low = selGroup?.records.slice().reverse()[0]?.low ?? null;
   const high = selGroup?.records.slice().reverse()[0]?.high ?? null;
 

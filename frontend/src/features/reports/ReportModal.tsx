@@ -6,12 +6,13 @@ import { useRef, useState } from 'react';
 import { Icon } from '../../components/icons';
 import { useModal } from '../../components/Modal';
 import { useStore } from '../../store/useStore';
-import { api } from '../../api/client';
+import { api, nextSnapshotVersion } from '../../api/client';
 import { attachmentUrl } from '../../api/profile';
 import { getCapabilities } from '../../api/runtime';
 import type { Report, Lab } from '../../api/types';
 import { visitReportIds } from './ReportPicker';
 import { shrinkImage, shrinkDataUrl, IMAGE_PRESETS } from '../../lib/image';
+import { comparatorOf, importedLab, labComparator, mergeReportLabs, parseImportedValue } from '../metrics/labImport';
 
 const uid = () => 'rep' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const PANELS = ['生化', '血常规', '尿常规', '肝功能', '肾功能', '血脂', '影像'];
@@ -87,8 +88,13 @@ function ReportModalBody({
   });
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
+  const reportIds = useRef<string[]>([]);
   // 解析结果：原文行 + 结构化检验项（可编辑）+ 报告元信息
-  type ParsedLab = { category: string; name: string; value: string; qualitative: string; unit: string; low: string; high: string; flag: string };
+  type ParsedLab = {
+    [key: string]: unknown;
+    date?: string; category: string; name: string; value: string;
+    qualitative: string; unit: string; low: string; high: string; flag: string;
+  };
   const [ocr, setOcr] = useState<{ idx: number; busy: boolean; lines: string[]; err: string; labs: ParsedLab[]; meta: Record<string, string> } | null>(null);
   const [importing, setImporting] = useState(false);
   const [importMsg, setImportMsg] = useState<string | null>(null);
@@ -117,18 +123,26 @@ function ReportModalBody({
       // 旧原件可能是未压缩大图：送模型前也压一下（已压缩的会原样返回）
       dataUrl = await shrinkDataUrl(dataUrl, IMAGE_PRESETS.report);
       const r = await api.ai.parse(dataUrl);
-      const lines = (r?.lines || []).map((x: any) => (typeof x === 'string' ? x : x.text)).filter(Boolean);
-      const labs: ParsedLab[] = (r?.labs || []).map((l: any) => ({
-        category: String(l.category ?? ''),
-        name: String(l.name ?? ''),
-        value: l.value == null ? '' : String(l.value),
-        qualitative: String(l.qualitative ?? ''),
-        unit: String(l.unit ?? ''),
-        low: l.low == null ? '' : String(l.low),
-        high: l.high == null ? '' : String(l.high),
-        flag: String(l.flag ?? ''),
-      }));
+      const lines: string[] = (r?.lines || []).map((x: any) => (typeof x === 'string' ? x : x.text)).filter(Boolean);
       const meta: Record<string, string> = r?.meta && typeof r.meta === 'object' ? r.meta : {};
+      const textRows = window.LabParse?.text(lines.join('\n'), { date: draft.date || meta.date }).rows ?? [];
+      const labs: ParsedLab[] = (r?.labs || []).map((l: any) => {
+        const name = String(l.name ?? ''), unit = String(l.unit ?? '');
+        const rawValue = l.value == null ? '' : String(l.value);
+        const parsed = parseImportedValue(rawValue);
+        const matching = textRows.filter((row) => row.name === name && row.unit === unit && row.value === parsed.value);
+        const fromText = matching.length === 1 ? matching[0] : undefined;
+        const comparator = comparatorOf(l.comparator ?? l.cmp) || parsed.comparator || comparatorOf(fromText?.cmp);
+        return {
+          ...l, name, unit, date: l.date || fromText?.date, observedAt: l.observedAt || fromText?.observedAt,
+          category: String(l.category ?? ''),
+          value: parsed.value === null ? rawValue : `${comparator}${parsed.value}`,
+          qualitative: String(l.qualitative ?? ''),
+          low: l.low == null ? '' : String(l.low),
+          high: l.high == null ? '' : String(l.high),
+          flag: String(l.flag ?? ''),
+        };
+      });
       // 用解析出的元信息补全空白的表单字段（不覆盖用户已填写的）
       setDraft((d) => ({
         date: d.date || meta.date || '',
@@ -168,65 +182,48 @@ function ReportModalBody({
     setDraft((d) => ({ ...d, note: nextNote.slice(0, 4000) }));
     setImportMsg('已将识别原文写入备注，点击下方「保存」后生效。');
   };
-  const numOrNull = (s: string): number | null => {
-    if (s === '' || s == null) return null;
-    const n = parseFloat(s);
-    return Number.isFinite(n) ? n : null;
+  const reportRows = () => {
+    const primaryId = report?.id || (reportIds.current[0] ||= uid());
+    if (report && !reports.some((r) => r.id === primaryId)) {
+      throw new Error('这份报告已被移除，请核对最新档案。');
+    }
+    const replacements = (files.length ? files : ['']).map((file, i): Report => {
+      const id = i === 0 ? primaryId : (reportIds.current[i] ||= uid());
+      const previous = reports.find((r) => r.id === id);
+      return { ...previous, ...draft, id, file, createdAt: previous?.createdAt ?? Date.now() };
+    });
+    const ids = new Set(replacements.map((row) => row.id));
+    return { primaryId, replacements, next: [...reports.filter((r) => !ids.has(r.id)), ...replacements] };
   };
 
-  // 把结构化检验项写入数据库并关联到这份报告（先保存报告拿到 id，再整表追加 labs）
   const importLabs = async () => {
-    if (!ocr || !ocr.labs.length) return;
+    if (!data || !ocr?.labs.length || importing) return;
     setImporting(true);
     setImportMsg(null);
     try {
-      // 1) 先落报告，拿到 reportId（新建报告时用 uid；编辑时用原 id）
-      const reportId = report?.id || uid();
-      const draftReport: Report = {
-        ...(report || {}),
-        id: reportId,
-        ...draft,
-        file: files[0] || report?.file || '',
-        createdAt: report?.createdAt || Date.now(),
-      } as Report;
-      const withoutThis = reports.filter((r) => r.id !== reportId);
-      let nextReports: Report[] = [...withoutThis, draftReport];
-      // 多图时其余图片各自成为一份报告（沿用原逻辑）
-      for (const f of files.slice(1)) {
-        nextReports.push({ id: uid(), ...draft, file: f, createdAt: Date.now() } as unknown as Report);
-      }
-      await api.putTable('reports', nextReports);
-      await linkVisit(reportId);
-
-      // 2) 生成 labs 记录，linked to reportId
-      const baseDate = draft.date || '';
-      const newLabs: Lab[] = ocr.labs
-        .filter((l) => l.name.trim())
-        .map((l) => ({
-          id: 'lab' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-          date: baseDate,
-          category: l.category.trim(),
-          name: l.name.trim(),
-          value: numOrNull(l.value),
-          unit: l.unit.trim(),
-          low: numOrNull(l.low),
-          high: numOrNull(l.high),
-          qualitative: l.qualitative.trim(),
-          flag: ['H', 'L'].includes(l.flag.toUpperCase()) ? l.flag.toUpperCase() : '',
-          source: '',
-          note: '',
-          reportId,
-        } as Lab));
-      const existingLabs = data?.labs ?? [];
-      // 同一报告重解析时先移除旧关联，避免重复
-      const keepLabs = existingLabs.filter((l) => l.reportId !== reportId);
-      await api.putTable('labs', [...keepLabs, ...newLabs]);
+      const { primaryId, replacements, next } = reportRows();
+      const target = replacements[ocr.idx] ?? replacements[0];
+      const batchId = uid().replace(/^rep/, 'batch');
+      const incoming = ocr.labs.flatMap((l) => {
+        const parsed = parseImportedValue(l.value);
+        const row = importedLab({
+          batchId, ...l, date: l.date || draft.date, value: parsed.value,
+          comparator: parsed.comparator,
+          low: parseImportedValue(l.low).value, high: parseImportedValue(l.high).value,
+        }, uid().replace(/^rep/, 'lab'), target.id, '');
+        return row ? [row] : [];
+      });
+      if (!incoming.length) { setImportMsg('没有可写入的记录，请核对报告日期和结果。'); return; }
+      const merged = mergeReportLabs(labs, incoming);
+      const version = nextSnapshotVersion(data.snapshotVersion, await api.putTable('reports', next, data.snapshotVersion));
+      if (merged.added) await api.putTable('labs', merged.rows, version);
+      await linkVisit(primaryId);
       await reload();
       onSaved?.();
-      setImportMsg(`已入库：${newLabs.length} 条检验数据，已关联到报告「${draftReport.title || '未命名'}」。`);
+      setImportMsg(`新增 ${merged.added} 条，跳过同报告重复 ${merged.skipped} 条，跳过无效 ${ocr.labs.length - incoming.length} 条。`);
       setOcr(null);
-    } catch (e: any) {
-      setImportMsg('入库失败：' + (e?.message || '未知错误'));
+    } catch (e) {
+      setImportMsg('入库失败：' + (e instanceof Error ? e.message : String(e)));
     } finally {
       setImporting(false);
     }
@@ -259,54 +256,40 @@ function ReportModalBody({
   };
 
   const save = async () => {
-    if (!draft.title.trim() && !files.length) return;
+    if (!data || (!draft.title.trim() && !files.length)) return;
     setSaving(true);
     try {
-      let next: Report[];
-      let primaryId: string;
-      if (report) {
-        // 编辑已有报告：更新该条（用首张图片作为 file，若有多张则追加为新报告条目）
-        const [first, ...rest] = files.length ? files : [''];
-        next = reports.map((r) =>
-          r.id === report.id
-            ? { ...r, ...draft, file: first } as Report
-            : r,
-        );
-        primaryId = report.id;
-        for (const f of rest) {
-          next.push({ id: uid(), ...draft, file: f, createdAt: Date.now() } as unknown as Report);
-        }
-      } else {
-        next = [...reports];
-        primaryId = uid();
-        (files.length ? files : ['']).forEach((f, i) => {
-          next.push({ id: i === 0 ? primaryId : uid(), ...draft, file: f, createdAt: Date.now() } as unknown as Report);
-        });
-      }
-      await api.putTable('reports', next);
+      const { primaryId, next } = reportRows();
+      await api.putTable('reports', next, data.snapshotVersion);
       await linkVisit(primaryId);
       await reload();
       onSaved?.();
       close();
+    } catch (e) {
+      setImportMsg(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
     }
   };
 
   const del = async () => {
-    if (!report) return;
+    if (!data || !report) return;
     if (!window.confirm('删除这份报告？原件图片也会一并移除。')) return;
-    await api.putTable('reports', reports.filter((r) => r.id !== report.id));
-    await reload();
-    onDeleted?.();
-    close();
+    try {
+      await api.putTable('reports', reports.filter((r) => r.id !== report.id), data.snapshotVersion);
+      await reload();
+      onDeleted?.();
+      close();
+    } catch (e) {
+      setImportMsg(e instanceof Error ? e.message : String(e));
+    }
   };
 
   const linkedLabs: Lab[] = report ? labs.filter((l) => l.reportId === report.id) : [];
 
   const formatLabValue = (l: Lab): string => {
     if (typeof l.value === 'number' && Number.isFinite(l.value)) {
-      const vStr = String(Number(Number(l.value).toPrecision(10)));
+      const vStr = labComparator(l) + String(Number(Number(l.value).toPrecision(10)));
       return l.unit ? `${vStr} ${l.unit}` : vStr;
     }
     return l.qualitative?.trim() || '—';
@@ -316,6 +299,7 @@ function ReportModalBody({
     const f = String(l.flag || '').toUpperCase();
     if (f === 'H') return 'H';
     if (f === 'L') return 'L';
+    if (labComparator(l) && labComparator(l) !== '=') return '';
     if (typeof l.value === 'number' && Number.isFinite(l.value)) {
       if (typeof l.high === 'number' && Number.isFinite(l.high) && l.value > l.high) return 'H';
       if (typeof l.low === 'number' && Number.isFinite(l.low) && l.value < l.low) return 'L';
@@ -502,7 +486,7 @@ function ReportModalBody({
                     <button className="btn btn-primary" type="button" disabled={importing} onClick={() => void importLabs()}>
                       {importing ? '入库中…' : `确认入库（${ocr.labs.filter((l) => l.name.trim()).length} 条）`}
                     </button>
-                    <span className="hint" style={{ margin: 0 }}>入库前请核对数值与参考范围；会一并保存报告信息并关联。</span>
+                    <span className="hint" style={{ margin: 0 }}>请核对结果、比较符与参考范围。重导会跳过同一报告中完全匹配的结果。</span>
                   </div>
                 </>
               ) : (

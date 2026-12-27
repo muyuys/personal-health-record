@@ -209,7 +209,7 @@ export function VisitDetail({ id, onBack, onEdit, go, back }: Props) {
 
   const toggleTodo = async (tid: string) => {
     try {
-      await api.putState({ done: { ...done, [tid]: !done[tid] } });
+      await api.putState({ weights: store.data?.weights, done: { ...done, [tid]: !done[tid] } }, store.data?.snapshotVersion);
       await store.reload();
     } catch (e) {
       alert('更新失败：' + (e instanceof Error ? e.message : String(e)));

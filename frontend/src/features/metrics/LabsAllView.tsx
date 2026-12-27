@@ -5,6 +5,8 @@ import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
+import { labComparator, noteWithComparator, parseImportedValue } from './labImport';
+import { showWriteError } from '../../lib/writeFeedback';
 import { api } from '../../api/client';
 import { useImportModal } from './ImportModal';
 import type { Lab, Report } from '../../api/types';
@@ -22,13 +24,16 @@ const rangeText = (r: Lab) => {
 const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 function cutoff() { const d = new Date(); d.setFullYear(d.getFullYear() - 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
 function reportShort(t: string) { return (t || '').replace(/\s+/g, ' ').slice(0, 24); }
-function labValueText(r: Lab) { return r.value !== null && Number.isFinite(r.value as number) ? num(r.value) : (r.qualitative || ''); }
+function labValueText(r: Lab) { return Number.isFinite(r.value) ? labComparator(r) + num(r.value) : (r.qualitative || ''); }
 function isAbnormal(r: Lab) {
   if (r.flag === 'H' || r.flag === 'L') return true;
-  if (typeof r.value !== 'number' || !Number.isFinite(r.value)) return false;
+  if (typeof r.value !== 'number' || !Number.isFinite(r.value) || (labComparator(r) && labComparator(r) !== '=')) return false;
   return (r.low !== null && r.value < (r.low as number)) || (r.high !== null && r.value > (r.high as number));
 }
 function flagCell(r: Lab) {
+  if (r.flag === 'H') return <span className="fl up">↑</span>;
+  if (r.flag === 'L') return <span className="fl down">↓</span>;
+  if (labComparator(r) && labComparator(r) !== '=') return <span className="fl na">—</span>;
   if (r.qualitative && !(typeof r.value === 'number' && Number.isFinite(r.value))) {
     if (r.flag === 'H') return <span className="fl up" title="定性结果异常">↑</span>;
     if (r.flag === 'N') return <span className="fl ok" title="定性结果正常">·</span>;
@@ -120,21 +125,32 @@ export function LabsAllView({ go }: { go: (to: string) => void }) {
 
   const add = async () => {
     if (!draft.name.trim()) return;
+    const result = parseImportedValue(draft.value);
     const rec: Lab = {
       id: uid(), date: draft.date, category: draft.category, name: draft.name,
-      value: draft.value === '' ? null : parseFloat(draft.value), unit: draft.unit,
+      ...result, observedAt: draft.date, unit: draft.unit,
       low: draft.low === '' ? null : parseFloat(draft.low), high: draft.high === '' ? null : parseFloat(draft.high),
-      qualitative: '', flag: '', source: '手动录入', note: draft.note, reportId: '',
+      qualitative: result.value === null ? draft.value.trim() : '', flag: '', source: '手动录入',
+      note: noteWithComparator(draft.note, result.comparator, result.value), reportId: '',
     };
     setSaving(true);
     try {
-      await api.putTable('labs', [...labs, rec]);
+      await api.putTable('labs', [...labs, rec], data?.snapshotVersion);
       await reload();
       setDraft({ ...draft, name: '', value: '', low: '', high: '', note: '' });
       setAdding(false);
+    } catch (e) {
+      showWriteError(e);
     } finally { setSaving(false); }
   };
-  const del = async (id: string) => { await api.putTable('labs', labs.filter((l) => l.id !== id)); await reload(); };
+  const del = async (id: string) => {
+    try {
+      await api.putTable('labs', labs.filter((l) => l.id !== id), data?.snapshotVersion);
+      await reload();
+    } catch (e) {
+      showWriteError(e);
+    }
+  };
 
   const openEdit = (r: Lab) => {
     setEditing(r);
@@ -142,7 +158,7 @@ export function LabsAllView({ go }: { go: (to: string) => void }) {
       date: r.date || '',
       category: r.category || '其他',
       name: r.name || '',
-      value: r.value === null || r.value === undefined ? '' : String(r.value),
+      value: r.value == null ? (r.qualitative || '') : labComparator(r) + String(r.value),
       unit: r.unit || '',
       low: r.low === null || r.low === undefined ? '' : String(r.low),
       high: r.high === null || r.high === undefined ? '' : String(r.high),
@@ -151,23 +167,32 @@ export function LabsAllView({ go }: { go: (to: string) => void }) {
   };
   const saveEdit = async () => {
     if (!editing || !editDraft.name.trim()) return;
+    const latest = labs.find((row) => row.id === editing.id);
+    if (!latest) { showWriteError(new Error('这条检验结果已被移除，请核对最新档案。')); return; }
     const parseOrNull = (s: string) => (s.trim() === '' ? null : parseFloat(s));
+    const result = parseImportedValue(editDraft.value);
+    const dateChanged = editDraft.date !== latest.date;
     const updated: Lab = {
-      ...editing,
+      ...latest,
       date: editDraft.date,
       category: editDraft.category,
       name: editDraft.name,
-      value: parseOrNull(editDraft.value),
+      ...result,
+      qualitative: result.value === null ? editDraft.value.trim() : latest.qualitative,
+      observedAt: dateChanged ? editDraft.date : latest.observedAt,
+      ...(dateChanged ? { timePrecision: 'day' } : {}),
       unit: editDraft.unit,
       low: parseOrNull(editDraft.low),
       high: parseOrNull(editDraft.high),
-      note: editDraft.note,
+      note: noteWithComparator(editDraft.note, result.comparator, result.value),
     };
     setEditSaving(true);
     try {
-      await api.putTable('labs', labs.map((l) => (l.id === editing.id ? updated : l)));
+      await api.putTable('labs', labs.map((l) => (l.id === editing.id ? updated : l)), data?.snapshotVersion);
       await reload();
       setEditing(null);
+    } catch (e) {
+      showWriteError(e);
     } finally { setEditSaving(false); }
   };
 
@@ -180,7 +205,7 @@ export function LabsAllView({ go }: { go: (to: string) => void }) {
             <label className="field"><span>日期</span><input type="date" value={draft.date} onChange={(e) => setDraft((d) => ({ ...d, date: e.target.value }))} /></label>
             <label className="field"><span>类别</span><select value={draft.category} onChange={(e) => setDraft((d) => ({ ...d, category: e.target.value }))}>{CATS.map((c) => <option key={c}>{c}</option>)}</select></label>
             <label className="field"><span>项目</span><input value={draft.name} onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))} placeholder="如 血红蛋白" /></label>
-            <label className="field"><span>结果</span><input type="number" step="0.01" value={draft.value} onChange={(e) => setDraft((d) => ({ ...d, value: e.target.value }))} /></label>
+            <label className="field"><span>结果</span><input value={draft.value} placeholder="如 0、≤0.5 或阴性" onChange={(e) => setDraft((d) => ({ ...d, value: e.target.value }))} /></label>
             <label className="field"><span>单位</span><input value={draft.unit} onChange={(e) => setDraft((d) => ({ ...d, unit: e.target.value }))} /></label>
             <label className="field"><span>参考下限</span><input type="number" step="0.01" value={draft.low} onChange={(e) => setDraft((d) => ({ ...d, low: e.target.value }))} /></label>
             <label className="field"><span>参考上限</span><input type="number" step="0.01" value={draft.high} onChange={(e) => setDraft((d) => ({ ...d, high: e.target.value }))} /></label>
@@ -197,7 +222,7 @@ export function LabsAllView({ go }: { go: (to: string) => void }) {
             <label className="field"><span>日期</span><input type="date" value={editDraft.date} onChange={(e) => setEditDraft((d) => ({ ...d, date: e.target.value }))} /></label>
             <label className="field"><span>类别</span><select value={editDraft.category} onChange={(e) => setEditDraft((d) => ({ ...d, category: e.target.value }))}>{[...new Set([...CATS, ...cats, editDraft.category])].filter(Boolean).map((c) => <option key={c}>{c}</option>)}</select></label>
             <label className="field"><span>项目</span><input value={editDraft.name} onChange={(e) => setEditDraft((d) => ({ ...d, name: e.target.value }))} /></label>
-            <label className="field"><span>结果</span><input type="number" step="0.01" value={editDraft.value} onChange={(e) => setEditDraft((d) => ({ ...d, value: e.target.value }))} /></label>
+            <label className="field"><span>结果</span><input value={editDraft.value} onChange={(e) => setEditDraft((d) => ({ ...d, value: e.target.value }))} /></label>
             <label className="field"><span>单位</span><input value={editDraft.unit} onChange={(e) => setEditDraft((d) => ({ ...d, unit: e.target.value }))} /></label>
             <label className="field"><span>参考下限</span><input type="number" step="0.01" value={editDraft.low} onChange={(e) => setEditDraft((d) => ({ ...d, low: e.target.value }))} placeholder="留空则用标准参考" /></label>
             <label className="field"><span>参考上限</span><input type="number" step="0.01" value={editDraft.high} onChange={(e) => setEditDraft((d) => ({ ...d, high: e.target.value }))} placeholder="留空则用标准参考" /></label>

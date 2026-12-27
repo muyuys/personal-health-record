@@ -76,6 +76,12 @@
     return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
   }
 
+  function observedAt(s, date) {
+    if (!date || findDate(s) !== date) return '';
+    const match = String(s).match(/(?:20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2})(?:日)?[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)(?![\d:])/);
+    return match ? date + 'T' + match[1] : '';
+  }
+
   /* 报告常用两位年份：采样时间 26-09-04 11:52。只在含时间/日期字样的行里启用，
      避免把参考区间之类误判成日期。 */
   const SHORT_DATE_RE = /(?:^|[^\d])(\d{2})\s*-\s*(\d{1,2})\s*-\s*(\d{1,2})(?:[^\d]|$)/;
@@ -109,18 +115,19 @@
 
   function parseValue(tok) {
     if (tok == null) return null;
-    let t = String(tok).trim();
+    let t = halfWidth(String(tok)).trim();
     if (!t) return null;
     let flag = '';
     if (/[↑⇑]/.test(t)) flag = 'H';
     if (/[↓⇓]/.test(t)) flag = 'L';
     t = t.replace(/[↑↓⇑⇓*#＊]/g, '').replace(/[（(]\s*[HLhl]\s*[）)]/g, '').trim();
-    const m = t.match(/^([<>])?\s*(-?\d+(?:\.\d+)?)\s*([HLhl])?$/);
+    const m = t.match(/^([<>]\s*=?|[=≤≥])?\s*(-?\d+(?:\.\d+)?)\s*([HLhl])?$/);
     if (!m) return null;
     const v = Number(m[2]);
     if (!Number.isFinite(v)) return null;
     if (!flag && m[3]) flag = m[3].toUpperCase();
-    return { v, flag, cmp: m[1] || '' };
+    const cmp = (m[1] || '').replace(/\s/g, '').replace('≤', '<=').replace('≥', '>=');
+    return { v, flag, cmp };
   }
 
   /* 注意：不把单独的「-」当作阴性——它在报告里更常是区间分隔符 */
@@ -259,7 +266,12 @@
     if (d) {
       ctx.date = d;
       ctx.found = d;
+      const time = observedAt(line, d);
       body = line.replace(DATE_RE, ' ');
+      if (time) {
+        const i = body.indexOf(time.slice(11));
+        if (i >= 0) body = body.slice(0, i).replace(/(?:日)?[T ]?$/, ' ') + body.slice(i + time.length - 11);
+      }
       const rest = body.replace(/\b\d{1,2}:\d{2}(:\d{2})?\b/g, ' ').replace(/[\s:：,，、]/g, '');
       if (!rest || /^(采样|送检|检验|检查|报告|打印|采集|收到)?(日期|时间|日)?$/.test(rest)) {
         return { kind: 'date', date: d };
@@ -331,6 +343,7 @@
       return { kind: 'skip', why: '没有数值（未纳入）' };
     }
 
+    body = body.replace(/([<>]\s*=?|[=≤≥])\s+(?=-?\d)/g, (token) => token.replace(/\s/g, ''));
     let toks = tokens(body);
     if (toks.length < 2) toks = body.split(/\s+/).filter(Boolean);
     if (!toks.length) return { kind: 'skip', why: '没有数值' };
@@ -355,7 +368,7 @@
         if (qi > 0) return buildQualRecord(ctx, cleanName(toks.slice(0, qi).join(' ')), parseQualitative(toks[qi]), body);
         return qualFromPending(ctx, parseQualitative(toks[0]), body);
       }
-      const loose = body.match(/^([^\d]+?)\s*([<>]?\d+(?:\.\d+)?)\s*(.*)$/);
+      const loose = body.match(/^([^\d]+?)\s*((?:[<>]=?|[=≤≥])?-?\d+(?:\.\d+)?)\s*(.*)$/);
       if (!loose) return { kind: 'skip', why: '没有数值' };
       name = cleanName(loose[1]);
       val = parseValue(loose[2]);
@@ -474,7 +487,7 @@
         return;
       }
       if (r.kind === 'record') {
-        rows.push({ ...r, date: r.date || '', raw: line.trim().slice(0, 90), no: i + 1 });
+        rows.push({ ...r, date: r.date || '', observedAt: observedAt(line, r.date), raw: line.trim().slice(0, 90), no: i + 1 });
         return;
       }
       if (r.kind === 'skip') {
@@ -500,7 +513,7 @@
     ref: ['参考范围', '参考区间', '正常范围', '参考值', '正常值', '范围', '区间', 'reference', 'ref'],
     low: ['参考下限', '下限', '低值', '最小值', 'low', 'min'],
     high: ['参考上限', '上限', '高值', '最大值', 'high', 'max'],
-    date: ['检查日期', '采样日期', '送检日期', '检验日期', '报告日期', '日期', '时间', 'date'],
+    date: ['采样时间', '采集时间', '检查时间', '检验时间', '检查日期', '采样日期', '送检日期', '检验日期', '报告日期', '日期', '时间', 'observedat', 'date'],
     cat: ['项目类别', '类别', '分类', '科室', '专业组', '大类', '组套', 'category'],
     flag: ['结果提示', '提示', '异常标志', '标志', 'flag'],
     note: ['备注', '说明', 'note', 'remark']
@@ -574,6 +587,9 @@
       const r = rows[i];
       const name = cleanName(r[map.name] || '');
       const val = parseValue(r[map.value]);
+      const boundDate = map.date != null ? String(r[map.date] || '') : '';
+      const date = findDate(boundDate) || opts.date || '';
+      const time = observedAt(boundDate, date);
       if (!name && !val) continue;
       if (!name) { skipped.push({ line: r.join(delim).slice(0, 90), why: '缺项目名', no: i + 1 }); continue; }
       if (!val) {
@@ -583,9 +599,9 @@
           const catQ = map.cat != null ? String(r[map.cat] || '').trim() : '';
           out.push({
             kind: 'record',
-            date: (map.date != null && findDate(String(r[map.date] || ''))) || opts.date || '',
+            date, observedAt: time,
             category: CATS.includes(catQ) ? catQ : (matchCategory(name) || '其他'),
-            name, value: null, unit: '', low: null, high: null,
+            name, value: null, unit: map.unit != null ? String(r[map.unit] || '').trim() : '', low: null, high: null,
             flag: qo.flag, qualitative: qo.q, cmp: '',
             conf: 'high', problems: [], qualitativeOnly: true,
             note: map.note != null ? String(r[map.note] || '').trim().slice(0, 120) : '',
@@ -627,7 +643,7 @@
 
       out.push({
         kind: 'record',
-        date: (map.date != null && findDate(String(r[map.date] || ''))) || opts.date || '',
+        date, observedAt: time,
         category: CATS.includes(catRaw) ? catRaw : (matchCategory(name) || '其他'),
         name, value: val.v, unit, low, high, flag, cmp: val.cmp,
         qualitative: '',

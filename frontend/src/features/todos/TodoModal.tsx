@@ -5,6 +5,7 @@ import { useMemo, useState } from 'react';
 import { Icon } from '../../components/icons';
 import { useModal } from '../../components/Modal';
 import { useStore } from '../../store/useStore';
+import { showWriteError } from '../../lib/writeFeedback';
 import { api } from '../../api/client';
 import { ARCHIVE } from '../../lib/archive';
 import type { TodoItem } from '../../api/types';
@@ -126,10 +127,12 @@ function TodoModalBody({
         };
         next = [created, ...todoItems];
       }
-      await api.putTable('todos', next);
+      await api.putTable('todos', next, data?.snapshotVersion);
       await reload();
       onSaved?.();
       close();
+    } catch (error) {
+      showWriteError(error);
     } finally {
       setSaving(false);
     }
@@ -140,10 +143,12 @@ function TodoModalBody({
     if (!window.confirm(`删除待办「${todo.text}」？`)) return;
     setSaving(true);
     try {
-      await api.putTable('todos', todoItems.filter((t) => t.id !== todo.id));
+      await api.putTable('todos', todoItems.filter((t) => t.id !== todo.id), data?.snapshotVersion);
       await reload();
       onDeleted?.();
       close();
+    } catch (error) {
+      showWriteError(error);
     } finally {
       setSaving(false);
     }

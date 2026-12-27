@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
+import { showWriteError } from '../../lib/writeFeedback';
 import { api } from '../../api/client';
 import type { Symptom } from '../../api/types';
 
@@ -49,16 +50,22 @@ export function SymptomsSeg() {
       const rec: Symptom = { ...form, id: form.id || uid(), createdAt: form.createdAt || Date.now() };
       const isNew = !form.id;
       const next = isNew ? [...(data?.symptoms ?? []), rec] : (data?.symptoms ?? []).map((s) => (s.id === rec.id ? rec : s));
-      await api.putTable('symptoms', next);
+      await api.putTable('symptoms', next, data?.snapshotVersion);
       await reload();
       setForm(null);
+    } catch (error) {
+      showWriteError(error);
     } finally {
       setSaving(false);
     }
   };
   const del = async (id: string) => {
-    await api.putTable('symptoms', (data?.symptoms ?? []).filter((s) => s.id !== id));
-    await reload();
+    try {
+      await api.putTable('symptoms', (data?.symptoms ?? []).filter((s) => s.id !== id), data?.snapshotVersion);
+      await reload();
+    } catch (error) {
+      showWriteError(error);
+    }
   };
 
   return (

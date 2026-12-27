@@ -3,10 +3,12 @@
 // 增强：每餐支持拍照 → AI 估算热量范围与营养素，回填到该餐记录（照片暂存本地 /files/）。
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../../store/useStore';
+import { showWriteError } from '../../lib/writeFeedback';
 import { api } from '../../api/client';
 import { attachmentUrl } from '../../api/profile';
 import { getCapabilities } from '../../api/runtime';
 import { EChart, type EChartPoint } from '../../lib/EChart';
+import { dailyMeasurements, morningWeightPoints } from './measurements';
 import { shrinkImage, IMAGE_PRESETS } from '../../lib/image';
 import type { DietDay } from '../../api/types';
 
@@ -209,13 +211,10 @@ export function DietSeg() {
   // 执行趋势双图数据（按日期升序，不编造未记录值）
   const { weightPoints, kcalPoints } = useMemo(() => {
     const asc = (data?.dietDays ?? []).slice().sort((a, b) => a.date.localeCompare(b.date));
-    const wp: EChartPoint[] = [];
+    const wp = morningWeightPoints(dailyMeasurements(data).weights);
     const kp: EChartPoint[] = [];
     for (const d of asc) {
       if (!d.date) continue;
-      if (typeof d.morningWeight === 'number' && Number.isFinite(d.morningWeight) && d.morningWeight > 0) {
-        wp.push({ date: d.date, value: d.morningWeight });
-      }
       if (typeof d.kcalCenter === 'number' && Number.isFinite(d.kcalCenter)) {
         kp.push({ date: d.date, value: d.kcalCenter });
       } else if (
@@ -228,29 +227,37 @@ export function DietSeg() {
       }
     }
     return { weightPoints: wp, kcalPoints: kp };
-  }, [data?.dietDays]);
+  }, [data]);
 
   const save = async () => {
     if (!form) return;
     setSaving(true);
     try {
-      const isNew = !form.id;
-      const rec: DietDay = { ...form, id: form.id || uid(), createdAt: form.createdAt || Date.now() };
-      // 同日已有记录则覆盖
-      const existing = isNew ? days.find((d) => d.date === rec.date) : null;
-      let next: DietDay[];
-      if (existing) next = (data?.dietDays ?? []).map((d) => (d.id === existing.id ? { ...rec, id: existing.id, createdAt: existing.createdAt } : d));
-      else next = [...(data?.dietDays ?? []), rec];
-      await api.putTable('diet-days', next);
+      const existing = form.id ? days.find((day) => day.id === form.id) : days.find((day) => day.date === form.date);
+      if (form.id && !existing) { showWriteError(new Error('这条饮食记录已被移除，请核对最新档案。')); return; }
+      const rec: DietDay = {
+        ...existing, ...form, id: existing?.id || uid(), createdAt: existing?.createdAt || Date.now(),
+        morningWeight: existing?.morningWeight ?? null, waist: existing?.waist ?? null,
+        sleep: existing?.sleep ?? '', weightNote: existing?.weightNote ?? '',
+      };
+      if (existing && (rec.morningWeight != null || rec.waist != null || String(rec.sleep ?? '').trim())) rec.date = existing.date;
+      const next = existing ? days.map((day) => day.id === rec.id ? rec : day) : [...days, rec];
+      await api.putTable('diet-days', next, data?.snapshotVersion);
       await reload();
       setForm(null);
+    } catch (error) {
+      showWriteError(error);
     } finally {
       setSaving(false);
     }
   };
   const del = async (id: string) => {
-    await api.putTable('diet-days', (data?.dietDays ?? []).filter((d) => d.id !== id));
-    await reload();
+    try {
+      await api.putTable('diet-days', (data?.dietDays ?? []).filter((d) => d.id !== id), data?.snapshotVersion);
+      await reload();
+    } catch (error) {
+      showWriteError(error);
+    }
   };
 
   const field = (label: string, key: keyof DietDay, type = 'text', extra: Record<string, unknown> = {}) => (
@@ -282,7 +289,7 @@ export function DietSeg() {
       <section className="card">
         <div className="card-head">
           <h2>执行趋势</h2>
-          <span className="link">晨重有效 {weightPoints.length} 天 · 摄入有效 {kcalPoints.length} 天</span>
+          <span className="link">晨重 {weightPoints.length} 次 · 摄入 {kcalPoints.length} 条</span>
         </div>
         <div className="grid-2" style={{ gap: 'var(--sp-4)' }}>
           <div>
@@ -296,7 +303,7 @@ export function DietSeg() {
               name="晨重"
               height={220}
               onePerDay
-              emptyText="还没有记录晨重，填写每日晨重后可查看趋势"
+              emptyText="请在「体重」中记录晨重"
             />
           </div>
           <div>
@@ -321,11 +328,8 @@ export function DietSeg() {
         <section className="card">
           <div className="card-head"><h2>{form.id ? '编辑每日记录' : '记录今天'}</h2></div>
           <div className="form-grid">
-            {field('日期 *', 'date', 'date')}
-            {field('标准晨重 kg', 'morningWeight', 'number', { step: '0.1', placeholder: '晨起排尿后、进食前、同秤' })}
-            <label className="field wide"><span>称重条件 / 其他体重</span><input value={form.weightNote} onChange={(e) => setForm((f) => (f ? { ...f, weightNote: e.target.value } : f))} /></label>
-            {field('腰围 cm', 'waist', 'number', { step: '0.1' })}
-            {field('睡眠 小时', 'sleep')}
+            {field('日期 *', 'date', 'date', { readOnly: form.morningWeight != null || form.waist != null || !!String(form.sleep ?? '').trim() })}
+            <p className="hint wide">晨重、腰围与睡眠请在对应的日常健康记录中填写。</p>
             <label className="field wide"><span>饥饿 / 精神状态</span><input value={form.hunger} onChange={(e) => setForm((f) => (f ? { ...f, hunger: e.target.value } : f))} /></label>
             <label className="field wide"><span>活动后反应</span><input value={form.ankle} onChange={(e) => setForm((f) => (f ? { ...f, ankle: e.target.value } : f))} /></label>
             {MEALS.map(({ key, label }) => {
@@ -407,10 +411,10 @@ export function DietSeg() {
           </div>
           <section className="card">
             <div className="card-head"><h2>每日记录</h2><span className="link">{days.length} 条</span></div>
-            {days.length === 0 ? <p className="hint">还没有每日记录——先记今天的三餐、晨重与摄入估算。</p> : (
+            {days.length === 0 ? <p className="hint">还没有每日记录。可以先记今天的三餐与摄入估算。</p> : (
               <div className="table-wrap">
                 <table className="data">
-                  <thead><tr><th>日期</th><th>照片</th><th>晨重</th><th>摄入中心</th><th>营养素</th><th>完整度</th><th /></tr></thead>
+                  <thead><tr><th>日期</th><th>照片</th><th>历史晨重</th><th>摄入中心</th><th>营养素</th><th>完整度</th><th /></tr></thead>
                   <tbody>
                     {days.slice(0, 60).map((d) => {
                       const nu = parseNutrition(d.nutrition);

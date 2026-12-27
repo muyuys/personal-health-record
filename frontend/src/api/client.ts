@@ -5,10 +5,11 @@
 import { ConflictError, type Visit, type WriteResult, type Snapshot, type OriginalsItem } from './types';
 import { profileHeaders, withProfileQuery } from './profile';
 import { getWorkspace, RuntimeError, setRuntimeStatus } from './runtime';
+import { SnapshotConflictError, hasSnapshotConflict, reportSnapshotConflict } from './snapshotConflict';
 
 const BASE = ''; // 走 vite 代理同源；如需跨域可在 vite.config.ts 配 proxy
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, options: { snapshotWrite?: boolean; preserveConnection?: boolean } = {}): Promise<T> {
   const workspace = getWorkspace();
   if (!workspace) throw new RuntimeError('unreachable');
   const { capabilities } = workspace;
@@ -33,16 +34,20 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       signal: workspace.controller.signal,
     });
   } catch (error) {
-    if (!optional && workspace === getWorkspace()) setRuntimeStatus('unreachable');
+    if (!optional && !options.preserveConnection && workspace === getWorkspace()) setRuntimeStatus('unreachable');
     throw error;
   }
   if (workspace !== getWorkspace()) throw new RuntimeError('unreachable');
-  if (res.status === 401 || res.status === 403 || (!optional && res.status === 503)) {
+  if (res.status === 401 || res.status === 403 || (!optional && !options.preserveConnection && res.status === 503)) {
     const reason = res.status === 503 ? 'unreachable' : 'unauthorized';
     setRuntimeStatus(reason);
     throw new RuntimeError(reason);
   }
   if (res.status === 409) {
+    if (options.snapshotWrite) {
+      reportSnapshotConflict();
+      throw new SnapshotConflictError();
+    }
     const body = await res.json().catch(() => ({}));
     throw new ConflictError(body?.detail || '数据已被其他修改更新', body?.current);
   }
@@ -55,6 +60,27 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const result = await res.json();
   if (workspace !== getWorkspace()) throw new RuntimeError('unreachable');
   return result as T;
+}
+
+interface SnapshotWriteResult { ok: boolean; snapshotVersion?: string }
+
+function putSnapshotRows<T extends SnapshotWriteResult>(path: string, payload: unknown, version: string | undefined) {
+  if (hasSnapshotConflict()) return Promise.reject(new SnapshotConflictError());
+  return request<T>(path, {
+    method: 'PUT',
+    headers: version === undefined ? undefined : { 'X-Health-Version': version },
+    body: JSON.stringify(payload),
+  }, { snapshotWrite: true });
+}
+
+// Follow-up writes must use the revision returned by the first write.
+// An old service starts without a version and stays on its compatibility path.
+export function nextSnapshotVersion(previous: string | undefined, result: SnapshotWriteResult) {
+  if (previous !== undefined && typeof result.snapshotVersion !== 'string') {
+    reportSnapshotConflict();
+    throw new Error('服务未返回写入版本，请读取最新档案后核对已保存的内容。');
+  }
+  return result.snapshotVersion;
 }
 
 export const api = {
@@ -83,7 +109,7 @@ export const api = {
     ),
 
   // ---- 快照 / 整表替换（迁移期：非就诊模块用，与旧 server 数据层一致） ----
-  getAll: () => request<Snapshot>('/api/all'),
+  getAll: (preserveConnection = false) => request<Snapshot>('/api/all', undefined, { preserveConnection }),
   getOriginals: () => request<OriginalsItem[]>('/api/originals'),
   labsAnalytes: () =>
     request<{ analytes: { id: string; name: string; category: string; baseUnit: string; aliases: string[]; conversions: { from: string; factor: number; offset: number }[]; note?: string }[] }>('/api/labs/analytes'),
@@ -110,26 +136,14 @@ export const api = {
   }) => request<any>('/api/import/standard', { method: 'POST', body: JSON.stringify(data) }),
 
   // 整表替换：键名与后端路由一一对应
-  putTable: <T = unknown>(table: string, rows: T[]) =>
-    request<{ ok: boolean; n: number }>(`/api/${table}`, {
-      method: 'PUT',
-      body: JSON.stringify(rows),
-    }),
-  putState: (data: { weights?: unknown[]; done?: Record<string, unknown>; body?: unknown; profileOverrides?: Record<string, unknown> }) =>
-    request<{ ok: boolean }>('/api/state', {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    }),
-  putHistory: (data: Record<string, unknown[]>) =>
-    request<{ ok: boolean; n: Record<string, number> }>('/api/history', {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    }),
-  putIssueStatus: (data: Record<string, unknown>) =>
-    request<{ ok: boolean; n: number }>('/api/issue-status', {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    }),
+  putTable: <T = unknown>(table: string, rows: T[], version: string | undefined) =>
+    putSnapshotRows<SnapshotWriteResult & { n: number }>(`/api/${table}`, rows, version),
+  putState: (data: { weights?: unknown[]; done?: Record<string, unknown>; body?: unknown; profileOverrides?: Record<string, unknown> }, version: string | undefined) =>
+    putSnapshotRows<SnapshotWriteResult>('/api/state', data, version),
+  putHistory: (data: Record<string, unknown[]>, version: string | undefined) =>
+    putSnapshotRows<SnapshotWriteResult & { n: Record<string, number> }>('/api/history', data, version),
+  putIssueStatus: (data: Record<string, unknown>, version: string | undefined) =>
+    putSnapshotRows<SnapshotWriteResult & { n: number }>('/api/issue-status', data, version),
 
   // ---- AI / OCR / MCP（复用旧 health_features.py，语义同旧 featureAPI=POST 返回 json） ----
   ai: {

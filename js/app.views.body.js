@@ -68,7 +68,7 @@ function bodyCardHTML() {
       <td class="ref" style="text-align:left">${Number.isFinite(b.hip) ? num(b.hip) : '—'}</td>
       <td class="ref" style="text-align:left">${w ? kg1(w.kg) + ' kg' : '—'}</td>
       <td style="color:var(--muted);font-size:10.5px">${esc(b.note || '—')}</td>
-      <td class="act"><button data-act="body-edit" data-id="${esc(b.id)}">编辑</button><button class="danger" data-act="body-del" data-id="${esc(b.id)}">删除</button></td>
+      <td class="act">${b.measurementSource ? esc(b.measurementSource) : `<button data-act="body-edit" data-id="${esc(b.id)}">编辑</button><button class="danger" data-act="body-del" data-id="${esc(b.id)}">删除</button>`}</td>
     </tr>`;
   }).join('');
 
@@ -259,7 +259,8 @@ function slImDietHTML() {
       </ul>
     </section>` : '';
 
-  const wPts = dietTrendPoints('morningWeight');
+  const wPts = weightList().filter(row => row.tag === 'morning' && Number.isFinite(row.kg))
+    .map(row => ({ date: row.date, value: row.kg }));
   const kPts = dietTrendPoints('kcalCenter');
   const trendCard = (wPts.length || kPts.length) ? `
     <section class="card">
@@ -375,7 +376,7 @@ function slImWeightHTML() {
               <td class="ref" style="text-align:left">${(() => { const b = bodyOf(w.date); return b && Number.isFinite(b.waist) ? num(b.waist) + ' cm' : '—'; })()}</td>
               <td style="color:var(--muted);font-size:10.5px">${(() => { const parts = WEIGHT_METRICS.filter(m => weightMetricVal(w, m.k) !== null).map(m => `${m.label} ${num(weightMetricVal(w, m.k), m.dec)}${m.unit || ''}`); return parts.length ? parts.join('　') : '—'; })()}</td>
               <td style="color:var(--muted);font-size:10.5px">${esc(w.note || '—')}</td>
-              <td class="act"><button data-act="weight-edit" data-id="${esc(w.id)}">编辑</button><button class="danger" data-act="weight-del" data-id="${esc(w.id)}">删除</button></td>
+              <td class="act">${w.measurementSource ? esc(w.measurementSource) : `<button data-act="weight-edit" data-id="${esc(w.id)}">编辑</button><button class="danger" data-act="weight-del" data-id="${esc(w.id)}">删除</button>`}</td>
             </tr>`).join('')}
           </tbody>
         </table>
@@ -615,7 +616,7 @@ function renderVitals() {
 
 /* ======================= 渲染：睡眠 ======================= */
 function sleepMetricPoints() {
-  return sleepLogs.filter(s => Number.isFinite(s.hours))
+  return dailyMeasurementRows().sleepLogs.filter(s => Number.isFinite(s.hours))
     .slice().sort((a, b) => a.date.localeCompare(b.date))
     .map(s => ({ date: s.date, value: Math.round(s.hours * 10) / 10 }));
 }
@@ -655,7 +656,7 @@ function renderSleep() {
       <td class="num">${Number.isFinite(s.score) ? s.score : '<span style="color:var(--muted-3)">—</span>'}</td>
       <td style="color:var(--muted);font-size:10.5px">${esc([s.bedtime, s.wake].filter(Boolean).join(' → ') || '—')}</td>
       <td style="color:var(--muted);font-size:10.5px">${esc(s.note || (s.source === 'mi-band' ? '小米手环' : '—'))}</td>
-      <td class="act"><button class="danger" data-act="sleep-del" data-id="${esc(s.id)}">删除</button></td>
+      <td class="act">${s.measurementSource ? '' : `<button class="danger" data-act="sleep-del" data-id="${esc(s.id)}">删除</button>`}</td>
     </tr>`).join('');
 
   const sleepStats = (() => {
@@ -793,7 +794,7 @@ function dietTrendPoints(key) {
 function dietReminders(days, weeks) {
   const msgs = [];
   if (!days.length) {
-    msgs.push('还没有每日记录——先记今天的三餐、晨重与摄入估算。');
+    msgs.push('还没有每日记录。可以先记今天的三餐与摄入估算。');
   } else {
     const last = days[0].date;
     const gap = Math.floor((Date.now() - Date.parse(last + 'T00:00:00')) / 86400000);
@@ -810,18 +811,15 @@ function renderDiet() {
 }
 
 /* ---------- 每日记录表单 ---------- */
-const DIET_DAY_NUMS = ['morningWeight', 'waist', 'sleep', 'kcalCenter', 'kcalLow', 'kcalHigh', 'budget'];
+const DIET_DAY_NUMS = ['kcalCenter', 'kcalLow', 'kcalHigh', 'budget'];
 function dietDayFormHTML(rec, presetDate) {
   const r = rec || { date: presetDate || todayISO() };
   const compOpts = DIET_COMPLETENESS.map(c => `<option ${(r.completeness || '') === c ? 'selected' : ''}>${c}</option>`).join('');
   return `
     <form id="dietDayForm" data-id="${rec ? esc(rec.id) : ''}">
       <div class="form-grid">
-        <div class="field"><label>日期 <b>*</b></label><input type="date" name="date" value="${esc(r.date)}" required></div>
-        <div class="field"><label>标准晨重 <small style="color:var(--muted-3);font-weight:400">kg</small></label><input type="number" step="0.1" min="0" name="morningWeight" value="${r.morningWeight ?? ''}" placeholder="晨起排尿后、进食前、同秤"></div>
-        <div class="field wide"><label>称重条件 / 其他体重</label><input name="weightNote" maxlength="120" value="${esc(r.weightNote || '')}" placeholder="如 是否晨起排尿后、进食前、同一台秤；其他条件体重单独记"></div>
-        <div class="field"><label>腰围 <small style="color:var(--muted-3);font-weight:400">cm</small></label><input type="number" step="0.1" min="0" name="waist" value="${r.waist ?? ''}"></div>
-        <div class="field"><label>睡眠 <small style="color:var(--muted-3);font-weight:400">小时</small></label><input type="number" step="0.5" min="0" max="24" name="sleep" value="${r.sleep ?? ''}"></div>
+        <div class="field"><label>日期 <b>*</b></label><input type="date" name="date" value="${esc(r.date)}" ${r.morningWeight != null || r.waist != null || r.sleep != null ? 'readonly' : ''} required></div>
+        <p class="hint wide">晨重、腰围与睡眠请在对应的日常健康记录中填写。</p>
         <div class="field wide"><label>饥饿 / 精神状态</label><input name="hunger" maxlength="120" value="${esc(r.hunger || '')}" placeholder="如 下午饿、精力一般"></div>
         <div class="field wide"><label>活动后反应</label><input name="ankle" maxlength="120" value="${esc(r.ankle || '')}" placeholder="活动前 / 中 / 当晚 / 翌日、有无肿胀"></div>
         <div class="field wide"><label>早餐（食物、份量、做法）</label><input name="breakfast" maxlength="300" value="${esc(r.breakfast || '')}" placeholder="未吃写“未吃”，没记写“未记录”"></div>
@@ -874,12 +872,15 @@ function bindDietDayForm() {
       else vals[k] = n;
     });
     if (bad) { msg(bad); return; }
-    const prev = editingId ? dietDays.find(x => x.id === editingId) : null;
+    const prev = editingId ? dietDays.find(x => x.id === editingId) : dietDays.find(x => x.date === date);
     const base = {
-      id: editingId || newId('dd'),
-      date,
+      id: prev?.id || newId('dd'),
+      date: prev && (prev.morningWeight != null || prev.waist != null || prev.sleep != null) ? prev.date : date,
       ...vals,
-      weightNote: String(fd.get('weightNote') || '').trim().slice(0, 120),
+      morningWeight: prev?.morningWeight,
+      waist: prev?.waist,
+      sleep: prev?.sleep,
+      weightNote: prev?.weightNote || '',
       hunger: String(fd.get('hunger') || '').trim().slice(0, 120),
       ankle: String(fd.get('ankle') || '').trim().slice(0, 120),
       breakfast: String(fd.get('breakfast') || '').trim().slice(0, 300),
@@ -891,18 +892,15 @@ function bindDietDayForm() {
       note: String(fd.get('note') || '').trim().slice(0, 200),
       createdAt: (prev && prev.createdAt) || Date.now()
     };
-    const cur = editingId ? null : dietDayOf(date);
-    if (editingId) {
-      dietDays = dietDays.map(x => x.id === editingId ? normDietDay(base) : x);
-    } else if (cur) {
-      dietDays = dietDays.map(x => x.id === cur.id ? normDietDay({ ...base, id: cur.id, createdAt: cur.createdAt || Date.now() }) : x);
+    if (prev) {
+      dietDays = dietDays.map(x => x.id === prev.id ? normDietDay(base) : x);
     } else {
       dietDays.push(normDietDay(base));
     }
     persistDietDays();
     closeModal();
     renderDiet();
-    toast((editingId || cur) ? '每日记录已更新' : '每日记录已保存');
+    toast(prev ? '每日记录已更新' : '每日记录已保存');
   });
 }
 
