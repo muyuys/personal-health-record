@@ -7,7 +7,6 @@ from typing import Iterator
 
 from fastapi import HTTPException, Request
 
-from . import db
 from .legacy import features as hf, legacy as hs
 
 from health_workspace import valid_profile_id
@@ -19,11 +18,8 @@ def profile_context(pid: str) -> Iterator[str]:
     if not valid_profile_id(pid):
         raise ValueError("档案码格式无效")
     with hf.scope(pid):
-        if pid != "default":
-            with hs._db_lock:
-                hs.init_db()
-                db.migrate()
-                hf.init_chat()
+        if not hs.db_path().is_file():
+            raise HTTPException(503, "成员数据库尚未初始化")
         yield pid
 
 

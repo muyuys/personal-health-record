@@ -142,8 +142,6 @@ def agent_action(request: Request, data: dict = Body(...)):
         raise HTTPException(400, "请检查请求和目标档案")
     except Exception:
         raise HTTPException(502, "agent 执行失败")
-    from . import snapshot
-    snapshot.invalidate_snapshot(pid)
     return result
 
 
@@ -168,3 +166,4 @@ def startup_init(*, local: bool):
         )
         registry.execute("INSERT OR IGNORE INTO members VALUES ('default','我的档案','本人',0)")
     hf.init_chat()
+    hf.init_member_storage()

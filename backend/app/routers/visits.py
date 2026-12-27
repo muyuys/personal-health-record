@@ -15,10 +15,10 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from ..db import connect, _db_lock
-from ..models import Visit, VisitCreate, VisitUpdate, WriteResult
+from ..db import advance_snapshot, connect
+from ..legacy import legacy as hs
+from ..models import Visit, VisitBase, VisitCreate, VisitUpdate, WriteResult
 from ..deps import profile_context, resolve_profile
-from .snapshot import invalidate_snapshot
 
 router = APIRouter(prefix="/api/visits", tags=["visits"])
 
@@ -26,53 +26,28 @@ router = APIRouter(prefix="/api/visits", tags=["visits"])
 def _normalize_report_ids(report_ids: list[str] | None, report_id: str | None) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
-    for rid in (report_ids or []):
+    for rid in report_ids if report_ids is not None else [report_id]:
         s = str(rid or "").strip()
         if s and s not in seen:
             seen.add(s)
             out.append(s)
-    # 兼容仅传单值 reportId 的旧调用方：当 reportIds 为空时吸收 reportId
-    if not out and report_id:
-        s = str(report_id).strip()
-        if s:
-            out.append(s)
     return out
 
 
-def _fetch_visit_report_map(c, visit_ids: list[str] | None = None) -> dict[str, list[str]]:
-    res: dict[str, list[str]] = {}
-    try:
-        if visit_ids is None:
-            rows = c.execute(
-                "SELECT visit_id, report_id FROM visit_reports ORDER BY created_at, report_id"
-            ).fetchall()
-        elif not visit_ids:
-            return res
-        else:
-            qs = ",".join("?" for _ in visit_ids)
-            rows = c.execute(
-                f"SELECT visit_id, report_id FROM visit_reports WHERE visit_id IN ({qs}) ORDER BY created_at, report_id",
-                visit_ids,
-            ).fetchall()
-        for row in rows:
-            vid = row["visit_id"]
-            rid = str(row["report_id"] or "").strip()
-            if rid:
-                res.setdefault(vid, []).append(rid)
-    except Exception:  # noqa: BLE001
-        pass
-    return res
+def _fetch_visit_report_map(c, vid: str | None = None) -> dict[str, list[str]]:
+    sql = ("SELECT vr.visit_id, vr.report_id FROM visit_reports vr "
+           "JOIN reports r ON r.id=vr.report_id")
+    args = ()
+    if vid is not None:
+        sql += " WHERE vr.visit_id=?"
+        args = (vid,)
+    report_map: dict[str, list[str]] = {}
+    for row in c.execute(sql + " ORDER BY vr.created_at, vr.report_id", args):
+        report_map.setdefault(row["visit_id"], []).append(row["report_id"])
+    return report_map
 
 
 def _sync_visit_reports(c, vid: str, report_ids: list[str]) -> None:
-    c.execute(
-        """CREATE TABLE IF NOT EXISTS visit_reports (
-           visit_id TEXT NOT NULL,
-           report_id TEXT NOT NULL,
-           created_at INTEGER NOT NULL DEFAULT 0,
-           PRIMARY KEY (visit_id, report_id)
-        )"""
-    )
     c.execute("DELETE FROM visit_reports WHERE visit_id=?", (vid,))
     now = int(time.time() * 1000)
     if report_ids:
@@ -84,10 +59,7 @@ def _sync_visit_reports(c, vid: str, report_ids: list[str]) -> None:
 
 def _row_to_visit(r, report_map: dict[str, list[str]] | None = None) -> Visit:
     vid = r["id"]
-    legacy_rid = str(r["report_id"] or "").strip()
     rids = list((report_map or {}).get(vid, []))
-    if legacy_rid and legacy_rid not in rids:
-        rids.insert(0, legacy_rid)
     primary = rids[0] if rids else ""
     return Visit(
         id=vid,
@@ -109,7 +81,8 @@ def _row_to_visit(r, report_map: dict[str, list[str]] | None = None) -> Visit:
 
 @router.get("", response_model=list[Visit])
 def list_visits(pid: str = Depends(resolve_profile)):
-    with profile_context(pid), _db_lock, connect() as c:
+    with profile_context(pid), connect() as c:
+        c.execute("BEGIN")
         rows = c.execute("SELECT * FROM visit ORDER BY date DESC, created_at DESC").fetchall()
         rmap = _fetch_visit_report_map(c)
         return [_row_to_visit(r, rmap) for r in rows]
@@ -117,11 +90,12 @@ def list_visits(pid: str = Depends(resolve_profile)):
 
 @router.get("/{vid}", response_model=Visit)
 def get_visit(vid: str, pid: str = Depends(resolve_profile)):
-    with profile_context(pid), _db_lock, connect() as c:
+    with profile_context(pid), connect() as c:
+        c.execute("BEGIN")
         r = c.execute("SELECT * FROM visit WHERE id=?", (vid,)).fetchone()
         if not r:
             raise HTTPException(404, "就诊记录不存在")
-        rmap = _fetch_visit_report_map(c, [vid])
+        rmap = _fetch_visit_report_map(c, vid)
         return _row_to_visit(r, rmap)
 
 
@@ -129,9 +103,10 @@ def get_visit(vid: str, pid: str = Depends(resolve_profile)):
 def create_visit(body: VisitCreate, pid: str = Depends(resolve_profile)):
     vid = "vis-" + uuid.uuid4().hex[:12]
     created = int(time.time() * 1000)
-    rids = _normalize_report_ids(body.reportIds, body.reportId)
+    rids = _body_report_ids(body)
     primary_rid = rids[0] if rids else ""
-    with profile_context(pid), _db_lock, connect() as c:
+    with profile_context(pid), hs.write_transaction() as c:
+        _require_reports(c, rids)
         c.execute(
             """INSERT INTO visit (id,date,visit_type,department,hospital,doctor,
                chief,diagnosis,summary,report_id,note,created_at,revision)
@@ -141,25 +116,28 @@ def create_visit(body: VisitCreate, pid: str = Depends(resolve_profile)):
         )
         _sync_visit_reports(c, vid, rids)
         r = c.execute("SELECT * FROM visit WHERE id=?", (vid,)).fetchone()
-        rmap = _fetch_visit_report_map(c, [vid])
+        rmap = _fetch_visit_report_map(c, vid)
         res = WriteResult(item=_row_to_visit(r, rmap), revision=0)
-    invalidate_snapshot(pid)
+        advance_snapshot(c)
     return res
 
 
 @router.put("/{vid}", response_model=WriteResult)
 def update_visit(vid: str, body: VisitUpdate, pid: str = Depends(resolve_profile)):
-    rids = _normalize_report_ids(body.reportIds, body.reportId)
+    if body.id != vid:
+        raise HTTPException(400, "就诊记录编号不一致")
+    rids = _body_report_ids(body)
     primary_rid = rids[0] if rids else ""
-    with profile_context(pid), _db_lock, connect() as c:
+    with profile_context(pid), hs.write_transaction() as c:
         r = c.execute("SELECT * FROM visit WHERE id=?", (vid,)).fetchone()
         if not r:
             raise HTTPException(404, "就诊记录不存在")
         cur_rev = int(r["revision"] or 0)
         if body.expected_revision != cur_rev:
-            rmap = _fetch_visit_report_map(c, [vid])
+            rmap = _fetch_visit_report_map(c, vid)
             _conflict(cur_rev, _row_to_visit(r, rmap).model_dump())
 
+        _require_reports(c, rids)
         new_rev = cur_rev + 1
         c.execute(
             """UPDATE visit SET date=?,visit_type=?,department=?,hospital=?,doctor=?,
@@ -171,32 +149,39 @@ def update_visit(vid: str, body: VisitUpdate, pid: str = Depends(resolve_profile
         )
         _sync_visit_reports(c, vid, rids)
         r2 = c.execute("SELECT * FROM visit WHERE id=?", (vid,)).fetchone()
-        rmap2 = _fetch_visit_report_map(c, [vid])
+        rmap2 = _fetch_visit_report_map(c, vid)
         res = WriteResult(item=_row_to_visit(r2, rmap2), revision=new_rev)
-    invalidate_snapshot(pid)
+        advance_snapshot(c)
     return res
 
 
+def _body_report_ids(body: VisitBase) -> list[str]:
+    return _normalize_report_ids(body.reportIds if "reportIds" in body.model_fields_set else None, body.reportId)
+
+
+def _require_reports(c, report_ids: list[str]) -> None:
+    if any(c.execute("SELECT 1 FROM reports WHERE id=?", (rid,)).fetchone() is None for rid in report_ids):
+        raise HTTPException(400, "关联报告不存在或不属于当前成员")
+
+
 def _conflict(cur_rev: int, current: dict):
-    from fastapi import HTTPException as _H
-    raise _H(status_code=409, detail={"message": f"版本冲突：实际 revision={cur_rev}", "current": current})
+    raise HTTPException(status_code=409, detail={"message": f"版本冲突：实际 revision={cur_rev}", "current": current})
 
 
 @router.delete("/{vid}", status_code=204)
 def delete_visit(vid: str, expected_revision: int = Query(...), pid: str = Depends(resolve_profile)):
-    with profile_context(pid), _db_lock, connect() as c:
+    with profile_context(pid), hs.write_transaction() as c:
         r = c.execute("SELECT revision FROM visit WHERE id=?", (vid,)).fetchone()
         if not r:
             raise HTTPException(404, "就诊记录不存在")
         cur_rev = int(r["revision"] or 0)
         if expected_revision != cur_rev:
             current = c.execute("SELECT * FROM visit WHERE id=?", (vid,)).fetchone()
-            rmap = _fetch_visit_report_map(c, [vid])
+            rmap = _fetch_visit_report_map(c, vid)
             _conflict(cur_rev, _row_to_visit(current, rmap).model_dump())
+        c.execute("DELETE FROM visit_reports WHERE visit_id=?", (vid,))
+        c.execute("UPDATE medication SET visit_id='' WHERE visit_id=?", (vid,))
+        c.execute("UPDATE todo_item SET visit_id='' WHERE visit_id=?", (vid,))
         c.execute("DELETE FROM visit WHERE id=? AND revision=?", (vid, cur_rev))
-        try:
-            c.execute("DELETE FROM visit_reports WHERE visit_id=?", (vid,))
-        except Exception:  # noqa: BLE001
-            pass
-    invalidate_snapshot(pid)
+        advance_snapshot(c)
     return None

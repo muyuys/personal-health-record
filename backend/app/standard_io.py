@@ -20,8 +20,10 @@ import zipfile
 from contextlib import closing
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from . import legacy
+from .db import advance_snapshot
 from .deps import profile_context, valid_profile_id
 from .legacy import features as hf, legacy as hs
 
@@ -114,7 +116,10 @@ def build_sqlite(exports: Path) -> bytes:
                 src.backup(dst)
                 dst.execute('DROP TABLE IF EXISTS members')
                 dst.execute('DROP TABLE IF EXISTS ai_chat')
-                dst.execute('DROP TABLE IF EXISTS profile_override')
+                tables = {row[0] for row in dst.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+                for name in ('profile_override', 'health_change'):
+                    if name in tables:
+                        dst.execute(f'DELETE FROM {name}')
                 dst.execute(f'DROP TABLE IF EXISTS {META_TABLE}')
                 dst.execute(f'CREATE TABLE {META_TABLE} (code TEXT PRIMARY KEY, exported_at TEXT)')
                 dst.execute(f'INSERT INTO {META_TABLE} VALUES (?,?)', (pid, man['exportedAt']))
@@ -158,17 +163,10 @@ def build_csv() -> bytes:
                 for row in (snap.get(key) or []):
                     out = {'code': pid}
                     for k, v in row.items():
-                        if isinstance(v, (dict, list)):
-                            out[k] = json.dumps(v, ensure_ascii=False)
-                            tag = 'json'
-                        elif isinstance(v, bool) or v is None or isinstance(v, str):
-                            out[k] = '' if v is None else v
-                            tag = 'str'
-                        else:
-                            out[k] = v
-                            tag = 'num'
-                        if tag == 'num' or k not in types:
-                            types[k] = tag
+                        if k == 'code' or (key, k) in {('reports', 'file'), ('dietDays', 'photo')}:
+                            continue
+                        out[k] = json.dumps(v, ensure_ascii=False)
+                        types[k] = 'json'
                     rows.append(out)
             if not rows:
                 continue
@@ -180,6 +178,7 @@ def build_csv() -> bytes:
             _write_csv(z, name, rows, columns)
             man.setdefault('tables', {})[key] = {
                 'file': name, 'kind': 'list', 'columns': columns, 'types': types,
+                'encoding': 'json-cells',
             }
 
         for key, name in DICT_TABLES:
@@ -207,6 +206,9 @@ HEALTH_TABLES = {
     'labs', 'reports', 'weights', 'body', 'allergy', 'family_history', 'surgery',
     'visit', 'medication', 'vitals', 'symptom', 'diet_day', 'diet_week', 'sleep_log', 'todo_item',
 }
+PROJECTED_TABLES = HEALTH_TABLES | {
+    'schema_version', 'health_observation', 'visit_reports', 'todo', 'meta', 'issue_status', 'profile_override',
+}
 
 
 def _read_only(path: Path) -> sqlite3.Connection:
@@ -217,18 +219,19 @@ def _read_only(path: Path) -> sqlite3.Connection:
 
 
 def _payload_from_db_bytes(raw: bytes, imports: Path) -> tuple[dict[str, str], dict[str, Any]]:
+    import health_schema
+
     imports.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=imports) as directory:
         tmp = Path(directory) / 'upload.db'
         tmp.write_bytes(raw)
         with closing(_read_only(tmp)) as connection:
             schema = connection.execute('SELECT name, type, sql FROM sqlite_schema').fetchall()
-            if any(
-                row['type'] in {'trigger', 'view'} or (row['sql'] or '').upper().startswith('CREATE VIRTUAL')
-                for row in schema
-            ):
-                raise ValueError('SQLite 档案包只支持普通数据表')
             tables = {row['name'] for row in schema if row['type'] == 'table'}
+            if any((row['sql'] or '').upper().startswith('CREATE VIRTUAL') for row in schema):
+                raise ValueError('SQLite 档案包不支持虚拟表')
+            if any(row['type'] == 'view' and row['name'].lower() in PROJECTED_TABLES for row in schema):
+                raise ValueError('SQLite 档案包以视图替代了数据表')
             if not tables.intersection(HEALTH_TABLES):
                 raise ValueError('SQLite 文件中没有健康档案表')
             meta = {}
@@ -236,11 +239,20 @@ def _payload_from_db_bytes(raw: bytes, imports: Path) -> tuple[dict[str, str], d
                 row = connection.execute(f'SELECT code, exported_at FROM {META_TABLE} LIMIT 1').fetchone()
                 if row:
                     meta = {'code': row['code'] or '', 'exportedAt': row['exported_at'] or ''}
-        # 共享迁移只作用于这份上传副本，已连接的工作区保持原绑定。
-        hs.init_db(database=tmp)
-        payload = hs.get_all(database=tmp, profile_links=False)
+            if health_schema.is_current(connection):
+                # 新版包自带模型触发器和视图。查询已知数据表，上传的定义不参与任何写入。
+                payload = hs.get_all(database=tmp, connection=connection, profile_links=False)
+            else:
+                if any(row["type"] in {"trigger", "view"} for row in schema):
+                    raise ValueError('旧版 SQLite 档案包只支持普通数据表')
+                payload = None
+        if payload is None:
+            # 兼容迁移只作用于没有触发器的上传副本。
+            hs.init_db(database=tmp)
+            payload = hs.get_all(database=tmp, profile_links=False)
         payload.pop('export', None)
-        if 'profile_override' not in tables:
+        _drop_attachment_urls(payload)
+        if META_TABLE in tables or 'profile_override' not in tables:
             payload.pop('profileOverrides', None)
         return meta, payload
 
@@ -285,16 +297,52 @@ def _payload_from_csv(z: zipfile.ZipFile, man: dict, code: str) -> dict[str, Any
             raise ValueError('CSV 字段类型无效')
         out: list[dict[str, Any]] = []
         for r in rows:
-            out.append({
-                k: _csv_value(v or '', types.get(k, 'str'))
-                for k, v in r.items() if k != 'code'
-            })
+            if info.get('encoding') == 'json-cells':
+                out.append({k: json.loads(v) for k, v in r.items() if k != 'code' and v})
+            else:
+                out.append({
+                    k: _csv_value(v or '', types.get(k, 'str'))
+                    for k, v in r.items() if k != 'code'
+                })
         payload[key] = out
     for k in ALL_KEYS:
         if k == 'profileOverrides':
             continue
         payload.setdefault(k, {} if k in DICT_KEYS else [])
+    _drop_attachment_urls(payload)
     return payload
+
+
+def _drop_attachment_urls(payload: dict[str, Any]) -> None:
+    """标准包不含原件，来源成员的路径不能带入目标档案。"""
+    for key, field in (('reports', 'file'), ('dietDays', 'photo')):
+        for row in payload.get(key) or []:
+            row.pop(field, None)
+
+
+def _check_attachment_scope(value) -> None:
+    if not isinstance(value, str) or not hs.FILE_URL.fullmatch(value):
+        return
+    _, _, member = value.partition("?profile=")
+    if member and member != hs._profile_scope.get():
+        raise ValueError("附件链接不属于当前成员")
+
+
+def replace_reports(rows: list[dict]):
+    for row in rows:
+        _check_attachment_scope(row.get("file"))
+    return legacy.replace_reports(rows)
+
+
+def replace_diet_days(rows: list[dict]):
+    for row in rows:
+        photo = row.get("photo")
+        if isinstance(photo, str) and photo.lstrip().startswith("{"):
+            photo = json.loads(photo)
+        values = photo.values() if isinstance(photo, dict) else [photo]
+        for value in values:
+            _check_attachment_scope(value)
+    return legacy.replace_diet_days(rows)
 
 
 def parse_package(raw: bytes, kind: str, imports: Path) -> list[dict[str, Any]]:
@@ -341,15 +389,27 @@ def preview(raw: bytes, kind: str, imports: Path) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- 落库
 
-def _replace(payload: dict[str, Any]) -> None:
-    """与 /api/import 相同的整表替换路径。"""
-    legacy.replace_labs(payload.get('labs') or [])
-    legacy.replace_reports(payload.get('reports') or [])
+def replace_snapshot(payload: dict[str, Any]) -> None:
+    """以调用方的成员写事务替换兼容视图，先写被引用的记录。"""
+    if not any(key in payload for key in ALL_KEYS):
+        raise ValueError('备份没有档案记录字段')
+    for key in ALL_KEYS:
+        value = payload.get(key)
+        if value is None:
+            continue
+        if key in DICT_KEYS:
+            if not isinstance(value, dict):
+                raise ValueError('备份对象格式无效')
+        elif not isinstance(value, list) or any(not isinstance(row, dict) for row in value):
+            raise ValueError('备份记录列表格式无效')
+    replace_reports(payload.get('reports') or [])
+    labs = [r if r.get('id') else {**r, 'id': f"lab-{uuid4().hex}"} for r in payload.get('labs') or []]
+    legacy.replace_labs(labs)
     legacy.replace_state(payload.get('weights') or [], payload.get('done') or {}, payload.get('body'))
     for key, fn in (
         ('vitals', legacy.replace_vitals), ('symptoms', legacy.replace_symptoms),
-        ('dietDays', legacy.replace_diet_days), ('dietWeeks', legacy.replace_diet_weeks),
-        ('sleepLogs', legacy.replace_sleep_logs), ('todoItems', legacy.replace_todo_items),
+        ('dietDays', replace_diet_days), ('dietWeeks', legacy.replace_diet_weeks),
+        ('sleepLogs', legacy.replace_sleep_logs),
     ):
         if key in payload:
             fn(payload.get(key) or [])
@@ -364,16 +424,15 @@ def _replace(payload: dict[str, Any]) -> None:
             if k in payload}
     if hist:
         legacy.replace_history(hist)
+    if 'todoItems' in payload:
+        legacy.replace_todo_items(payload.get('todoItems') or [])
 
 
-def _row_key(key: str, row: dict[str, Any]) -> str:
-    if key == 'labs':
-        return '|'.join(str(row.get(k) or '') for k in ('date', 'category', 'name', 'unit'))
-    if key == 'reports':
-        return 'id:' + str(row.get('id') or '') + '|date:' + str(row.get('date') or '') \
-            + '|title:' + str(row.get('title') or '')
+def _row_key(key: str, row: dict[str, Any]) -> str | None:
     if row.get('id'):
         return 'id:' + str(row['id'])
+    if key == 'labs':
+        return None
     return json.dumps(row, sort_keys=True, ensure_ascii=False, default=str)
 
 
@@ -389,30 +448,24 @@ def _merge(current: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
             out[key] = merged
             continue
         merged_rows = list(cur or [])
-        seen = {_row_key(key, r) for r in merged_rows}
+        seen = {identity for r in merged_rows if (identity := _row_key(key, r)) is not None}
         for r in (inc or []):
             k = _row_key(key, r)
-            if k in seen:
+            if k is not None and k in seen:
                 continue
             merged_rows.append(r)
-            seen.add(k)
+            if k is not None:
+                seen.add(k)
         out[key] = merged_rows
     return out
 
 
 def _ensure_member(code: str, name: str, relation: str = '') -> dict[str, Any]:
-    """按指定档案码新建档案（save_member 不允许自带 id，故在此直建）。"""
+    """按显式映射创建目标，已有成员保留原称呼和关系。"""
     existing = hf.member(code)
     if existing:
         return existing
-    with hf.h._db_lock:
-        with hf.scope(code):
-            hf.h.init_db()
-            hf.init_chat()
-        with closing(hf.registry()) as c, c:
-            c.execute('INSERT INTO members VALUES (?,?,?,?)',
-                      (code, name, relation, time.time_ns()))
-    return hf.member(code) or {'id': code, 'name': name, 'relation': relation}
+    return hf.save_member({'name': name, 'relation': relation}, new_id=code)
 
 
 def apply_import(raw: bytes, kind: str, mappings: list[dict], mode: str, imports: Path) -> dict[str, Any]:
@@ -425,6 +478,8 @@ def apply_import(raw: bytes, kind: str, mappings: list[dict], mode: str, imports
     """
     items = parse_package(raw, kind, imports)
     by_code = {i['code']: i for i in items}
+    if len(by_code) != len(items):
+        raise MappingError('包内来源档案码重复')
     if mode not in ('merge', 'replace'):
         raise MappingError('导入模式只能是 merge 或 replace')
     pending = []
@@ -447,11 +502,12 @@ def apply_import(raw: bytes, kind: str, mappings: list[dict], mode: str, imports
     for source, target, name, relation in pending:
         with hs._db_lock:
             _ensure_member(target, name, relation)
-            with profile_context(target):
+            with profile_context(target), hs.write_transaction() as c:
                 payload = source['payload']
                 if mode == 'merge':
-                    payload = _merge(hs.get_all(), payload)
-                _replace(payload)
+                    payload = _merge(hs.get_all(connection=c), payload)
+                replace_snapshot(payload)
+                advance_snapshot(c)
         info = hf.member(target) or {}
         results.append({
             'sourceCode': source['code'], 'targetCode': target,
