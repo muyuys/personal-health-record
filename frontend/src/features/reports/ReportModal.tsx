@@ -81,6 +81,8 @@ function ReportModalBody({
 
   // 编辑态
   const [files, setFiles] = useState<string[]>(report?.file ? [report.file] : []);
+  // 新增报告选图前先选保存方式：默认仅存原件；不自动上传识别，也不自动写检验。
+  const [saveIntent, setSaveIntent] = useState<'original' | 'extract'>('original');
   const [saving, setSaving] = useState(false);
   const [draft, setDraft] = useState({
     date: report?.date || '',
@@ -427,18 +429,64 @@ function ReportModalBody({
   }
 
   // edit 模式
+  const ocrSupported = Boolean(getCapabilities().ocr);
+  // 已有报告编辑沿用原流程（有能力即可逐张识别）；新增报告按选图前选择的保存方式决定。
+  const extractMode = ocrSupported && (Boolean(report) || saveIntent === 'extract');
+  const intentCardStyle = (active: boolean, disabled = false): React.CSSProperties => ({
+    display: 'flex',
+    alignItems: 'flex-start',
+    gap: 8,
+    flex: '1 1 220px',
+    padding: '8px 10px',
+    borderRadius: 'var(--r-sm)',
+    border: `1px solid ${active ? 'var(--ink-1)' : 'var(--line)'}`,
+    background: active ? 'var(--bg-card)' : 'var(--bg-sunken)',
+    cursor: disabled ? 'not-allowed' : 'pointer',
+    opacity: disabled ? 0.6 : 1,
+    fontSize: 12.5,
+  });
   return (
     <>
       <div className="modal-head">
         <div>
           <h2>{report ? '编辑报告' : '存一份报告'}</h2>
-          <p>拍照或选择图片，支持多选；名称和日期以后可以补</p>
+          <p>拍照或选择图片，支持多选 JPG / PNG / WebP 等常见图片（PDF、Word 文档暂不支持）；名称和日期以后可以补</p>
           <p className="modal-archive" style={{ margin: '4px 0 0', overflowWrap: 'anywhere' }}>
             将保存到「<b>{memberLabel}</b>」的档案
           </p>
         </div>
         <button className="modal-close" type="button" aria-label="关闭" onClick={close}><Icon name="close" /></button>
       </div>
+
+      {!report && (
+        <div style={{ marginBottom: 'var(--sp-4)' }}>
+          <p style={{ margin: '0 0 6px', fontSize: 13 }}>
+            <b>选图前先选择保存方式</b>
+            <span className="hint" style={{ margin: '0 0 0 6px' }}>之后也可以改，已选原图不用重选</span>
+          </p>
+          <div role="radiogroup" aria-label="保存方式" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <label style={intentCardStyle(saveIntent === 'original')}>
+              <input type="radio" name="reportSaveIntent" checked={saveIntent === 'original'} onChange={() => setSaveIntent('original')} style={{ margin: '2px 0 0', flexShrink: 0 }} />
+              <span>
+                <b>仅存原件</b>
+                <span className="hint" style={{ display: 'block', margin: 0 }}>只把照片存入档案，不调用识别；日期可留空，之后随时补。</span>
+              </span>
+            </label>
+            <label style={intentCardStyle(saveIntent === 'extract', !ocrSupported)}>
+              <input type="radio" name="reportSaveIntent" disabled={!ocrSupported} checked={saveIntent === 'extract'} onChange={() => setSaveIntent('extract')} style={{ margin: '2px 0 0', flexShrink: 0 }} />
+              <span>
+                <b>同时提取结果</b>
+                <span className="hint" style={{ display: 'block', margin: 0 }}>
+                  {ocrSupported ? '选图后由你逐张点击「识别文字」，核对后再确认入库。' : '当前环境未启用多模态识别，暂时只能仅存原件。'}
+                </span>
+              </span>
+            </label>
+          </div>
+          <p className="hint" style={{ margin: '6px 0 0' }}>
+            识别不会自动上传、也不会自动写检验：只有点「识别文字」才送识别，只有点「确认入库」才写入指标。想粘贴文本或用 CSV 批量录入检验，请到「指标趋势」里录入。
+          </p>
+        </div>
+      )}
 
       <div className="form-actions" style={{ marginTop: 0 }}>
         <label className="btn btn-secondary">
@@ -450,20 +498,32 @@ function ReportModalBody({
           <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => void onPick(e)} />
         </label>
       </div>
+      {!report && extractMode && (
+        <div className="notice" role="status" style={{ marginTop: 'var(--sp-3)' }}>
+          {files.length === 0
+            ? '下一步：先拍照或选择文件；选好后不会自动识别，需要你逐张点击原图下方的「识别文字」。'
+            : `下一步：已选 ${files.length} 张原图，无需重选；请逐张点击下方原图下的「识别文字」，核对结果后再点「确认入库」。识别失败也不影响保存原件。`}
+        </div>
+      )}
       {files.length > 0 && (
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 'var(--sp-4)' }}>
           {files.map((f, i) => (
             <div key={i} style={{ position: 'relative' }}>
               <img src={attachmentUrl(f)} alt="原件" style={{ width: 80, height: 80, objectFit: 'cover', borderRadius: 'var(--r-sm)', border: '1px solid var(--line)' }} />
               <button className="icon-btn" type="button" aria-label="移除" style={{ position: 'absolute', top: -6, right: -6, background: 'var(--bg-card)', borderRadius: '50%' }} onClick={() => setFiles((p) => p.filter((_, j) => j !== i))}><Icon name="close" /></button>
-              {getCapabilities().ocr && <button className="btn-plain" type="button" style={{ display: 'block', margin: '4px auto 0', fontSize: 12 }} onClick={() => void runOcr(i)}>识别文字</button>}
+              {extractMode && <button className="btn-plain" type="button" style={{ display: 'block', margin: '4px auto 0', fontSize: 12 }} onClick={() => void runOcr(i)}>识别文字</button>}
             </div>
           ))}
         </div>
       )}
-      {ocr && (
+      {ocr && extractMode && (
         <div style={{ marginTop: 'var(--sp-4)', padding: 12, background: 'var(--bg-sunken)', borderRadius: 'var(--r-sm)' }}>
-          {ocr.busy ? <p className="hint" style={{ margin: 0 }}>正在识别（需要多模态模型）…</p> : ocr.err ? <p className="hint" style={{ margin: 0, color: 'var(--st-danger)' }}>{ocr.err}</p> : (
+          {ocr.busy ? <p className="hint" style={{ margin: 0 }}>正在识别（需要多模态模型）…</p> : ocr.err ? (
+            <>
+              <p className="hint" style={{ margin: 0, color: 'var(--st-danger)' }}>{ocr.err}</p>
+              <p className="hint" style={{ margin: '6px 0 0' }}>识别失败不影响保留原件：可直接点下方「保存」把已选原图存入档案，也可重新点「识别文字」重试或手动填写备注。</p>
+            </>
+          ) : (
             <>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
                 <b style={{ fontSize: 13 }}>识别结果 · 检验项 {ocr.labs.length} 条 · 原文 {ocr.lines.length} 行</b>

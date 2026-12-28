@@ -116,6 +116,19 @@ export function VisitDetail({ id, onBack, onEdit, go, back }: Props) {
     .filter((r): r is (typeof reports)[number] => !!r);
   const proFilled = v ? ['doctor', 'chief', 'diagnosis', 'note'].filter((k) => String((v as any)[k] || '').trim()).length : 0;
 
+  // 复诊提醒：绑定本次就诊，由用户手动确认日期后才会新增，不自动推断或写入
+  const startFollowUpReminder = () => {
+    if (!v) return;
+    todoModal({
+      presetVisitId: v.id,
+      presetGroupName: visitGroupName(v),
+      presetMeta: [v.department, v.hospital].filter(Boolean).join(' · '),
+      presetFollowType: 'visit',
+      requireManualDueDate: true,
+      onSaved: () => void store.reload(),
+    });
+  };
+
   // 页头
   useEffect(() => {
     if (!v) {
@@ -129,6 +142,7 @@ export function VisitDetail({ id, onBack, onEdit, go, back }: Props) {
       actions: (
         <>
           <button className="btn btn-secondary" type="button" onClick={handleBack}>← 就医记录</button>
+          <button className="btn btn-secondary" type="button" onClick={startFollowUpReminder}><Icon name="plus" />添加复诊提醒</button>
           <button className="btn btn-primary" type="button" onClick={() => onEdit(v)}><Icon name="plus" />编辑记录</button>
         </>
       ),

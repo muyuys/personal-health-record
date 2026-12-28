@@ -9,6 +9,7 @@ import { showWriteError } from '../../lib/writeFeedback';
 import { api } from '../../api/client';
 import type { Vital } from '../../api/types';
 import { VitalsTrendChart } from './VitalsTrendChart';
+import { useRevealNewForm } from './useRevealNewForm';
 import {
   latestVital,
   latestVitalForMetric,
@@ -51,12 +52,13 @@ function vitalFlag(k: string, v: number | null | undefined, rec?: Vital): '' | '
 }
 const flagColor = (f: string) => (f === 'H' || f === 'L' ? '#B4553F' : undefined);
 
-export function VitalsSeg() {
+export function VitalsSeg({ openNew = false }: { openNew?: boolean }) {
   const { data, reload } = useStore();
   const { setHead } = useHead();
   const [metric, setMetric] = useState<string>('systolic');
-  const [form, setForm] = useState<null | Vital>(null);
+  const [form, setForm] = useState<null | Vital>(() => (openNew ? blankVital() : null));
   const [saving, setSaving] = useState(false);
+  const formRef = useRevealNewForm<HTMLElement>(openNew);
   const raw = data?.vitals ?? [];
   // 日期升序；同日时间完整按实际时分，否则按录入先后（不把录入时间当测量时间）。
   const list = orderVitals(raw);
@@ -277,7 +279,7 @@ export function VitalsSeg() {
       )}
 
       {form && (
-        <VitalForm form={form} setForm={setForm} saving={saving} onSave={save} />
+        <VitalForm form={form} setForm={setForm} saving={saving} onSave={save} formRef={formRef} />
       )}
     </div>
   );
@@ -287,10 +289,10 @@ function blankVital(): Vital {
   return { id: '', date: today(), measuredTime: '', systolic: null, diastolic: null, pulse: null, temperature: null, spo2: null, glucose: null, glucoseTag: 'fasting', note: '', createdAt: 0 };
 }
 
-function VitalForm({ form, setForm, saving, onSave }: { form: Vital; setForm: (f: Vital | null) => void; saving: boolean; onSave: () => Promise<void> }) {
+function VitalForm({ form, setForm, saving, onSave, formRef }: { form: Vital; setForm: (f: Vital | null) => void; saving: boolean; onSave: () => Promise<void>; formRef: (el: HTMLElement | null) => void }) {
   const setN = (k: keyof Vital, s: string) => setForm({ ...form, [k]: numOrNull(s) });
   return (
-    <section className="card">
+    <section className="card" ref={formRef}>
       <div className="card-head"><h2>{form.id ? '编辑体征' : '记录体征'}</h2></div>
       <div className="form-grid">
         <label className="field"><span>日期 *</span><input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} /></label>

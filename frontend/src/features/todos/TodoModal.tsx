@@ -42,6 +42,10 @@ export interface OpenTodoModalArgs {
   presetGroupName?: string;
   /** 可选预填备注（如科室 · 医院） */
   presetMeta?: string;
+  /** 可选预填随访类型（新增时生效） */
+  presetFollowType?: string;
+  /** 新增时必须由用户手动选择并确认到期日，不做推断、不自动写入 */
+  requireManualDueDate?: boolean;
   /** 编辑就诊关联待办时锁定分组栏 */
   lockGroup?: boolean;
   onSaved?: () => void;
@@ -60,6 +64,8 @@ function TodoModalBody({
   presetVisitId,
   presetGroupName,
   presetMeta,
+  presetFollowType,
+  requireManualDueDate,
   lockGroup,
   onSaved,
   onDeleted,
@@ -70,20 +76,26 @@ function TodoModalBody({
   const isEdit = !!todo;
   const boundVisitId = isEdit ? (todo.visitId || '') : (presetVisitId || '');
   const lockedGroup = Boolean(lockGroup || boundVisitId || (!isEdit && presetGroupName));
+  const requiresManualDate = !isEdit && Boolean(requireManualDueDate);
 
   const initialGroup = isEdit
     ? (todo.groupName || '我新增的待办')
     : (presetGroupName || '我新增的待办');
+  const initialFollowType = isEdit
+    ? (FOLLOW_TYPES.some(([k]) => k === todo?.followType) ? (todo?.followType || 'visit') : 'visit')
+    : (FOLLOW_TYPES.some(([k]) => k === presetFollowType) ? (presetFollowType || 'visit') : 'visit');
 
   const [draft, setDraft] = useState({
     text: todo?.text || '',
     groupName: initialGroup,
     meta: todo ? (todo.meta || '') : (presetMeta || ''),
     dueDate: todo?.dueDate || '',
-    followType: FOLLOW_TYPES.some(([k]) => k === todo?.followType) ? (todo?.followType || 'visit') : 'visit',
+    followType: initialFollowType,
     flag: isTodoFlagged(todo?.flag),
   });
   const [saving, setSaving] = useState(false);
+  const dueDateConfirmed = /^\d{4}-\d{2}-\d{2}$/.test(draft.dueDate.trim());
+  const canSave = !requiresManualDate || dueDateConfirmed;
 
   const groupOptions = useMemo(
     () => collectTodoGroups(todoItems, draft.groupName),
@@ -94,6 +106,7 @@ function TodoModalBody({
     e.preventDefault();
     const text = draft.text.trim();
     if (!text) return;
+    if (requiresManualDate && !dueDateConfirmed) return;
     setSaving(true);
     try {
       const groupName = lockedGroup ? initialGroup : (draft.groupName.trim() || '我新增的待办');
@@ -158,8 +171,8 @@ function TodoModalBody({
     <>
       <div className="modal-head">
         <div>
-          <h2>{isEdit ? '编辑待办' : '添加待办'}</h2>
-          <p>保存到本机数据库；勾选状态与静态待办共用一张表</p>
+          <h2>{isEdit ? '编辑待办' : requiresManualDate ? '添加复诊提醒' : '添加待办'}</h2>
+          <p>{requiresManualDate ? '请手动确认复诊日期后再保存，不会自动推断或提前写入。' : '保存到本机数据库；勾选状态与静态待办共用一张表'}</p>
         </div>
         <button className="modal-close" type="button" aria-label="关闭" onClick={close}>
           <Icon name="close" />
@@ -222,13 +235,19 @@ function TodoModalBody({
           </label>
 
           <label className="field">
-            <span>到期日</span>
+            <span>{requiresManualDate ? '复诊日期' : '到期日'}{requiresManualDate ? <> <b>*</b></> : null}</span>
             <input
               type="date"
               value={draft.dueDate}
+              required={requiresManualDate}
+              aria-required={requiresManualDate || undefined}
               onChange={(e) => setDraft((d) => ({ ...d, dueDate: e.target.value }))}
             />
-            <span className="field-hint">可留空，有日期会在首页按到期提醒。</span>
+            <span className="field-hint">
+              {requiresManualDate
+                ? '请手动选择并确认复诊日期后才能保存；不会自动推断或提前写入。'
+                : '可留空，有日期会在首页按到期提醒。'}
+            </span>
           </label>
 
           <label className="field wide" style={{ flexDirection: 'row', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
@@ -243,8 +262,8 @@ function TodoModalBody({
         </div>
 
         <div className="form-actions">
-          <button className="btn btn-primary" type="submit" disabled={saving || !draft.text.trim()}>
-            {saving ? '保存中…' : '保存'}
+          <button className="btn btn-primary" type="submit" disabled={saving || !draft.text.trim() || !canSave}>
+            {saving ? '保存中…' : requiresManualDate ? '确认添加复诊提醒' : '保存'}
           </button>
           <button className="btn btn-secondary" type="button" onClick={close}>取消</button>
           {isEdit && (

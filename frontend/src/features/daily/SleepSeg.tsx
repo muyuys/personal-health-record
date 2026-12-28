@@ -9,6 +9,7 @@ import { dailyMeasurements } from './measurements';
 import { api } from '../../api/client';
 import type { SleepLog } from '../../api/types';
 import { EChart, type EChartPoint } from '../../lib/EChart';
+import { useRevealNewForm } from './useRevealNewForm';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const uid = () => 'sl' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -83,10 +84,10 @@ function parseXiaomiSleepCSV(text: string): { rows: SleepLog[]; error?: string }
   return { rows: out };
 }
 
-export function SleepSeg() {
+export function SleepSeg({ openNew = false }: { openNew?: boolean }) {
   const { data, reload } = useStore();
   const { setHead } = useHead();
-  const [form, setForm] = useState<null | SleepLog>(null);
+  const [form, setForm] = useState<null | SleepLog>(() => (openNew ? blankSleep() : null));
   const [saving, setSaving] = useState(false);
   const [pendingImport, setPendingImport] = useState<SleepLog[] | null>(null);
   const [importing, setImporting] = useState(false);
@@ -95,6 +96,7 @@ export function SleepSeg() {
   const [group, setGroup] = useState<SleepGroupKey>('duration');
   const [range, setRange] = useState<SleepRangeKey>('all');
   const fileRef = useRef<HTMLInputElement>(null);
+  const formRef = useRevealNewForm<HTMLElement>(openNew);
   const list = dailyMeasurements(data).sleepLogs.sort((a, b) => b.date.localeCompare(a.date));
 
   useEffect(() => {
@@ -344,7 +346,7 @@ export function SleepSeg() {
       )}
 
       {form && (
-        <section className="card">
+        <section className="card" ref={formRef}>
           <div className="card-head"><h2>{form.id ? '编辑睡眠' : '记录睡眠'}</h2></div>
           <div className="form-grid">
             <label className="field"><span>日期 *</span><input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} /></label>

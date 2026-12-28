@@ -57,10 +57,7 @@ export function ThemesView({ go, initialId }: { go: (to: string) => void; initia
       title: '健康主题',
       sub: `${ISSUES.length} 个主题　·　医院报告、本人描述与辅助分析分开标注`,
       actions: (
-        <>
-          <a className="btn btn-ghost" href="#/labs">检验指标 →</a>
-          <button className="btn btn-primary" type="button" onClick={() => alert('新增主题：本版暂随静态档案维护，编辑请到「我的档案」或联系管理员。')}><Icon name="plus" />新增主题</button>
-        </>
+        <a className="btn btn-ghost" href="#/labs">检验指标 →</a>
       ),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -79,6 +76,7 @@ export function ThemesView({ go, initialId }: { go: (to: string) => void; initia
     ['pending', '待补充', counts.pending || 0],
     ['stub', '仅目录', counts.stub || 0],
   ];
+  const visibleFilters = filters.filter(([, , n]) => n > 0);
   const list = ISSUES.filter((i) => !filter || effectiveStatus(i) === filter);
   const cur = ISSUES.find((i) => i.id === sel) || list[0];
 
@@ -127,12 +125,25 @@ export function ThemesView({ go, initialId }: { go: (to: string) => void; initia
 
   return (
     <div className="stack">
-      <div className="filter-row">
-        {filters.map(([k, label, n]) => (
-          <button key={k} className={`filter-chip ${filter === k ? 'on' : ''}`} type="button" onClick={() => setFilter(k)}>{label} {n}</button>
-        ))}
-      </div>
+      {visibleFilters.length > 0 && (
+        <div className="filter-row">
+          {visibleFilters.map(([k, label, n]) => (
+            <button key={k} className={`filter-chip ${filter === k ? 'on' : ''}`} type="button" onClick={() => setFilter(k)}>{label} {n}</button>
+          ))}
+        </div>
+      )}
 
+      {ISSUES.length === 0 ? (
+        <section className="card empty">
+          <h2>暂无健康主题</h2>
+          <p className="hint">当前档案还没有可展示的主题。可以先维护就医记录、添加就诊，或安排复诊待办。</p>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+            <button className="btn btn-primary" type="button" onClick={() => go('records')}>就医记录</button>
+            <button className="btn btn-secondary" type="button" onClick={() => go('new-visit')}>添加就诊</button>
+            <button className="btn btn-ghost" type="button" onClick={() => go('todos')}>复诊待办</button>
+          </div>
+        </section>
+      ) : (
       <div className="issues-layout">
         <section className="card issue-list">
           <div className="list-head"><span>{filter ? (STATUSES[filter]?.label || '主题') : '全部主题'}</span><small>按最近记录排序</small></div>
@@ -207,6 +218,7 @@ export function ThemesView({ go, initialId }: { go: (to: string) => void; initia
           </section>
         ) : <section className="card empty"><p className="hint">请选择一个主题</p></section>}
       </div>
+      )}
 
       {/* 待办清单 */}
       <section className="card">

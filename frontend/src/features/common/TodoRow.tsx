@@ -20,6 +20,8 @@ export function TodoRow({ todo, done, onToggle, editable, onEdit }: Props) {
   else if (d === 0) dateNode = '今天';
   else dateNode = `还有 ${d} 天`;
   const typeLabel = followTypeLabel(todo.followType);
+  const visitId = String(todo.visitId || '').trim();
+  const visitHash = visitId ? '#/visit/' + encodeURIComponent(visitId) : '';
 
   return (
     <div className={'todo-row' + (done ? ' is-done' : '')}>
@@ -44,7 +46,22 @@ export function TodoRow({ todo, done, onToggle, editable, onEdit }: Props) {
               重点
             </span>
           ) : null}
-          {todo.text}
+          {visitHash ? (
+            <a
+              href={visitHash}
+              title="查看对应就诊"
+              style={{ color: 'inherit', textDecoration: 'underline', textDecorationStyle: 'dotted', textUnderlineOffset: 3 }}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (typeof location !== 'undefined') location.hash = visitHash;
+              }}
+            >
+              {todo.text}
+            </a>
+          ) : (
+            todo.text
+          )}
         </p>
         <p className="todo-meta">
           {dateNode}

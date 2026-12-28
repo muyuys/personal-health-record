@@ -7,6 +7,7 @@ import { useStore } from '../../store/useStore';
 import { showWriteError } from '../../lib/writeFeedback';
 import { api } from '../../api/client';
 import type { Symptom } from '../../api/types';
+import { useRevealNewForm } from './useRevealNewForm';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const uid = () => 'sy' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -16,12 +17,13 @@ const SEV: Record<string, { label: string; tone: string }> = {
   severe: { label: '重', tone: 'red' },
 };
 
-export function SymptomsSeg() {
+export function SymptomsSeg({ openNew = false }: { openNew?: boolean }) {
   const { data, reload } = useStore();
   const { setHead } = useHead();
   const [theme, setTheme] = useState('');
-  const [form, setForm] = useState<null | Symptom>(null);
+  const [form, setForm] = useState<null | Symptom>(() => (openNew ? blankSymptom() : null));
   const [saving, setSaving] = useState(false);
+  const formRef = useRevealNewForm<HTMLElement>(openNew);
   const all = (data?.symptoms ?? []).slice().sort((a, b) => b.date.localeCompare(a.date));
   const parts = Array.from(new Set(all.map((s) => s.part).filter(Boolean)));
 
@@ -116,7 +118,7 @@ export function SymptomsSeg() {
       )}
 
       {form && (
-        <section className="card">
+        <section className="card" ref={formRef}>
           <div className="card-head"><h2>{form.id ? '编辑症状' : '记录症状'}</h2></div>
           <div className="form-grid">
             <label className="field"><span>日期 *</span><input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} /></label>

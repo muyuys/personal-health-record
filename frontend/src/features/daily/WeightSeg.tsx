@@ -1,6 +1,6 @@
 // 日常健康 · 体重与饮食段（复刻旧 renderWeight / slImWeightHTML，js/app.views.body.js:331）。
 // 内层三 tab：体重 / 饮食 / 复盘。体重段含：最近记录摘要、体重趋势、身体围度、身体成分、
-// 记录明细（可编辑）、称重规则、当前计划（含减重进度）、两套口径说明。
+// 记录明细（可编辑）、称重规则、当前计划（含目标进度）、两套口径说明。
 import { useEffect, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
@@ -14,6 +14,7 @@ import { DietSeg } from './DietSeg';
 import { WeekSeg } from './WeekSeg';
 import { BodySeg, bodyOf } from './BodySeg';
 import { CompSeg, WEIGHT_METRICS, metricVal, type WeightMetricKey } from './CompSeg';
+import { useRevealNewForm } from './useRevealNewForm';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const uid = () => 'w' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -74,15 +75,16 @@ const draftOf = (w: Weight): Draft => ({
   bone: finite(w.bone) ? String(w.bone) : '',
 });
 
-export function WeightSeg() {
+export function WeightSeg({ openNew = false }: { openNew?: boolean }) {
   const { data, reload } = useStore();
   const { setHead } = useHead();
   const [inner, setInner] = useState<InnerSeg>('weight');
-  // editingId：null=收起；''=新增；其它=编辑该条
-  const [editingId, setEditingId] = useState<string | null>(null);
+  // editingId：null=收起；''=新增；其它=编辑该条（首次入口直达时直接打开新增体重表单）
+  const [editingId, setEditingId] = useState<string | null>(() => (openNew ? '' : null));
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [msg, setMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const formRef = useRevealNewForm<HTMLElement>(openNew);
 
   const ws = data?.weights ?? [];
   const list = weightList(dailyMeasurements(data).weights);
@@ -92,7 +94,7 @@ export function WeightSeg() {
     const label = INNER.find((s) => s.k === inner)?.label || '';
     setHead({
       eyebrow: '当前档案 · 我的档案',
-      title: '减重',
+      title: '体重与饮食',
       sub: '体重管理统一入口　·　体重记录与饮食合并为一个主题　·　当前：' + label,
       actions: (
         <>
@@ -206,6 +208,7 @@ export function WeightSeg() {
           saving={saving}
           submit={submit}
           delWeight={delWeight}
+          formRef={formRef}
         />
       )}
     </div>
@@ -213,7 +216,7 @@ export function WeightSeg() {
 }
 
 function WeightBody({
-  list, cur, data, editingId, setEditingId, draft, setDraft, msg, setMsg, saving, submit, delWeight,
+  list, cur, data, editingId, setEditingId, draft, setDraft, msg, setMsg, saving, submit, delWeight, formRef,
 }: {
   list: DisplayMeasurement<Weight>[];
   cur: Weight | null;
@@ -227,6 +230,7 @@ function WeightBody({
   saving: boolean;
   submit: () => Promise<void>;
   delWeight: (id: string) => Promise<void>;
+  formRef: (el: HTMLElement | null) => void;
 }) {
   const body = dailyMeasurements(data).body;
   const mSeries = morningSeries(list);
@@ -240,7 +244,7 @@ function WeightBody({
   const since7 = list.filter((w) => Date.now() - Date.parse(w.date + 'T00:00:00') <= 7 * 864e5);
   const condLabel = (tag: string) => (tag === 'morning' ? '晨重' : tag === 'device' ? '设备测量' : tag === 'reported' ? '自报' : '其他时段');
 
-  // 减重进度：没记录 / 没设起点或目标 → 不计算（老版 progressPct，不拿 0% 或 NaN 冒充）
+  // 目标进度：没记录 / 没设起点或目标 → 不计算（老版 progressPct，不拿 0% 或 NaN 冒充）
   const pct = (() => {
     if (!cur || !finite(cur.kg) || startKg === null || target === null || startKg === target) return null;
     return Math.min(100, Math.max(0, ((startKg - cur.kg) / (startKg - target)) * 100));
@@ -305,7 +309,7 @@ function WeightBody({
 
       {/* 记录体重 / 编辑体重表单 */}
       {editingId !== null && (
-        <section className="card">
+        <section className="card" ref={formRef}>
           <div className="card-head"><h2>{editingId ? '编辑体重' : '记录体重'}</h2></div>
           <div className="form-grid">
             <label className="field"><span>日期 *</span><input type="date" value={draft.date} onChange={(e) => setDraft((d) => ({ ...d, date: e.target.value }))} /></label>
@@ -468,7 +472,7 @@ function WeightBody({
           <div className="tl-row"><time>摄入</time><p>{ARCHIVE.weight?.kcal || '未记录'}</p></div>
           <div className="tl-row"><time>阶段目标</time><p>{ARCHIVE.weight?.stageTarget || '未设'}</p></div>
           <div className="tl-row"><time>长期目标</time><p>{target === null ? '档案里还没设长期目标' : target.toFixed(1) + ' kg'}</p></div>
-          <div className="tl-row"><time>减重进度</time><p>{progressText}</p></div>
+          <div className="tl-row"><time>目标进度</time><p>{progressText}</p></div>
           <p className="hint" style={{ marginTop: 10 }}>以上为自行复盘计划，未设置提醒；体重变化需结合实际记录与身体反应调整。</p>
         </section>
       </div>
@@ -481,9 +485,9 @@ function WeightBody({
         </summary>
         <div className="df-body">
           <ul style={{ margin: 0, paddingLeft: 18, color: 'var(--ink-4)', fontSize: 12.5, lineHeight: 1.9 }}>
-            <li><b>每日晨重</b>：减重打卡用的体重，在「饮食」段逐日记录，按统一条件称量（晨起排尿后、进食前、同一台秤），用来看每天的变化与减重趋势。</li>
+            <li><b>每日晨重</b>：日常体重记录用的体重，在「饮食」段逐日记录，按统一条件称量（晨起排尿后、进食前、同一台秤），用来看每天的变化与长期趋势。</li>
             <li><b>就诊体重</b>：就诊时测得、随病历记下的体重，记录在本段的记录表里，是病历资料的一部分。</li>
-            <li>两套口径的称量场景不同，数值本来就会有差别，所以各自独立记录、不自动合并、也不互相换算。看减重趋势以每日晨重为准；就诊引用体重时，以病历记录为准。</li>
+            <li>两套口径的称量场景不同，数值本来就会有差别，所以各自独立记录、不自动合并、也不互相换算。看体重趋势以每日晨重为准；就诊引用体重时，以病历记录为准。</li>
           </ul>
         </div>
       </details>
