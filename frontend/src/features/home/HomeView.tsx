@@ -19,6 +19,8 @@ import { api } from '../../api/client';
 import type { Allergy } from '../../api/types';
 import { FocusSection } from './FocusSection';
 import { orderByQuickPreference, parseHomePreferences, type HomeSectionId } from './FocusModel';
+import { buildRecentLabChanges, buildTodayAttention } from './HomeDashboardModel';
+import { readCustomThemes } from '../themes/themesModel';
 import './Home.css';
 
 const QUICK_KEYS = {
@@ -114,6 +116,9 @@ export function HomeView({ go }: { go: (to: string) => void }) {
   // 当前成员偏好 data.organizer?.preferences（Snapshot.organizer 由其他组补充）
   const organizer = (data as { organizer?: Record<string, unknown> }).organizer;
   const preferences = parseHomePreferences(organizer?.preferences);
+  const attention = buildTodayAttention(data);
+  const recentChanges = buildRecentLabChanges(data.labs, data.reports, 4);
+  const activeThemes = readCustomThemes(data).slice(0, 4);
 
   const toggleTodo = async (id: string) => {
     const done = { ...data.done, [id]: !data.done[id] };
@@ -369,14 +374,90 @@ export function HomeView({ go }: { go: (to: string) => void }) {
         </section>
       )}
 
+      <section className="card home-attention" aria-label="今日关注">
+        <div className="home-attention-head">
+          <h2>今日关注</h2>
+          <button className="btn-plain" type="button" onClick={() => go('todos?tab=calendar')}>未来 30 天日历 →</button>
+        </div>
+        <div className="home-attention-grid">
+          <button type="button" className="home-att-item" onClick={() => go('todos?tab=plans')}>
+            <b className={attention.overdueFollowUps > 0 ? 'is-danger' : ''}>{attention.pendingFollowUps}</b>
+            <span>项待复查{attention.overdueFollowUps > 0 ? `（含 ${attention.overdueFollowUps} 逾期）` : ''}</span>
+          </button>
+          <button type="button" className="home-att-item" onClick={() => go('todos?tab=plans')}>
+            <b>{attention.pendingConfirmCount}</b>
+            <span>项待核实</span>
+          </button>
+          <button type="button" className="home-att-item" onClick={() => go('todos?tab=todos')}>
+            <b>{attention.openTodoCount}</b>
+            <span>项待办</span>
+          </button>
+        </div>
+      </section>
+
       <section className="home-actions" aria-label="快捷记录与入口">
         <div className="grid-quick home-shortcuts" aria-label="快捷记录">
           {quickCards}
+        </div>
+        <div className="home-quick-pills" aria-label="快捷直达">
+          <button type="button" className="chip" onClick={() => go('daily?seg=vitals')}>记血压</button>
+          <button type="button" className="chip" onClick={() => go('daily?seg=weight')}>记体重</button>
+          <button type="button" className="chip" onClick={() => go('daily?seg=symptoms')}>记症状</button>
+          <button type="button" className="chip" onClick={() => openMed({ mode: 'edit', onSaved: () => void reload() })}>记用药</button>
+          <button type="button" className="chip" onClick={() => openReport({ mode: 'edit', onSaved: () => void reload() })}>上传报告</button>
         </div>
         <div className="home-entry-bar" aria-label="更多入口">
           {quickEntries}
         </div>
       </section>
+
+      {recentChanges.length > 0 && (
+        <section className="card home-changes" aria-label="近期健康变化">
+          <div className="section-head home-sec-head" style={{ marginBottom: 8 }}>
+            <div className="home-sec-title">
+              <h2>近期健康变化</h2>
+              <p className="home-sec-sub">最近一次检查与上一次同单位结果的前后变化</p>
+            </div>
+            <button className="btn-plain" type="button" onClick={() => go('metrics')}>查看指标 →</button>
+          </div>
+          <div className="home-changes-list">
+            {recentChanges.map((item) => (
+              <button
+                key={`${item.name}-${item.unit}`}
+                type="button"
+                className="home-change-item"
+                onClick={() => go(`metrics?key=${encodeURIComponent(item.name)}`)}
+              >
+                <span className="home-change-name">{item.name}</span>
+                <span className="home-change-val">
+                  {item.previousValue} → <b>{item.currentValue}</b> {item.unit}{' '}
+                  <em className={`home-change-dir is-${item.direction}`}>
+                    {item.direction === 'up' ? '↑' : item.direction === 'down' ? '↓' : '→'}
+                  </em>
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {activeThemes.length > 0 && (
+        <section className="card home-themes" aria-label="正在跟进的健康主题">
+          <div className="section-head home-sec-head" style={{ marginBottom: 8 }}>
+            <div className="home-sec-title">
+              <h2>正在跟进的健康主题</h2>
+            </div>
+            <button className="btn-plain" type="button" onClick={() => go('themes')}>全部主题 →</button>
+          </div>
+          <div className="home-themes-list">
+            {activeThemes.map((t) => (
+              <button key={t.id} type="button" className="chip" onClick={() => go('themes')}>
+                {t.name}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {preferences.sections.map(renderSection)}
     </div>
