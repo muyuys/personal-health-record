@@ -1,29 +1,45 @@
 // AI 健康问答：结合当前档案已保存的记录提问，回答可核对来源。
-// 复用旧后端的 /api/ai/* 端点；回答用全局 MD 渲染（public/assets/markdown.js）。
+// 回答与来源均按安全文本渲染；引用编号只认后端返回的真实 sources[].ref。
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { api } from '../../api/client';
 import { getActiveProfile, switchProfile } from '../../api/profile';
+import { getWorkspace } from '../../api/runtime';
+import { DigestPanel } from './DigestPanel';
+import {
+  AI_SOURCE_KINDS,
+  AnswerWithSources,
+  SourceCard,
+  SourceDetail,
+  countUnverifiedCitations,
+  verifiedSources,
+  type AiSource,
+} from './SourceTrace';
 
-declare global {
-  interface Window { MD?: { render: (s: string) => string; escape: (s: string) => string } }
-}
-
-const esc = (s: string) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' } as Record<string, string>)[c]);
 const pad = (n: number) => String(n).padStart(2, '0');
 const clock = (at?: number) => { const d = new Date(Number(at) || Date.now()); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const shortModel = (id: string) => String(id || '选择模型').split('/').pop()!.replace(/^glm-/i, 'GLM ').replace(/^gpt-/i, 'GPT ').replace(/^deepseek-/i, 'DeepSeek ').replace(/-flash$/i, ' Flash');
-const AI_SOURCE_KINDS: Record<string, string> = { labs: '检验', reports: '报告', visits: '就诊', medications: '用药', allergies: '过敏', familyHistory: '家族史', surgeries: '手术', vitals: '体征', symptoms: '症状', weights: '体重', sleepLogs: '睡眠', dietDays: '饮食', todoItems: '待办', profile: '个人资料', document: '文档' };
 const SUGGESTIONS = ['这个档案里有哪些数据？', '最近有哪些检验结果需要核对？', '帮我整理下次复诊需要带的资料。'];
 
-function mdRender(s: string): string {
-  if (window.MD?.render) return window.MD.render(s || '');
-  return `<p>${esc(s || '')}</p>`;
+function consentStorageKey(profileId: string): string {
+  let workspaceId = '';
+  try { workspaceId = getWorkspace()?.id || ''; } catch { /* ignore */ }
+  return `health-ai-context-consent-v1:${encodeURIComponent(workspaceId)}:${encodeURIComponent(profileId)}`;
+}
+
+function readConsent(key: string): boolean {
+  try { return localStorage.getItem(key) === '1'; } catch { return false; }
+}
+
+function saveConsent(key: string): void {
+  try { localStorage.setItem(key, '1'); } catch { /* ignore */ }
 }
 
 interface Msg { id?: string; question: string; answer: string; sources?: any[]; model?: string; createdAt?: number }
 interface SlashItem { type: 'cmd' | 'ref'; name?: string; ref?: any; title: string; hint: string; searchText: string }
+interface PickedRef { kind: string; id: string; label: string; date: string }
+interface PendingSend { question: string; model: string; refs: PickedRef[] }
 
 export function AssistantView({ go }: { go: (to: string) => void }) {
   const { setHead } = useHead();
@@ -40,6 +56,9 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
   const [slashIdx, setSlashIdx] = useState(0);
   const [members, setMembers] = useState<any[]>([]);
   const [activeId] = useState(getActiveProfile());
+  const [contextConsented, setContextConsented] = useState(() => readConsent(consentStorageKey(getActiveProfile())));
+  const [pendingSend, setPendingSend] = useState<PendingSend | null>(null);
+  const [activeSource, setActiveSource] = useState<{ msgKey: string; ref: string } | null>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [modelQuery, setModelQuery] = useState('');
@@ -75,6 +94,7 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
 
   const configured = !!status?.configured;
   const activeName = (members.find((m) => m.id === activeId)?.name) || (activeId === 'default' ? '我的档案' : '成员档案');
+  const consentKey = useMemo(() => consentStorageKey(activeId), [activeId]);
   const isCommand = (t: string) => /^\/\s*(reset|clear|清空)\s*$/i.test(t.trim());
 
   const slashMatch = /(?:^|[\s\n])\/([^\s\n]*)$/.exec(question);
@@ -115,21 +135,24 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
       const r = await api.ai.reset();
       setMessages([]);
       setPicked([]);
+      setActiveSource(null);
+      setPendingSend(null);
       setNotice(`已清空 ${r.removed || 0} 条问答记录`);
     } catch (e: any) { setNotice(e?.message || '清空失败'); }
     finally { setBusy(false); }
   };
 
-  const submit = async () => {
-    const q = question.trim();
-    if (!q || busy) return;
-    if (isCommand(q)) { setQuestion(''); await doReset(); return; }
-    if (!configured) { setNotice('请先在连接设置中配置模型'); return; }
+  const sendChat = async (q: string, sendModel: string, refs: PickedRef[]) => {
+    if (getActiveProfile() !== activeId) {
+      setNotice('当前档案已切换，请刷新页面后重新提问');
+      setQuestion(q);
+      return;
+    }
     setBusy(true); setNotice('');
-    const refsPayload = picked.map((p) => ({ kind: p.kind, id: p.id }));
+    const refsPayload = refs.map((r) => ({ kind: r.kind, id: r.id }));
     setQuestion(''); setShowSlash(false);
     try {
-      const result = await api.ai.chat({ question: q, model, refs: refsPayload });
+      const result = await api.ai.chat({ question: q, model: sendModel, refs: refsPayload });
       setMessages((prev) => [...prev, result]);
       setPicked([]);
       setNotice('回答已保存');
@@ -139,11 +162,46 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
     } finally { setBusy(false); }
   };
 
+  const submit = async () => {
+    const q = question.trim();
+    if (!q || busy) return;
+    if (isCommand(q)) { setQuestion(''); setPendingSend(null); await doReset(); return; }
+    if (!configured) { setNotice('请先在连接设置中配置模型'); return; }
+    const refsSnapshot = picked.map((p) => ({ ...p }));
+    if (!contextConsented) {
+      setShowSlash(false);
+      setPendingSend({ question: q, model, refs: refsSnapshot });
+      setNotice('');
+      return;
+    }
+    await sendChat(q, model, refsSnapshot);
+  };
+
+  const confirmConsent = async () => {
+    if (busy || !pendingSend || !pendingSend.question.trim()) return;
+    setContextConsented(true);
+    saveConsent(consentKey);
+    const pending = pendingSend;
+    setPendingSend(null);
+    await sendChat(pending.question, pending.model, pending.refs);
+  };
+
+  const cancelConsent = () => {
+    setPendingSend(null);
+    inputRef.current?.focus();
+  };
+
+  const toggleSource = (msgKey: string, source: AiSource) => {
+    setActiveSource((cur) => (cur && cur.msgKey === msgKey && cur.ref === source.ref ? null : { msgKey, ref: source.ref }));
+  };
+
   const onInput = (v: string) => {
     setQuestion(v);
+    if (pendingSend) setPendingSend(null);
     setShowSlash(/(?:^|[\s\n])\/([^\s\n]*)$/.test(v));
   };
   const addRef = (r: any) => {
+    if (pendingSend) setPendingSend(null);
     if (!picked.some((p) => p.kind === r.kind && p.id === r.id)) setPicked((prev) => [...prev, { kind: r.kind, id: r.id, label: r.label, date: r.date }]);
     // 移除触发用的 /xxx
     setQuestion((q) => q.replace(/(^|[\s\n])\/[^\s\n]*$/, '$1'));
@@ -189,7 +247,10 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
       void submit();
     }
   };
-  const removeRef = (i: number) => setPicked((prev) => prev.filter((_, j) => j !== i));
+  const removeRef = (i: number) => {
+    if (pendingSend) setPendingSend(null);
+    setPicked((prev) => prev.filter((_, j) => j !== i));
+  };
 
   const filteredModels = useMemo(() => {
     const kw = modelQuery.trim().toLowerCase();
@@ -255,6 +316,7 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
 
   const onPickSuggestion = (s: string) => {
     setQuestion(s);
+    if (pendingSend) setPendingSend(null);
     setShowSlash(false);
     if (!configured) {
       setNotice('已填入推荐问题，请先完成模型配置后再提问');
@@ -262,9 +324,23 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
     inputRef.current?.focus();
   };
 
+  const disclosureModel = pendingSend ? pendingSend.model : model;
+  const disclosureRefs = pendingSend ? pendingSend.refs : picked;
+  const endpointLabel = status?.endpoint ? String(status.endpoint) : '';
+  const dataNotice = status?.dataNotice ? String(status.dataNotice) : '';
+  const refsSummary = disclosureRefs.length
+    ? disclosureRefs.map((r) => `${AI_SOURCE_KINDS[r.kind] || r.kind || '记录'} ${[r.date, r.label].filter(Boolean).join(' · ')}`).join('、')
+    : '无（仅按问题检索当前档案）';
+  const pendingQuestionText = pendingSend && pendingSend.question.length > 160
+    ? `${pendingSend.question.slice(0, 160)}…`
+    : (pendingSend?.question || '');
+
   return (
     <div className="ai-page">
       <div className="ai-layout" style={{ display: 'block' }}>
+        <div style={{ maxWidth: 760, marginLeft: 'auto', marginRight: 'auto' }}>
+          <DigestPanel />
+        </div>
         <section className="ai-conversation" aria-label="健康问答" style={{ maxWidth: 760, marginLeft: 'auto', marginRight: 'auto' }}>
           <div id="aiMessages" ref={listRef} style={{ paddingBottom: 56 }}>
             {messages.length === 0 && !busy ? (
@@ -302,43 +378,125 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
                 )}
                 <p className="ai-empty-hint">输入 <code>/</code> 可以挑选指令，或引用某份报告、就诊记录；对话变长后用 <code>/reset</code> 清空问答记录。</p>
               </div>
-            ) : messages.map((m, i) => (
-              <article className="ai-message" key={m.id || i}>
-                <div className="ai-turn-user"><p className="ai-bubble">{m.question}</p></div>
-                <div className="ai-turn-ai">
-                  {m.model ? <p className="ai-turn-meta">{shortModel(m.model)}</p> : null}
-                  <div className="ai-answer" dangerouslySetInnerHTML={{ __html: mdRender(m.answer) }} />
-                  {m.sources && m.sources.length ? (
-                    <details className="ai-evidence"><summary><span>检索来源 · {m.sources.length} 条</span></summary>
-                      <ol className="ai-source-list">{m.sources.map((s: any, j: number) => (
-                        <li className="ai-source" key={j}>
-                          <div className="ai-source-head"><span className="ai-source-title">{esc([s.date, s.label].filter(Boolean).join(' · ') || '未标注日期')}</span><span className="ai-source-kind">{esc(AI_SOURCE_KINDS[s.kind] || s.kind || '记录')}</span></div>
-                        </li>
-                      ))}</ol>
-                    </details>
-                  ) : <p className="ai-evidence-empty">本次未检索到可引用的记录。</p>}
-                  <div className="ai-turn-foot" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <span style={{ fontSize: 12, color: 'var(--ink-5)' }}>{clock(m.createdAt)}</span>
-                    {m.answer ? (
-                      <button
-                        type="button"
-                        className="btn-plain"
-                        style={{ fontSize: 12, color: copiedKey === String(m.id || i) ? 'var(--pine-600)' : 'var(--ink-4)' }}
-                        onClick={() => void copyAnswer(m.answer, String(m.id || i))}
-                      >
-                        {copiedKey === String(m.id || i) ? '已复制' : '复制回答'}
-                      </button>
+            ) : messages.map((m, i) => {
+              const msgKey = String(m.id || i);
+              const verified = verifiedSources(m.sources);
+              const activeForMsg = activeSource?.msgKey === msgKey
+                ? verified.find((s) => s.ref === activeSource.ref) || null
+                : null;
+              const unverifiedCount = countUnverifiedCitations(m.answer, verified);
+              return (
+                <article className="ai-message" key={m.id || i}>
+                  <div className="ai-turn-user"><p className="ai-bubble">{m.question}</p></div>
+                  <div className="ai-turn-ai">
+                    {m.model ? <p className="ai-turn-meta">{shortModel(m.model)}</p> : null}
+                    <div className="ai-answer">
+                      <AnswerWithSources
+                        answer={m.answer || ''}
+                        sources={verified}
+                        activeRef={activeForMsg?.ref}
+                        onOpenSource={(source) => toggleSource(msgKey, source)}
+                      />
+                    </div>
+                    {unverifiedCount > 0 ? (
+                      <p role="note" style={{ margin: '8px 0 0', fontSize: 12, lineHeight: 1.6, color: 'var(--st-danger, #B4553F)' }}>
+                        回答中有 {unverifiedCount} 处引用未在本次检索来源中核实，已标为「未验证」，不能作为依据。
+                      </p>
                     ) : null}
+                    {activeForMsg ? <SourceDetail source={activeForMsg} onClose={() => setActiveSource(null)} /> : null}
+                    {verified.length ? (
+                      <details className="ai-evidence"><summary><Icon name="chevron" /><span>检索来源 · {verified.length} 条</span></summary>
+                        <ol className="ai-source-list">{verified.map((s) => (
+                          <li className="ai-source" key={s.ref}>
+                            <SourceCard source={s} active={activeForMsg?.ref === s.ref} onOpen={(source) => toggleSource(msgKey, source)} />
+                          </li>
+                        ))}</ol>
+                      </details>
+                    ) : <p className="ai-evidence-empty">本次未检索到可引用的记录。</p>}
+                    <div className="ai-turn-foot" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <span style={{ fontSize: 12, color: 'var(--ink-5)' }}>{clock(m.createdAt)}</span>
+                      {m.answer ? (
+                        <button
+                          type="button"
+                          className="btn-plain"
+                          style={{ fontSize: 12, color: copiedKey === String(m.id || i) ? 'var(--pine-600)' : 'var(--ink-4)' }}
+                          onClick={() => void copyAnswer(m.answer, String(m.id || i))}
+                        >
+                          {copiedKey === String(m.id || i) ? '已复制' : '复制回答'}
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
-                </div>
-              </article>
-            ))}
+                </article>
+              );
+            })}
             {busy ? <article className="ai-message is-pending"><div className="ai-turn-ai"><p className="ai-typing" role="status"><span>正在检索记录并整理…</span></p></div></article> : null}
           </div>
         </section>
       </div>
 
       <div className="ai-composer" style={{ width: '100%', maxWidth: 760, marginLeft: 'auto', marginRight: 'auto' }}>
+        <div
+          className="ai-context-note"
+          role="note"
+          aria-label="发送到模型的数据提示"
+          style={{
+            marginBottom: 8,
+            padding: '8px 10px',
+            borderRadius: 'var(--r-sm, 8px)',
+            background: 'var(--bg-sunken, #f4f6f1)',
+            border: '1px solid var(--line, #dfe4db)',
+            fontSize: 12,
+            lineHeight: 1.7,
+            color: 'var(--ink-3, #4d5c50)',
+          }}
+        >
+          <p style={{ margin: 0 }}>
+            <b>发送前提示：</b>只在你点击「提问」后，才会把提问文字、你在「{activeName}」中点名引用的记录，以及该档案中与问题相关的已保存记录（检验数值、报告、就诊、用药、过敏等）和命中来源中最多 6 份报告的原件图片发送给当前选择的模型（{shortModel(disclosureModel)}{endpointLabel ? ` · ${endpointLabel}` : ''}）作为上下文；当前成员档案的称呼与关系也会用于标明归属。不会发送其他成员的档案。
+          </p>
+          {dataNotice ? <p style={{ margin: '4px 0 0' }}>{dataNotice}</p> : null}
+          <p style={{ margin: '4px 0 0' }}>
+            本次点名引用：{refsSummary}。{contextConsented ? '已同意向当前模型发送上下文（仅对当前成员档案有效）。' : '首次发送前需要你明确同意。'}
+          </p>
+        </div>
+        {pendingSend ? (
+          <div
+            className="ai-consent-panel"
+            role="alertdialog"
+            aria-labelledby="aiConsentTitle"
+            aria-describedby="aiConsentDesc"
+            style={{
+              marginBottom: 8,
+              padding: '10px 12px',
+              borderRadius: 'var(--r-sm, 8px)',
+              background: 'var(--bg-card, #fff)',
+              border: '1px solid var(--line-strong, #c9d0c6)',
+              fontSize: 13,
+              lineHeight: 1.75,
+              color: 'var(--ink-2, #384b3c)',
+            }}
+          >
+            <h3 id="aiConsentTitle" style={{ margin: '0 0 6px', fontSize: 14 }}>首次发送前请确认</h3>
+            <div id="aiConsentDesc">
+              <p style={{ margin: '0 0 4px' }}>
+                点击「同意并发送」后，以下数据会作为上下文发送给当前配置的模型（{shortModel(pendingSend.model)}{endpointLabel ? ` · ${endpointLabel}` : ''}）：
+              </p>
+              <ul style={{ margin: '0 0 6px', paddingLeft: 20 }}>
+                <li>你的提问：{pendingQuestionText}</li>
+                <li>当前成员档案「{activeName}」的称呼与关系，以及档案中与问题相关的已保存记录（检验数值、报告、就诊、用药、过敏等）</li>
+                <li>本次点名引用的记录：{refsSummary}</li>
+                <li>命中来源中最多 6 份报告的原件图片</li>
+              </ul>
+              <p style={{ margin: '0 0 8px', color: 'var(--ink-4, #6b7a6e)' }}>
+                接收方为你配置的模型接口{endpointLabel ? `（${endpointLabel}）` : ''}，接口或其转发服务可能继续处理这些内容。不会发送其他成员的档案；该同意仅对当前成员档案生效。
+              </p>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" className="btn btn-secondary btn-mini" onClick={cancelConsent}>取消</button>
+              <button type="button" className="btn btn-primary btn-mini" disabled={busy} onClick={() => void confirmConsent()}>同意并发送</button>
+            </div>
+          </div>
+        ) : null}
         <form id="aiForm" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
           <label className="ai-compose-label" htmlFor="aiQuestion">向当前档案提问</label>
           {picked.length > 0 && (

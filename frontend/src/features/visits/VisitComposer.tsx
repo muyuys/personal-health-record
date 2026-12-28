@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { api } from '../../api/client';
+import { api, type VisitExtractResult } from '../../api/client';
+import { ExtractResultModal, localExtractVisit, normalizeExtractResult } from './ExtractVisit';
 import { ConflictError, type Visit, type Report } from '../../api/types';
 import { useHead } from '../../components/head';
 import { useModal } from '../../components/Modal';
@@ -66,9 +67,13 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
   const [files, setFiles] = useState<File1[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [extracting, setExtracting] = useState(false);
+  const [extractMsg, setExtractMsg] = useState<string | null>(null);
+  const [extractError, setExtractError] = useState<string | null>(null);
+  const extractingRef = useRef(false);
   const memberName = useArchiveIdentity().label;
   const { setHead } = useHead();
-  const { openModal, closeModal } = useModal();
+  const { openModal, closeModal, confirm: confirmDialog } = useModal();
   const camRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   // 页头按钮需要拿到最新的 onSave（否则会闭包住首次渲染的空 draft）
@@ -85,6 +90,8 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
   const isDirty = !savedRef.current && changed;
   const changedRef = useRef(changed);
   changedRef.current = changed;
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
 
   // 草稿守卫：站内导航、浏览器返回与成员切换都会先询问；只有明确放弃才继续
   useEffect(
@@ -126,6 +133,83 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
   }, [saving, memberName]);
 
   const set = (k: keyof Draft, v: string) => setDraft((d) => ({ ...d, [k]: v }));
+
+  const openExtractResult = (result: VisitExtractResult, notice: string) => {
+    const current = draftRef.current;
+    openModal(
+      <ExtractResultModal
+        result={result}
+        notice={notice}
+        currentDiagnosis={current.diagnosis}
+        currentNote={current.note}
+        onApply={({ diagnosis, note }) => {
+          setDraft((d) => ({ ...d, diagnosis, note }));
+          setExtractMsg('已填入「医生明确诊断」和「医嘱 / 备注」，请展开核对后点击「保存记录」；尚未保存。');
+        }}
+        close={closeModal}
+      />,
+      'wide',
+    );
+  };
+
+  const onLocalExtract = () => {
+    const text = draftRef.current.summary.trim();
+    if (!text) {
+      setExtractError('先写下这次看病的描述，再使用智能整理。');
+      return;
+    }
+    setExtractError(null);
+    setExtractMsg(null);
+    openExtractResult(localExtractVisit(text), '已在本地按标签分行整理，未发送任何内容；未带标签的文字仍保留在原文中。');
+  };
+
+  const onSmartExtract = async () => {
+    if (extractingRef.current) return;
+    const text = draftRef.current.summary.trim();
+    if (!text) {
+      setExtractError('先写下这次看病的描述，再使用智能整理。');
+      return;
+    }
+    setExtractError(null);
+    setExtractMsg(null);
+    extractingRef.current = true;
+    setExtracting(true);
+    try {
+      let status: any = null;
+      try {
+        const st = await api.ai.status();
+        if (st?.configured) status = st;
+      } catch {
+        status = null;
+      }
+      if (!status) {
+        openExtractResult(localExtractVisit(text), '当前模型配置不可用，已在本地按标签分行整理，未发送任何内容。');
+        return;
+      }
+      const ok = await confirmDialog({
+        title: '发送当前描述进行智能整理？',
+        message: `将使用当前模型设置「${status.model || '已配置模型'}」整理这段就诊描述。仅发送当前描述文本（${text.length} 字），不包含其他记录、报告、图片或成员信息，也不会写入档案。`,
+        confirmText: '确认并发送',
+        cancelText: '取消',
+      });
+      if (!ok) return;
+      setExtractMsg('正在整理当前描述…');
+      try {
+        const res = await api.ai.extractVisit(text);
+        openExtractResult(
+          normalizeExtractResult(res, text),
+          '已使用当前模型整理；仅发送了当前描述，未读取其他档案。请逐项核对后勾选填入。',
+        );
+        setExtractMsg(null);
+      } catch (e) {
+        setExtractMsg(null);
+        setExtractError((e instanceof Error ? e.message : String(e)) + ' — 未填入任何内容，可重试或改用本地按标签整理。');
+      }
+    } finally {
+      extractingRef.current = false;
+      setExtracting(false);
+    }
+  };
 
   // 旧 canSaveVisitDraft：有效日期 +（自由记录 | 至少一份附件 | 原因/诊断/医嘱任一）
   const canSave = () => {
@@ -309,10 +393,35 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
             className="rec-textarea"
             maxLength={1000}
             value={draft.summary}
-            onChange={(e) => set('summary', e.target.value)}
+            onChange={(e) => {
+              set('summary', e.target.value);
+              if (extractError) setExtractError(null);
+            }}
             placeholder={'看病原因、医生怎么说、下一步安排，记得多少写多少。\n也可以直接把病历、医嘱粘贴进来。'}
           />
           <span className={'field-hint' + (draft.summary.length >= 900 ? ' limit' : '')}>{draft.summary.length}/1000</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+            <button
+              className="btn btn-secondary btn-mini"
+              type="button"
+              disabled={extracting}
+              onClick={() => void onSmartExtract()}
+            >
+              <Icon name="sparkle" />{extracting ? '处理中…' : '智能整理'}
+            </button>
+            <button
+              className="btn-plain"
+              type="button"
+              style={{ fontSize: 12 }}
+              disabled={extracting}
+              onClick={onLocalExtract}
+            >
+              本地按标签整理
+            </button>
+            <span className="field-hint" style={{ margin: 0 }}>确认后才发送当前描述；不会自动保存或创建用药、提醒。</span>
+          </div>
+          {extractMsg && <span className="field-hint" role="status">{extractMsg}</span>}
+          {extractError && <p className="field-err" role="alert">{extractError}</p>}
         </div>
 
         <div style={{ marginTop: 'var(--sp-5)' }}>

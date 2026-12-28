@@ -17,6 +17,7 @@ import {
 } from '../../api/client';
 import { getCapabilities } from '../../api/runtime';
 import { getActiveProfile } from '../../api/profile';
+import { QualityCheckPanel } from './QualityCheckPanel';
 
 interface ReleaseItem {
   version: string;
@@ -101,6 +102,9 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
   const querySection = normalizeSection(route.query.section);
   const [section, setSection] = useState<SectionId>(querySection || initialSection || 'general');
   const [search, setSearch] = useState('');
+  // ---- 档案质量检查（设置 → 常规，手动触发）----
+  const [qualityOpen, setQualityOpen] = useState(false);
+  const wantQuality = route.query.quality === '1' && (!querySection || querySection === 'general');
 
   useEffect(() => {
     if (querySection) {
@@ -109,6 +113,10 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
       setSection(initialSection);
     }
   }, [querySection, initialSection]);
+
+  useEffect(() => {
+    if (wantQuality) setQualityOpen(true);
+  }, [wantQuality]);
 
   // ---- 模型连接 ----
   const [conn, setConn] = useState<any>(null);
@@ -179,7 +187,7 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
       message: [
         `范围：仅当前成员「${memberLabel}」的档案，不含其他成员。`,
         '格式：单个 JSON 备份文件。',
-        '附件：包含当前成员的报告照片，图片随 JSON 一起导出。',
+        '附件：包含当前成员的报告图片与 PDF 原件，随 JSON 一起导出。',
       ].join('\n'),
       archiveText: `当前档案：${memberLabel}`,
       confirmText: '确认导出',
@@ -189,7 +197,7 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
     window.location.href = api.exportUrl();
   };
 
-  // 标准格式：ZIP 含全部成员，正文可能含姓名、身份资料，不含图片；导出前确认范围、格式与附件边界。
+  // 标准格式：ZIP 含全部成员，正文可能含姓名、身份资料，标准 ZIP 不含附件（报告图片、PDF 等）；导出前确认范围、格式与附件边界。
   const doExportStd = async () => {
     const formatName = stdFormat === 'sqlite'
       ? 'SQLite 数据库 ZIP（每个成员一份 .db）'
@@ -200,7 +208,7 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
         '范围：全部成员的档案，不是仅当前成员。',
         '正文可能包含姓名、身份资料与健康记录等个人信息，请妥善保管导出文件。',
         `格式：${formatName}。`,
-        '附件：不包含报告照片等图片原件；需要照片请改用 JSON 当前档案备份。',
+        '附件：标准 ZIP 不含附件（不含报告图片、PDF 等原件）；需要附件请改用 JSON 当前档案备份。',
       ].join('\n'),
       archiveText: `导出范围：全部成员${existingMemberNames.length ? `（${existingMemberNames.join('、')}）` : ''}`,
       confirmText: '确认导出',
@@ -297,7 +305,7 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
       }
       const ok = await confirm({
         title: '导入 JSON 备份？',
-        message: `将用所选备份恢复当前成员「${memberLabel}」的档案数据和报告照片。若这份备份属于其他成员，请先切换成员再导入。`,
+        message: `将用所选备份恢复当前成员「${memberLabel}」的档案数据和报告图片与 PDF 附件。若这份备份属于其他成员，请先切换成员再导入。`,
         archiveText: `导入目标：${memberLabel}（当前档案）`,
         confirmText: '确认导入',
         cancelText: '取消',
@@ -394,7 +402,27 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
                 <div><b>个人资料</b><p>查看与完善当前成员的基础信息。</p></div>
                 <button className="settings-action" type="button" onClick={() => go('me')}>查看 <Icon name="chevron" /></button>
               </div>
+              <div className="setting-row">
+                <div>
+                  <b>档案质量检查</b>
+                  <p>本地检查当前成员（{memberLabel}）的疑似重复就诊、报告与检验，以及单位不一致、时间冲突、字段缺失和附件失效；手动触发，只读不改动记录。</p>
+                </div>
+                <button
+                  className="settings-action"
+                  type="button"
+                  aria-expanded={qualityOpen}
+                  aria-controls={qualityOpen ? 'qualityCheckPanel' : undefined}
+                  onClick={() => setQualityOpen((v) => !v)}
+                >
+                  {qualityOpen ? '收起检查' : '打开检查'} <Icon name="chevron" />
+                </button>
+              </div>
             </div>
+            {qualityOpen ? (
+              <div id="qualityCheckPanel" style={{ marginTop: 16, minWidth: 0 }}>
+                <QualityCheckPanel data={data} memberLabel={memberLabel} />
+              </div>
+            ) : null}
             <h3 className="settings-section-title">使用范围</h3>
             <div className="settings-card">
               <div className="setting-row">
@@ -406,7 +434,7 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
             <h3 className="settings-section-title">数据备份</h3>
             <div className="settings-card">
               <div className="setting-row">
-                <div><b>导出当前档案备份（JSON）</b><p>仅含当前成员（{memberLabel}）的档案和报告照片，不含其他成员；可换机器用「导入数据」恢复到当前档案。导出前会确认范围、格式和附件。</p></div>
+                <div><b>导出当前档案备份（JSON）</b><p>仅含当前成员（{memberLabel}）的档案和报告图片与 PDF 附件，不含其他成员；可换机器用「导入数据」恢复到当前档案。导出前会确认范围、格式和附件。</p></div>
                 <button className="settings-action" type="button" onClick={() => void doExport()}><Icon name="download" />导出</button>
               </div>
               <div className="setting-row">
@@ -419,7 +447,7 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
             <h3 className="settings-section-title">标准格式导出 / 导入（全部成员）</h3>
             <div className="settings-card">
               <div className="setting-row">
-                <div><b>格式</b><p>ZIP 包含所有成员的档案数据；正文中可能含姓名、身份资料等个人信息；不包含报告照片等图片原件。</p></div>
+                <div><b>格式</b><p>ZIP 包含所有成员的档案数据；正文中可能含姓名、身份资料等个人信息；标准 ZIP 不含附件，不包含报告图片、PDF 等原件。</p></div>
                 <select value={stdFormat} onChange={(e) => setStdFormat(e.target.value as StandardExportFormat)}>
                   <option value="sqlite">SQLite（每个成员一份 .db，打包 ZIP）</option>
                   <option value="csv">CSV（按成员分组，每张表一个文件，打包 ZIP）</option>
@@ -432,7 +460,7 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
                     {stdFormat === 'sqlite'
                       ? '每位成员一份 SQLite 数据库，打包为 ZIP。'
                       : '按成员分组，每张表一个 CSV 文件，打包为 ZIP。'}
-                    不含报告照片；需要连图请用上面的 JSON 当前档案备份。导出前会确认范围、格式与附件边界。
+                    不含报告图片与 PDF 附件（标准 ZIP 不含附件）；需要附件请用上面的 JSON 当前档案备份。导出前会确认范围、格式与附件边界。
                   </p>
                 </div>
                 <button className="settings-action" type="button" onClick={() => void doExportStd()}><Icon name="download" />导出</button>

@@ -105,6 +105,17 @@ def ai_chat(data: dict = Body(...), pid: str = Depends(resolve_profile)):
         raise HTTPException(502, "操作失败，请检查模型配置后重试")
 
 
+@router.post("/ai/visit-extract", dependencies=[Depends(_require_model)])
+def ai_visit_extract(data: dict = Body(...), pid: str = Depends(resolve_profile)):
+    with profile_context(pid):
+        try:
+            return hf.extract_visit(data)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        except Exception:
+            raise HTTPException(502, "整理失败，请检查模型配置后重试")
+
+
 def _analyze_image(action, raw: bytes, pid: str):
     if len(raw) > hs.MAX_IMAGE:
         raise HTTPException(413, "图片大小超出限制")

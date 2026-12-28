@@ -13,7 +13,7 @@ interface Release {
   history: ReleaseItem[];
 }
 
-export function AboutView(_props: { go: (to: string) => void }) {
+export function AboutView({ go }: { go: (to: string) => void }) {
   const { setHead } = useHead();
   const [release, setRelease] = useState<Release | null>(null);
   const [loading, setLoading] = useState(true);
@@ -73,7 +73,16 @@ export function AboutView(_props: { go: (to: string) => void }) {
       )}
 
       <p className="about-note">
-        健康信息用于记录与整理，不能替代医生诊断。档案保存在本机；AI 功能按设置连接模型服务。
+        健康信息用于记录与整理，不能替代医生诊断。档案保存在当前连接的数据空间；AI 功能按设置连接模型服务。
+        需要核对当前成员的记录质量时，可到{' '}
+        <button
+          type="button"
+          onClick={() => go('settings?section=general&quality=1')}
+          style={{ font: 'inherit', color: '#173f33', background: 'none', border: 0, padding: 0, cursor: 'pointer', textDecoration: 'underline' }}
+        >
+          设置 → 常规 → 档案质量检查
+        </button>
+        {' '}手动运行只读检查，不会自动修改记录。
       </p>
     </div>
   );

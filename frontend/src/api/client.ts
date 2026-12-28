@@ -95,6 +95,25 @@ export interface MemberProfile {
 
 export interface SnapshotWriteResult { ok: boolean; snapshotVersion?: string }
 
+export interface VisitExtractMedication {
+  name: string;
+  dose: string;
+  frequency: string;
+  raw: string;
+}
+
+export interface VisitExtractResult {
+  ok?: boolean;
+  diagnosis: string;
+  exams: string[];
+  medications: VisitExtractMedication[];
+  followUp: string;
+  sourceText: string;
+  engine?: string;
+  reviewRequired?: boolean;
+  ms?: number;
+}
+
 function hasSnapshotVersion(version: unknown): version is string {
   return typeof version === 'string' && version.trim() !== '';
 }
@@ -199,6 +218,8 @@ export const api = {
     reset: () => request<any>('/api/ai/reset', { method: 'POST', body: '{}' }),
     chat: (data: { question: string; model: string; refs: { kind: string; id: string }[] }) =>
       request<any>('/api/ai/chat', { method: 'POST', body: JSON.stringify(data) }),
+    extractVisit: (text: string) =>
+      request<VisitExtractResult>('/api/ai/visit-extract', { method: 'POST', body: JSON.stringify({ text }) }),
     parse: (dataUrl: string) => {
       // dataURL（data:image/jpeg;base64,XXXX）→ 原始二进制字节，后端按 magic 识别图片类型
       let body: BodyInit = dataUrl;
