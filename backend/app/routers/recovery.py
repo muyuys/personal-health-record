@@ -135,7 +135,7 @@ def save_before_write(request: Request, pid: str, connection, action: str, *, re
         _prune(workspace, directory)
     except (OSError, ValueError):
         pass
-    return {"path": target}
+    return {"path": target, "id": rid}
 
 
 def discard(point) -> None:

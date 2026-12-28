@@ -8,7 +8,7 @@ import { Icon } from '../../components/icons';
 import { useModal } from '../../components/Modal';
 import { useArchiveIdentity } from '../../components/ArchiveIdentity';
 import { useStore } from '../../store/useStore';
-import { api, nextSnapshotVersion } from '../../api/client';
+import { api } from '../../api/client';
 import { attachmentUrl } from '../../api/profile';
 import { getCapabilities } from '../../api/runtime';
 import type { Report, Lab } from '../../api/types';
@@ -330,9 +330,11 @@ function ReportModalBody({
       });
       if (!incoming.length) { setImportMsg('没有可写入的记录，请核对报告日期和结果。'); return; }
       const merged = mergeReportLabs(labs, incoming);
-      const version = nextSnapshotVersion(data.snapshotVersion, await api.putTable('reports', next, data.snapshotVersion));
-      if (merged.added) await api.putTable('labs', merged.rows, version);
-      await linkVisit(primaryId);
+      await api.putReportBundle({
+        reports: next,
+        labs: merged.added ? merged.rows : undefined,
+        visitLink: visitId ? { visitId, reportIds: [primaryId] } : undefined,
+      }, data.snapshotVersion);
       await reload();
       onSaved?.();
       setImportMsg(`已入库到「${memberLabel}」的档案：新增 ${merged.added} 条，跳过同报告重复 ${merged.skipped} 条，跳过无效 ${ocr.labs.length - incoming.length} 条。`);
@@ -386,32 +388,16 @@ function ReportModalBody({
     });
   };
 
-  /**
-   * 保存报告后，把这份报告追加关联到所选就诊（Task 034：支持一次就诊多份报告，不覆盖既有报告）。
-   * 报告本身已落库，关联失败不阻断保存。
-   */
-  const linkVisit = async (reportId: string) => {
-    if (!visitId) return;
-    const target = visits.find((x) => x.id === visitId);
-    if (!target) return;
-    const curIds = visitReportIds(target);
-    if (curIds.includes(reportId)) return;
-    const nextIds = [...curIds, reportId];
-    try {
-      await api.updateVisit({ ...target, reportIds: nextIds, reportId: nextIds[0] || '' });
-    } catch (e) {
-      setImportMsg(`报告已保存到「${memberLabel}」的档案，但关联就诊失败：` + (e instanceof Error ? e.message : String(e)));
-    }
-  };
-
   const save = async () => {
     if (!data || (!draft.title.trim() && !files.length)) return;
     if (!(await confirmDuplicateIfNeeded())) return;
     setSaving(true);
     try {
       const { primaryId, next } = reportRows();
-      await api.putTable('reports', next, data.snapshotVersion);
-      await linkVisit(primaryId);
+      await api.putReportBundle({
+        reports: next,
+        visitLink: visitId ? { visitId, reportIds: [primaryId] } : undefined,
+      }, data.snapshotVersion);
       await reload();
       onSaved?.();
       toast(`报告已保存到「${memberLabel}」的档案`);
@@ -562,6 +548,16 @@ function ReportModalBody({
         </div>
         <div className="form-actions" style={{ marginTop: 'var(--sp-5)' }}>
           <button className="btn btn-primary" type="button" onClick={() => setCurMode('edit')}><Icon name="edit" />编辑</button>
+          <button
+            className="btn btn-secondary"
+            type="button"
+            onClick={() => {
+              setCurMode('edit');
+              setTimeout(() => fileRef.current?.click(), 50);
+            }}
+          >
+            追加原件
+          </button>
           <button className="btn btn-secondary" type="button" style={{ color: '#B4553F' }} onClick={() => void del()}>删除</button>
           <button className="btn btn-secondary" type="button" onClick={close}>关闭</button>
         </div>

@@ -56,6 +56,8 @@ def _write_snapshot(request: Request, pid: str, write: Callable[[], dict], actio
                 raise HTTPException(400, "档案数据格式或关联无效") from None
             advance_snapshot(c)
             result["snapshotVersion"] = snapshot_version(c, hs.get_all(connection=c))
+            if point and point.get("id"):
+                result["recoveryId"] = point["id"]
     except BaseException:
         recovery.discard(point)
         raise
@@ -210,6 +212,69 @@ def put_reports(request: Request, rows: list[dict] = Body(...), pid: str = Depen
     return _write_snapshot(request, pid, lambda: {
         "ok": True, "n": len(rows), "files": sio.replace_reports(rows),
     })
+
+
+@router.put("/reports/bundle")
+def put_reports_bundle(request: Request, payload: dict = Body(...), pid: str = Depends(resolve_profile)):
+    """报告、检验结果与就诊关联单一事务原子写入，避免部分保存并生成单个回退点。"""
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "请求体格式无效")
+    reports = payload.get("reports")
+    labs = payload.get("labs")
+    visit_link = payload.get("visitLink")
+    if reports is None and labs is None and visit_link is None:
+        raise HTTPException(400, "至少需要提供 reports、labs 或 visitLink 之一")
+    if reports is not None and not isinstance(reports, list):
+        raise HTTPException(400, "reports 须为列表")
+    if labs is not None and not isinstance(labs, list):
+        raise HTTPException(400, "labs 须为列表")
+    if visit_link is not None and not isinstance(visit_link, dict):
+        raise HTTPException(400, "visitLink 格式无效")
+
+    def write():
+        out: dict = {"ok": True}
+        if reports is not None:
+            out["files"] = sio.replace_reports(reports)
+            out["reports"] = len(reports)
+        if labs is not None:
+            hs.replace_labs(labs)
+            out["labs"] = len(labs)
+        if visit_link:
+            vid = str(visit_link.get("visitId") or "").strip()
+            rids_raw = visit_link.get("reportIds") or []
+            if vid and isinstance(rids_raw, list):
+                with hs.write_transaction() as c:
+                    row = c.execute("SELECT revision FROM visit WHERE id=?", (vid,)).fetchone()
+                    if row is None:
+                        raise ValueError("关联就诊不存在")
+                    existing_rows = c.execute(
+                        "SELECT report_id FROM visit_reports WHERE visit_id=? ORDER BY created_at, report_id",
+                        (vid,),
+                    ).fetchall()
+                    merged_ids: list[str] = [r["report_id"] for r in existing_rows]
+                    seen = set(merged_ids)
+                    for rid in rids_raw:
+                        s = str(rid or "").strip()
+                        if s and s not in seen:
+                            if c.execute("SELECT 1 FROM reports WHERE id=?", (s,)).fetchone() is None:
+                                raise ValueError("关联报告不存在")
+                            seen.add(s)
+                            merged_ids.append(s)
+                    c.execute("DELETE FROM visit_reports WHERE visit_id=?", (vid,))
+                    import time as _time
+                    now = int(_time.time() * 1000)
+                    if merged_ids:
+                        c.executemany(
+                            "INSERT OR IGNORE INTO visit_reports (visit_id, report_id, created_at) VALUES (?,?,?)",
+                            [(vid, rid, now + idx) for idx, rid in enumerate(merged_ids)],
+                        )
+                    primary = merged_ids[0] if merged_ids else ""
+                    new_rev = int(row["revision"] or 0) + 1
+                    c.execute("UPDATE visit SET report_id=?, revision=? WHERE id=?", (primary, new_rev, vid))
+                    out["visitLinked"] = vid
+        return out
+
+    return _write_snapshot(request, pid, write, action="report.bundle")
 
 
 @router.put("/state")
