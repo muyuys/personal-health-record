@@ -13,12 +13,13 @@ from __future__ import annotations
 import time
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from ..db import advance_snapshot, connect
 import health_repository as hs
 from ..models import Visit, VisitBase, VisitCreate, VisitUpdate, WriteResult
 from ..deps import profile_context, resolve_profile
+from . import recovery
 
 router = APIRouter(prefix="/api/visits", tags=["visits"])
 
@@ -100,58 +101,70 @@ def get_visit(vid: str, pid: str = Depends(resolve_profile)):
 
 
 @router.post("", response_model=WriteResult, status_code=201)
-def create_visit(body: VisitCreate, pid: str = Depends(resolve_profile)):
+def create_visit(body: VisitCreate, request: Request, pid: str = Depends(resolve_profile)):
     vid = "vis-" + uuid.uuid4().hex[:12]
     created = int(time.time() * 1000)
     rids = _body_report_ids(body)
     primary_rid = rids[0] if rids else ""
-    with profile_context(pid), hs.write_transaction() as c:
-        _require_reports(c, rids)
-        c.execute(
-            """INSERT INTO visit (id,date,visit_type,department,hospital,doctor,
-               chief,diagnosis,summary,report_id,note,created_at,revision)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0)""",
-            (vid, body.date, body.visitType, body.department, body.hospital, body.doctor,
-             body.chief, body.diagnosis, body.summary, primary_rid, body.note, created),
-        )
-        _sync_visit_reports(c, vid, rids)
-        r = c.execute("SELECT * FROM visit WHERE id=?", (vid,)).fetchone()
-        rmap = _fetch_visit_report_map(c, vid)
-        res = WriteResult(item=_row_to_visit(r, rmap), revision=0)
-        advance_snapshot(c)
+    point = None
+    try:
+        with profile_context(pid), hs.write_transaction() as c:
+            _require_reports(c, rids)
+            point = recovery.save_before_write(request, pid, c, "visit.create")
+            c.execute(
+                """INSERT INTO visit (id,date,visit_type,department,hospital,doctor,
+                   chief,diagnosis,summary,report_id,note,created_at,revision)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0)""",
+                (vid, body.date, body.visitType, body.department, body.hospital, body.doctor,
+                 body.chief, body.diagnosis, body.summary, primary_rid, body.note, created),
+            )
+            _sync_visit_reports(c, vid, rids)
+            r = c.execute("SELECT * FROM visit WHERE id=?", (vid,)).fetchone()
+            rmap = _fetch_visit_report_map(c, vid)
+            res = WriteResult(item=_row_to_visit(r, rmap), revision=0)
+            advance_snapshot(c)
+    except BaseException:
+        recovery.discard(point)
+        raise
     return res
 
 
 @router.put("/{vid}", response_model=WriteResult)
-def update_visit(vid: str, body: VisitUpdate, pid: str = Depends(resolve_profile)):
+def update_visit(vid: str, body: VisitUpdate, request: Request, pid: str = Depends(resolve_profile)):
     if body.id != vid:
         raise HTTPException(400, "就诊记录编号不一致")
     rids = _body_report_ids(body)
     primary_rid = rids[0] if rids else ""
-    with profile_context(pid), hs.write_transaction() as c:
-        r = c.execute("SELECT * FROM visit WHERE id=?", (vid,)).fetchone()
-        if not r:
-            raise HTTPException(404, "就诊记录不存在")
-        cur_rev = int(r["revision"] or 0)
-        if body.expected_revision != cur_rev:
-            rmap = _fetch_visit_report_map(c, vid)
-            _conflict(cur_rev, _row_to_visit(r, rmap).model_dump())
+    point = None
+    try:
+        with profile_context(pid), hs.write_transaction() as c:
+            r = c.execute("SELECT * FROM visit WHERE id=?", (vid,)).fetchone()
+            if not r:
+                raise HTTPException(404, "就诊记录不存在")
+            cur_rev = int(r["revision"] or 0)
+            if body.expected_revision != cur_rev:
+                rmap = _fetch_visit_report_map(c, vid)
+                _conflict(cur_rev, _row_to_visit(r, rmap).model_dump())
 
-        _require_reports(c, rids)
-        new_rev = cur_rev + 1
-        c.execute(
-            """UPDATE visit SET date=?,visit_type=?,department=?,hospital=?,doctor=?,
-               chief=?,diagnosis=?,summary=?,report_id=?,note=?,revision=?
-               WHERE id=? AND revision=?""",
-            (body.date, body.visitType, body.department, body.hospital, body.doctor,
-             body.chief, body.diagnosis, body.summary, primary_rid, body.note,
-             new_rev, vid, cur_rev),
-        )
-        _sync_visit_reports(c, vid, rids)
-        r2 = c.execute("SELECT * FROM visit WHERE id=?", (vid,)).fetchone()
-        rmap2 = _fetch_visit_report_map(c, vid)
-        res = WriteResult(item=_row_to_visit(r2, rmap2), revision=new_rev)
-        advance_snapshot(c)
+            _require_reports(c, rids)
+            point = recovery.save_before_write(request, pid, c, "visit.update")
+            new_rev = cur_rev + 1
+            c.execute(
+                """UPDATE visit SET date=?,visit_type=?,department=?,hospital=?,doctor=?,
+                   chief=?,diagnosis=?,summary=?,report_id=?,note=?,revision=?
+                   WHERE id=? AND revision=?""",
+                (body.date, body.visitType, body.department, body.hospital, body.doctor,
+                 body.chief, body.diagnosis, body.summary, primary_rid, body.note,
+                 new_rev, vid, cur_rev),
+            )
+            _sync_visit_reports(c, vid, rids)
+            r2 = c.execute("SELECT * FROM visit WHERE id=?", (vid,)).fetchone()
+            rmap2 = _fetch_visit_report_map(c, vid)
+            res = WriteResult(item=_row_to_visit(r2, rmap2), revision=new_rev)
+            advance_snapshot(c)
+    except BaseException:
+        recovery.discard(point)
+        raise
     return res
 
 
@@ -169,19 +182,25 @@ def _conflict(cur_rev: int, current: dict):
 
 
 @router.delete("/{vid}", status_code=204)
-def delete_visit(vid: str, expected_revision: int = Query(...), pid: str = Depends(resolve_profile)):
-    with profile_context(pid), hs.write_transaction() as c:
-        r = c.execute("SELECT revision FROM visit WHERE id=?", (vid,)).fetchone()
-        if not r:
-            raise HTTPException(404, "就诊记录不存在")
-        cur_rev = int(r["revision"] or 0)
-        if expected_revision != cur_rev:
-            current = c.execute("SELECT * FROM visit WHERE id=?", (vid,)).fetchone()
-            rmap = _fetch_visit_report_map(c, vid)
-            _conflict(cur_rev, _row_to_visit(current, rmap).model_dump())
-        c.execute("DELETE FROM visit_reports WHERE visit_id=?", (vid,))
-        c.execute("UPDATE medication SET visit_id='' WHERE visit_id=?", (vid,))
-        c.execute("UPDATE todo_item SET visit_id='' WHERE visit_id=?", (vid,))
-        c.execute("DELETE FROM visit WHERE id=? AND revision=?", (vid, cur_rev))
-        advance_snapshot(c)
+def delete_visit(vid: str, request: Request, expected_revision: int = Query(...), pid: str = Depends(resolve_profile)):
+    point = None
+    try:
+        with profile_context(pid), hs.write_transaction() as c:
+            r = c.execute("SELECT revision FROM visit WHERE id=?", (vid,)).fetchone()
+            if not r:
+                raise HTTPException(404, "就诊记录不存在")
+            cur_rev = int(r["revision"] or 0)
+            if expected_revision != cur_rev:
+                current = c.execute("SELECT * FROM visit WHERE id=?", (vid,)).fetchone()
+                rmap = _fetch_visit_report_map(c, vid)
+                _conflict(cur_rev, _row_to_visit(current, rmap).model_dump())
+            point = recovery.save_before_write(request, pid, c, "visit.delete")
+            c.execute("DELETE FROM visit_reports WHERE visit_id=?", (vid,))
+            c.execute("UPDATE medication SET visit_id='' WHERE visit_id=?", (vid,))
+            c.execute("UPDATE todo_item SET visit_id='' WHERE visit_id=?", (vid,))
+            c.execute("DELETE FROM visit WHERE id=? AND revision=?", (vid, cur_rev))
+            advance_snapshot(c)
+    except BaseException:
+        recovery.discard(point)
+        raise
     return None

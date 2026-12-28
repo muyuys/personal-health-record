@@ -1,24 +1,8 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Component, Suspense, lazy, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { HeadProvider } from './components/head';
 import { ModalProvider } from './components/Modal';
 import { Shell } from './components/Shell';
 import { useRoute } from './store/useRoute';
-import { HomeView } from './features/home/HomeView';
-import { RecordsView } from './features/records/RecordsView';
-import { VisitDetail } from './features/visits/VisitDetail';
-import { VisitComposer } from './features/visits/VisitComposer';
-import { DailyView } from './features/daily/DailyView';
-import { MetricsView } from './features/metrics/MetricsView';
-import { LabsAllView } from './features/metrics/LabsAllView';
-import { LabsUnmappedView } from './features/metrics/LabsUnmappedView';
-import { LabsView } from './features/metrics/LabsView';
-import { ThemesView } from './features/themes/ThemesView';
-import { TodosView } from './features/todos/TodosView';
-import { SummaryView } from './features/summary/SummaryView';
-import { MeView } from './features/me/MeView';
-import { SettingsView } from './features/settings/SettingsView';
-import { AssistantView } from './features/assistant/AssistantView';
-import { MembersView } from './features/members/MembersView';
 import { useGlobalSearchModal } from './features/common/GlobalSearchModal';
 import { StubView } from './features/common/StubView';
 import type { Visit } from './api/types';
@@ -26,6 +10,62 @@ import { getCapabilities, getRuntimeStatus, loadRuntime, RuntimeError, setRuntim
 import { loadActiveProfile } from './api/profile';
 import { reloadSnapshot } from './store/useStore';
 import { clearSnapshotConflict, hasSnapshotConflict, subscribeSnapshotConflict } from './api/snapshotConflict';
+
+// 各路由视图按需加载，降低首屏包体积；模块只包装一次，切页后可复用已加载结果。
+const HomeView = lazy(() => import('./features/home/HomeView').then((m) => ({ default: m.HomeView })));
+const RecordsView = lazy(() => import('./features/records/RecordsView').then((m) => ({ default: m.RecordsView })));
+const VisitDetail = lazy(() => import('./features/visits/VisitDetail').then((m) => ({ default: m.VisitDetail })));
+const VisitComposer = lazy(() => import('./features/visits/VisitComposer').then((m) => ({ default: m.VisitComposer })));
+const DailyView = lazy(() => import('./features/daily/DailyView').then((m) => ({ default: m.DailyView })));
+const MetricsView = lazy(() => import('./features/metrics/MetricsView').then((m) => ({ default: m.MetricsView })));
+const LabsAllView = lazy(() => import('./features/metrics/LabsAllView').then((m) => ({ default: m.LabsAllView })));
+const LabsUnmappedView = lazy(() => import('./features/metrics/LabsUnmappedView').then((m) => ({ default: m.LabsUnmappedView })));
+const LabsView = lazy(() => import('./features/metrics/LabsView').then((m) => ({ default: m.LabsView })));
+const ThemesView = lazy(() => import('./features/themes/ThemesView').then((m) => ({ default: m.ThemesView })));
+const TodosView = lazy(() => import('./features/todos/TodosView').then((m) => ({ default: m.TodosView })));
+const SummaryView = lazy(() => import('./features/summary/SummaryView').then((m) => ({ default: m.SummaryView })));
+const MeView = lazy(() => import('./features/me/MeView').then((m) => ({ default: m.MeView })));
+const SettingsView = lazy(() => import('./features/settings/SettingsView').then((m) => ({ default: m.SettingsView })));
+const AssistantView = lazy(() => import('./features/assistant/AssistantView').then((m) => ({ default: m.AssistantView })));
+const MembersView = lazy(() => import('./features/members/MembersView').then((m) => ({ default: m.MembersView })));
+
+function ViewLoading() {
+  return (
+    <section className="card" role="status" aria-live="polite">
+      <p className="page-sub">正在加载页面…</p>
+    </section>
+  );
+}
+
+interface ViewErrorBoundaryProps {
+  resetKey: string;
+  children: ReactNode;
+}
+
+// 懒加载失败（网络中断或发布后旧分包失效）时给出可恢复提示，切换路由后自动复位。
+class ViewErrorBoundary extends Component<ViewErrorBoundaryProps, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidUpdate(prevProps: ViewErrorBoundaryProps) {
+    if (this.state.failed && this.props.resetKey !== prevProps.resetKey) {
+      this.setState({ failed: false });
+    }
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <section className="card" role="alert">
+        <p>页面加载失败，可能是网络中断或版本已更新。请重新加载页面。</p>
+        <button className="btn btn-primary" type="button" onClick={() => window.location.reload()}>重新加载</button>
+      </section>
+    );
+  }
+}
 
 let connecting = false;
 
@@ -257,7 +297,11 @@ function Views() {
 
   return (
     <Shell route={route} go={go}>
-      {render()}
+      <ViewErrorBoundary resetKey={route.raw}>
+        <Suspense fallback={<ViewLoading />}>
+          {render()}
+        </Suspense>
+      </ViewErrorBoundary>
     </Shell>
   );
 }

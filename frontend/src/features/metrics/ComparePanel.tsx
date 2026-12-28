@@ -167,8 +167,12 @@ export function ComparePanel({
       ) : (
         <>
           {compare.groups.map((group) => {
-            const multi = group.series.length > 1;
-            const single = group.series[0];
+            const isSparseWithOmission = (s: (typeof group.series)[number]) =>
+              s.points.length === 1 && s.omitted.length > 0;
+            const drawn = group.series.filter((s) => !isSparseWithOmission(s));
+            const sparse = group.series.filter(isSparseWithOmission);
+            const multi = drawn.length > 1;
+            const single = drawn[0];
             return (
               <div
                 key={group.key}
@@ -185,21 +189,35 @@ export function ComparePanel({
                     {group.kind === 'labs' ? ` · 样本：${group.specimen}` : ''}
                   </strong>
                   <span className="hint">
-                    本图 {group.series.length} 项指标
-                    {multi ? '（同单位同样本，共用数值轴）' : '（同组仅一项，单独绘制）'}
+                    {drawn.length === 0
+                      ? '本次未绘制曲线'
+                      : `本图 ${drawn.length} 项指标${multi ? '（同单位同样本，共用数值轴）' : '（同组仅一项，单独绘制）'}`}
                   </span>
                 </div>
-                <div style={{ margin: '6px 0 2px' }}>
-                  {multi ? (
-                    <EChart
-                      series={group.series.map((s) => ({ name: s.label, points: s.points }))}
-                      unit={group.unit}
-                      height={height}
-                    />
-                  ) : (
-                    <EChart points={single.points} unit={single.unit} name={single.label} height={height} />
-                  )}
-                </div>
+                {drawn.length > 0 && (
+                  <div style={{ margin: '6px 0 2px' }}>
+                    {multi ? (
+                      <EChart
+                        series={drawn.map((s) => ({ name: s.label, points: s.points }))}
+                        unit={group.unit}
+                        height={height}
+                      />
+                    ) : (
+                      <EChart points={single.points} unit={single.unit} name={single.label} height={height} />
+                    )}
+                  </div>
+                )}
+                {sparse.length > 0 && (
+                  <p className="metric-no-results" style={{ margin: '2px 0' }}>
+                    {sparse
+                      .map(
+                        (s) =>
+                          `${s.label}：实际 ${s.recordCount} 条记录、${s.points.length} 个可绘制日期（${s.omittedDayCount} 个日期因同日先后未确定或时刻重复未绘制）`,
+                      )
+                      .join('；')}
+                    。不足两天无法连线，暂不展示曲线，也不推断变化。
+                  </p>
+                )}
                 {group.series.some((s) => s.omitted.length > 0) && (
                   <p className="hint" style={{ margin: '2px 0' }}>
                     同日先后未确定或时刻重复未绘制：

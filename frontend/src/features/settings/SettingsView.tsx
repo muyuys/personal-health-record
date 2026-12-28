@@ -18,6 +18,7 @@ import {
 import { getCapabilities } from '../../api/runtime';
 import { getActiveProfile } from '../../api/profile';
 import { QualityCheckPanel } from './QualityCheckPanel';
+import { RecoveryHistory } from './RecoveryHistory';
 
 interface ReleaseItem {
   version: string;
@@ -443,6 +444,9 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
               </div>
             </div>
             {msg ? <p className="settings-help" role="status">{msg}</p> : null}
+
+            <h3 className="settings-section-title">写前历史</h3>
+            <RecoveryHistory memberLabel={memberLabel} snapshotVersion={data?.snapshotVersion} />
 
             <h3 className="settings-section-title">标准格式导出 / 导入（全部成员）</h3>
             <div className="settings-card">

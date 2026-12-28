@@ -1,0 +1,67 @@
+/* 通用弹层补充样式：基础视觉沿用 public/assets/styles.css，这里只补焦点、窄屏滚动与移动端操作区可达性 */
+
+.modal-root {
+  overscroll-behavior: contain;
+}
+
+.modal-root .modal {
+  max-height: min(90vh, calc(100dvh - 48px));
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scroll-padding-bottom: 96px;
+}
+
+.modal-root .modal:focus-visible {
+  outline-offset: -4px;
+}
+
+/* 说明与错误文字在窄屏下换行，避免撑破弹层被裁切 */
+.modal-root .notice,
+.modal-root .form-msg,
+.modal-root .field-err,
+.modal-root .confirm-msg,
+.modal-root .confirm-target {
+  overflow-wrap: anywhere;
+}
+
+.modal-root .notice--danger,
+.modal-root .form-msg.err,
+.modal-root .field-err {
+  scroll-margin-bottom: 96px;
+}
+
+@media (max-width: 959px) {
+  .modal-root .modal {
+    max-height: 92vh;
+    max-height: 92dvh;
+  }
+
+  /* 仅让底部主操作区吸底，不误伤弹层中间的工具按钮（如报告里的拍照/选文件） */
+  .modal-root .modal > .form-actions:last-child,
+  .modal-root .modal > form > .form-actions:last-child,
+  .modal-root .modal--confirm > .confirm-actions:last-child {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    flex-wrap: wrap;
+    background: var(--bg-raise, #fff);
+    padding-top: var(--sp-2, 8px);
+    padding-bottom: calc(var(--sp-2, 8px) + env(safe-area-inset-bottom, 0px));
+  }
+
+  .modal-root .modal > .form-actions:last-child .btn,
+  .modal-root .modal > form > .form-actions:last-child .btn,
+  .modal-root .modal--confirm > .confirm-actions:last-child .btn {
+    flex: 1 1 120px;
+    min-height: 44px;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 359px) {
+  .modal-root .modal > .form-actions:last-child .btn,
+  .modal-root .modal > form > .form-actions:last-child .btn,
+  .modal-root .modal--confirm > .confirm-actions:last-child .btn {
+    flex-basis: 100%;
+  }
+}

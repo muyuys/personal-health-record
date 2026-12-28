@@ -87,6 +87,19 @@ export interface StandardImportResult {
   [key: string]: unknown;
 }
 
+export interface RecoveryItem {
+  id: string;
+  at: number;
+  action: string;
+  counts: Record<string, number>;
+}
+
+export interface RecoveryVerifyResult {
+  ok: boolean;
+  missing: number;
+  counts: Record<string, number>;
+}
+
 export interface MemberProfile {
   id: string;
   name: string;
@@ -181,6 +194,16 @@ export const api = {
     request<{ ok: boolean }>('/api/labs/map', { method: 'POST', body: JSON.stringify({ name, analyteId }) }),
   importBackup: (data: unknown, version: string | undefined) =>
     putSnapshotRows<SnapshotWriteResult & { labs: number; reports: number }>('/api/import', data, version, 'POST'),
+  // ---- 写前历史与恢复（本机备份）----
+  recoveryList: () =>
+    request<{ items: RecoveryItem[] }>('/api/recovery', undefined, { preserveConnection: true }),
+  verifyRecovery: (id: string) =>
+    request<RecoveryVerifyResult>('/api/recovery/verify', {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+    }, { preserveConnection: true }),
+  restoreRecovery: (id: string, version: string | undefined) =>
+    putSnapshotRows<SnapshotWriteResult>('/api/recovery/restore', { id, confirm: true }, version, 'POST'),
   // 仅当前成员档案的 JSON 备份（含当前成员的报告照片，不含其他成员）
   exportUrl: () => withProfileQuery(BASE + '/api/export'),
   // 标准格式整包（ZIP 下载）：包含全部成员档案；正文可能含姓名、身份资料等个人信息；不含报告照片

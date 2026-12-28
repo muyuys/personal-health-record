@@ -25,6 +25,7 @@ RUNTIME_FILES = (
     "backend/app/models.py",
     "backend/app/routers/__init__.py",
     "backend/app/routers/features.py",
+    "backend/app/routers/recovery.py",
     "backend/app/routers/snapshot.py",
     "backend/app/routers/visits.py",
     "backend/app/standard_io.py",

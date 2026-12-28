@@ -5,12 +5,14 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useRef,
   useState,
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { getArchiveIdentity, useArchiveIdentity } from './ArchiveIdentity';
+import './Modal.css';
 
 export interface ConfirmOptions {
   title: string;
@@ -58,11 +60,29 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
+function isVisibleInModal(el: HTMLElement, container: HTMLElement): boolean {
+  if (el.matches(':disabled')) return false;
+  let node: HTMLElement | null = el;
+  while (node) {
+    if (
+      node.hasAttribute('hidden') ||
+      node.hasAttribute('inert') ||
+      node.getAttribute('aria-hidden') === 'true'
+    ) {
+      return false;
+    }
+    const style = window.getComputedStyle(node);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    if (node === container) return true;
+    node = node.parentElement;
+  }
+  return true;
+}
+
 function getFocusable(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
-    if (el.hasAttribute('hidden')) return false;
-    const style = window.getComputedStyle(el);
-    return style.display !== 'none' && style.visibility !== 'hidden';
+    if (el.tabIndex < 0) return false;
+    return isVisibleInModal(el, container);
   });
 }
 
@@ -94,6 +114,7 @@ export function ModalProvider({ children, renderNotice }: { children: ReactNode;
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [toastState, setToastState] = useState<ToastState>({ msg: '', visible: false });
   const archiveIdentity = useArchiveIdentity();
+  const modalTitleId = useId().replace(/[^a-zA-Z0-9_-]/g, '') + '-title';
   const confirmTargetText = confirmState
     ? confirmArchiveText(confirmState.opts, archiveIdentity.label)
     : '';
@@ -176,6 +197,29 @@ export function ModalProvider({ children, renderNotice }: { children: ReactNode;
     }
   }, [confirmState]);
 
+  // 常规弹层自动把标题关联为可访问名称；标题动态切换时同步更新
+  useEffect(() => {
+    if (!state) return;
+    const box = modalBoxRef.current;
+    if (!box) return;
+    const syncTitle = () => {
+      const heading = box.querySelector<HTMLElement>('.modal-head h1, .modal-head h2, .modal-head h3, h1, h2, h3');
+      if (!heading) {
+        box.removeAttribute('aria-labelledby');
+        if (!box.hasAttribute('aria-label')) box.setAttribute('aria-label', '对话框');
+        return;
+      }
+      box.removeAttribute('aria-label');
+      if (!heading.id) heading.id = modalTitleId;
+      box.setAttribute('aria-labelledby', heading.id);
+    };
+    syncTitle();
+    if (typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(syncTitle);
+    observer.observe(box, { childList: true, subtree: true, characterData: true });
+    return () => observer.disconnect();
+  }, [state, modalTitleId]);
+
   const anyOpen = !!(state || confirmState);
 
   // body overflow hidden + 自动聚焦 + Focus Trap + Esc 关闭
@@ -200,7 +244,12 @@ export function ModalProvider({ children, renderNotice }: { children: ReactNode;
     });
 
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      // 仅在弹层打开时处理 Escape/Tab；不拦截输入法组合、已处理事件或带修饰键的快捷键
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const container = getActiveContainer();
+      if (!container) return;
+      if (e.key === 'Escape' || e.key === 'Esc') {
         e.preventDefault();
         if (confirmState) {
           resolveConfirm(false);
@@ -209,27 +258,25 @@ export function ModalProvider({ children, renderNotice }: { children: ReactNode;
         }
         return;
       }
-      if (e.key === 'Tab') {
-        const container = getActiveContainer();
-        if (!container) return;
-        const focusables = getFocusable(container);
-        if (focusables.length === 0) {
+      if (e.key !== 'Tab') return;
+      const focusables = getFocusable(container);
+      if (focusables.length === 0) {
+        e.preventDefault();
+        container.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      const index = active ? focusables.indexOf(active) : -1;
+      if (e.shiftKey) {
+        if (index <= 0) {
           e.preventDefault();
-          container.focus();
-          return;
+          last.focus();
         }
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        const active = document.activeElement as HTMLElement | null;
-        if (e.shiftKey) {
-          if (!active || active === first || !container.contains(active)) {
-            e.preventDefault();
-            last.focus();
-          }
-        } else if (!active || active === last || !container.contains(active)) {
-          e.preventDefault();
-          first.focus();
-        }
+      } else if (index === -1 || index === focusables.length - 1) {
+        e.preventDefault();
+        first.focus();
       }
     };
 
@@ -309,6 +356,7 @@ export function ModalProvider({ children, renderNotice }: { children: ReactNode;
                 <button
                   type="button"
                   className="btn btn-secondary"
+                  autoFocus
                   onClick={() => resolveConfirm(false)}
                 >
                   {confirmState.opts.cancelText || '取消'}

@@ -15,6 +15,7 @@ from .. import lab_std
 from .. import standard_io as sio
 from ..db import advance_snapshot, connect, snapshot_version
 from ..deps import hf, profile_context, resolve_profile
+from . import recovery
 
 router = APIRouter(prefix="/api", tags=["snapshot"])
 
@@ -36,20 +37,28 @@ def get_all(request: Request, pid: str = Depends(resolve_profile)):
     return snap
 
 
-def _write_snapshot(request: Request, pid: str, write: Callable[[], dict]) -> dict:
+def _write_snapshot(request: Request, pid: str, write: Callable[[], dict], action: str = "") -> dict:
     expected = (request.headers.get("X-Health-Version") or "").strip()
     if not expected:
         raise HTTPException(428, "缺少档案版本，请重新加载后再保存")
-    with profile_context(pid), hs.write_transaction() as c:
-        # A 的写事务在读取版本前取得 SQLite 写锁，覆盖同一库的其他进程。
-        if expected != snapshot_version(c, hs.get_all(connection=c)):
-            raise HTTPException(409, "档案已更新，请重新加载后处理未保存的更改")
-        try:
-            result = write()
-        except (AttributeError, KeyError, OverflowError, TypeError, ValueError, sqlite3.IntegrityError):
-            raise HTTPException(400, "档案数据格式或关联无效") from None
-        advance_snapshot(c)
-        result["snapshotVersion"] = snapshot_version(c, hs.get_all(connection=c))
+    point = None
+    try:
+        with profile_context(pid), hs.write_transaction() as c:
+            # A 的写事务在读取版本前取得 SQLite 写锁，覆盖同一库的其他进程。
+            if expected != snapshot_version(c, hs.get_all(connection=c)):
+                raise HTTPException(409, "档案已更新，请重新加载后处理未保存的更改")
+            point = recovery.save_before_write(
+                request, pid, c, action or f"{request.method} {request.url.path}"
+            )
+            try:
+                result = write()
+            except (AttributeError, KeyError, OverflowError, TypeError, ValueError, sqlite3.IntegrityError):
+                raise HTTPException(400, "档案数据格式或关联无效") from None
+            advance_snapshot(c)
+            result["snapshotVersion"] = snapshot_version(c, hs.get_all(connection=c))
+    except BaseException:
+        recovery.discard(point)
+        raise
     return result
 
 
@@ -258,3 +267,6 @@ def put_issue_status(request: Request, data: dict = Body(...), pid: str = Depend
 @router.put("/todos")
 def put_todos(request: Request, rows: list[dict] = Body(...), pid: str = Depends(resolve_profile)):
     return _write_rows(request, pid, hs.replace_todo_items, rows)
+
+
+router.include_router(recovery.router)
