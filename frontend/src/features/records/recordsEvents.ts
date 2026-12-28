@@ -5,6 +5,24 @@
 // 本页只收「医学事件」：就诊 + 报告 + 无报告归属的检验 + 用药。
 // 体重/体征/症状/睡眠属于「日常健康」，不进这条时间线。
 import type { Snapshot, Visit, Report, Lab, Medication } from '../../api/types';
+import { medStatusLabel } from '../meds/medEvents';
+export {
+  MED_EVENT_KINDS,
+  MED_STATUS,
+  appendMedEvent,
+  createMedEvent,
+  isCurrentMedication,
+  isMedEventKind,
+  medEventLabel,
+  medEventsFor,
+  medEventsFromOrganizer,
+  medEventsOf,
+  medStatusLabel,
+  normalizeMedEvents,
+  normalizeMedStatus,
+  removeMedEvent,
+} from '../meds/medEvents';
+export type { MedEvent, MedEventInput, MedEventKind, MedStatus } from '../meds/medEvents';
 
 // ===== 首页「最近记录」用的完整事件流（含日常健康）=====
 const VITAL_METRICS: { k: keyof import('../../api/types').Vital; label: string; unit: string }[] = [
@@ -113,17 +131,6 @@ export interface RecEvent {
   labNames?: string[];
   /** 当前关键词命中的检验项目名 */
   hits?: string[];
-}
-
-export const MED_STATUS: [string, string][] = [
-  ['active', '在服'],
-  ['stopped', '已停'],
-  ['unknown', '待确认'],
-];
-
-export function medStatusLabel(s: string): string {
-  const hit = MED_STATUS.find((m) => m[0] === s);
-  return hit ? hit[1] : '';
 }
 
 export function isISODate(s: unknown): boolean {
@@ -246,7 +253,7 @@ export function medicalStream(data: Snapshot): RecEvent[] {
       chip: '用药',
       title: m.name || '用药',
       summary: [m.dose, m.frequency, m.route].filter(Boolean).join('　'),
-      meta: `用药 · ${medStatusLabel(m.status) || '状态待确认'}`,
+      meta: `用药 · ${medStatusLabel(m.status)}`,
       act: 'med-edit',
     }),
   );

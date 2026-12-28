@@ -370,9 +370,9 @@ export function VisitDetail({ id, onBack, onEdit, go, back }: Props) {
       </section>
 
       <section className="card">
-        <div className="card-head"><h2>就诊摘要</h2><span className="hint">给医生看的一页纸，缺项写「未记录」</span></div>
+        <div className="card-head"><h2>就诊摘要</h2><span className="hint">就诊前准备 · 给医生看的一页纸，缺项写「未记录」</span></div>
         <div className="form-actions" style={{ marginTop: 0 }}>
-          <button className="btn btn-secondary" type="button" onClick={() => go?.(`summary?visit=${v.id}`)}>预览并导出给医生</button>
+          <button className="btn btn-secondary" type="button" onClick={() => go?.(`summary?visit=${v.id}`)}>就诊前准备（预览并导出给医生）</button>
           <button className="btn btn-danger-ghost" type="button" onClick={del}>删除这条</button>
         </div>
       </section>
