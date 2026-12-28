@@ -12,7 +12,9 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from backend.app import standard_io
 from backend.app.main import create_app
+from backend.app.routers import recovery as recovery_api
 from Tools.schema_upgrade import LEGACY_VERSION, ensure_legacy
 
 
@@ -271,6 +273,288 @@ class SnapshotTests(unittest.TestCase):
                 self.assertEqual(by_id["lab-a"]["comparator"], "<=")
                 self.assertEqual(by_id["lab-a"]["extension"], {"labels": [None, True, ""]})
                 self.assertIsNone(by_id["lab-b"]["value"])
+
+    def test_standard_replace_preview_versions_history_and_attachment_recovery(self):
+        client = self.start()
+        pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n"
+        pdf_url = "data:application/pdf;base64," + base64.b64encode(pdf).decode("ascii")
+        saved = client.put("/api/reports", json=[
+            {"id": "r-pdf", "date": "2000-01-01", "title": "Synthetic report", "file": pdf_url},
+        ], headers={"X-Health-Version": self.snapshot_version(client)})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        version = saved.json()["snapshotVersion"]
+        old = client.put("/api/history", json={
+            "medications": [{"id": "m1", "name": "Synthetic old drug", "startDate": "2000-01-01"}],
+        }, headers={"X-Health-Version": version})
+        self.assertEqual(old.status_code, 200, old.text)
+        version = old.json()["snapshotVersion"]
+
+        archive = client.get("/api/export/standard", params={"format": "csv"})
+        self.assertEqual(archive.status_code, 200)
+        upload = {"format": "csv", "fileBase64": base64.b64encode(archive.content).decode("ascii")}
+
+        edited = client.put("/api/history", json={
+            "medications": [{"id": "m1", "name": "Synthetic latest drug", "startDate": "2000-01-01"}],
+        }, headers={"X-Health-Version": version})
+        self.assertEqual(edited.status_code, 200, edited.text)
+        latest_version = edited.json()["snapshotVersion"]
+
+        preview = client.post("/api/import/standard/preview", json=upload)
+        self.assertEqual(preview.status_code, 200, preview.text)
+        preview_body = preview.json()
+        member_info = next(m for m in preview_body["members"] if m["code"] == "default")
+        self.assertEqual(member_info["snapshotVersion"], latest_version)
+        self.assertEqual(member_info["attachmentCount"], 1)
+        self.assertEqual(member_info["attachments"], {"reports": 1, "dietDays": 0, "total": 1})
+        self.assertEqual(self.snapshot_version(client), latest_version)
+
+        mappings = [{"sourceCode": "default", "targetCode": "default"}]
+        missing = client.post("/api/import/standard", json={
+            **upload, "mappings": mappings, "mode": "replace",
+        })
+        self.assertEqual(missing.status_code, 400, missing.text)
+        stale = client.post("/api/import/standard", json={
+            **upload, "mappings": mappings, "mode": "replace",
+            "targetVersions": {"default": "synthetic-stale"},
+        })
+        self.assertEqual(stale.status_code, 409, stale.text)
+        self.assertEqual(self.snapshot_version(client), latest_version)
+        self.assertEqual(client.get("/api/all").json()["medications"][0]["name"], "Synthetic latest drug")
+
+        replaced = client.post("/api/import/standard", json={
+            **upload, "mappings": mappings, "mode": "replace",
+            "targetVersions": {"default": latest_version},
+        })
+        self.assertEqual(replaced.status_code, 200, replaced.text)
+        overwritten = client.get("/api/all").json()
+        self.assertEqual(overwritten["medications"][0]["name"], "Synthetic old drug")
+        self.assertEqual(overwritten["reports"][0]["file"], "")
+
+        items = client.get("/api/recovery").json()["items"]
+        self.assertEqual(items[0]["action"], "POST /api/import/standard")
+        self.assertEqual(items[0]["counts"]["reports"], 1)
+        self.assertEqual(items[0]["counts"]["medications"], 1)
+        checked = client.post("/api/recovery/verify", json={"id": items[0]["id"]})
+        self.assertEqual(checked.status_code, 200, checked.text)
+        self.assertEqual(checked.json()["missing"], 0)
+        self.assertTrue(checked.json()["ok"])
+        restored = client.post("/api/recovery/restore", json={
+            "id": items[0]["id"], "confirm": True,
+        }, headers={"X-Health-Version": overwritten["snapshotVersion"]})
+        self.assertEqual(restored.status_code, 200, restored.text)
+        after = client.get("/api/all").json()
+        self.assertEqual(after["medications"][0]["name"], "Synthetic latest drug")
+        file_url = after["reports"][0]["file"]
+        self.assertTrue(file_url.startswith("/files/") and file_url.endswith(".pdf"), file_url)
+        served = client.get(file_url)
+        self.assertEqual(served.status_code, 200)
+        self.assertEqual(served.content, pdf)
+
+    def test_standard_replace_all_targets_duplicate_mapping_and_history_failure(self):
+        client = self.start()
+        first = client.put("/api/history", json={
+            "medications": [{"id": "m-src-a", "name": "Synthetic source A"}],
+        }, headers={"X-Health-Version": self.snapshot_version(client)})
+        self.assertEqual(first.status_code, 200, first.text)
+        source_b = client.post("/api/profiles", json={"name": "Synthetic source B"}).json()["id"]
+        source_b_headers = {"X-Health-Profile": source_b}
+        second = client.put("/api/history", json={
+            "medications": [{"id": "m-src-b", "name": "Synthetic source B"}],
+        }, headers={**source_b_headers, "X-Health-Version": self.snapshot_version(client, source_b_headers)})
+        self.assertEqual(second.status_code, 200, second.text)
+        archive = client.get("/api/export/standard", params={"format": "csv"})
+        self.assertEqual(archive.status_code, 200)
+        upload = {"format": "csv", "fileBase64": base64.b64encode(archive.content).decode("ascii")}
+
+        target_a = client.post("/api/profiles", json={"name": "Synthetic target A"}).json()["id"]
+        target_b = client.post("/api/profiles", json={"name": "Synthetic target B"}).json()["id"]
+        target_a_headers = {"X-Health-Profile": target_a}
+        target_b_headers = {"X-Health-Profile": target_b}
+
+        def seed(pid, headers, name):
+            written = client.put("/api/history", json={
+                "medications": [{"id": "m-target", "name": name}],
+            }, headers={**headers, "X-Health-Version": self.snapshot_version(client, headers)})
+            self.assertEqual(written.status_code, 200, written.text)
+            return written.json()["snapshotVersion"]
+
+        seed(target_a, target_a_headers, "Synthetic target A data")
+        seed(target_b, target_b_headers, "Synthetic target B data")
+        preview = client.post("/api/import/standard/preview", json=upload)
+        self.assertEqual(preview.status_code, 200, preview.text)
+        members = {item["code"]: item for item in preview.json()["members"]}
+        version_a = members[target_a]["snapshotVersion"]
+        version_b = members[target_b]["snapshotVersion"]
+
+        def med(pid, headers):
+            return client.get("/api/all", headers=headers).json()["medications"][0]["name"]
+
+        duplicate_target = client.post("/api/import/standard", json={
+            **upload, "mode": "replace",
+            "mappings": [
+                {"sourceCode": "default", "targetCode": target_a},
+                {"sourceCode": source_b, "targetCode": target_a},
+            ],
+            "targetVersions": {target_a: version_a},
+        })
+        self.assertEqual(duplicate_target.status_code, 400, duplicate_target.text)
+        duplicate_source = client.post("/api/import/standard", json={
+            **upload, "mode": "replace",
+            "mappings": [
+                {"sourceCode": "default", "targetCode": target_a},
+                {"sourceCode": "default", "targetCode": target_b},
+            ],
+            "targetVersions": {target_a: version_a, target_b: version_b},
+        })
+        self.assertEqual(duplicate_source.status_code, 400, duplicate_source.text)
+        self.assertEqual(med(target_a, target_a_headers), "Synthetic target A data")
+        self.assertEqual(med(target_b, target_b_headers), "Synthetic target B data")
+
+        changed_version_b = seed(target_b, target_b_headers, "Synthetic target B changed")
+        stale = client.post("/api/import/standard", json={
+            **upload, "mode": "replace",
+            "mappings": [
+                {"sourceCode": "default", "targetCode": target_a},
+                {"sourceCode": source_b, "targetCode": target_b},
+            ],
+            "targetVersions": {target_a: version_a, target_b: version_b},
+        })
+        self.assertEqual(stale.status_code, 409, stale.text)
+        self.assertEqual(self.snapshot_version(client, target_a_headers), version_a)
+        self.assertEqual(med(target_a, target_a_headers), "Synthetic target A data")
+        self.assertEqual(med(target_b, target_b_headers), "Synthetic target B changed")
+
+        fresh = client.post("/api/import/standard/preview", json=upload).json()
+        fresh_members = {item["code"]: item for item in fresh["members"]}
+        fresh_versions = {
+            target_a: fresh_members[target_a]["snapshotVersion"],
+            target_b: fresh_members[target_b]["snapshotVersion"],
+        }
+        before_a = len(client.get("/api/recovery", headers=target_a_headers).json()["items"])
+        before_b = len(client.get("/api/recovery", headers=target_b_headers).json()["items"])
+        original_atomic = recovery_api._atomic_write
+
+        def fail_on_second(workspace, directory, target, raw):
+            if target_b in str(target):
+                raise OSError("synthetic /secret/path")
+            return original_atomic(workspace, directory, target, raw)
+
+        with patch.object(recovery_api, "_atomic_write", side_effect=fail_on_second):
+            blocked = client.post("/api/import/standard", json={
+                **upload, "mode": "replace",
+                "mappings": [
+                    {"sourceCode": "default", "targetCode": target_a},
+                    {"sourceCode": source_b, "targetCode": target_b},
+                ],
+                "targetVersions": fresh_versions,
+            })
+        self.assertEqual(blocked.status_code, 500, blocked.text)
+        self.assertNotIn("secret", blocked.text)
+        self.assertEqual(self.snapshot_version(client, target_a_headers), version_a)
+        self.assertEqual(self.snapshot_version(client, target_b_headers), changed_version_b)
+        self.assertEqual(med(target_a, target_a_headers), "Synthetic target A data")
+        self.assertEqual(med(target_b, target_b_headers), "Synthetic target B changed")
+        self.assertEqual(len(client.get("/api/recovery", headers=target_a_headers).json()["items"]), before_a)
+        self.assertEqual(len(client.get("/api/recovery", headers=target_b_headers).json()["items"]), before_b)
+
+        replaced = client.post("/api/import/standard", json={
+            **upload, "mode": "replace",
+            "mappings": [
+                {"sourceCode": "default", "targetCode": target_a},
+                {"sourceCode": source_b, "targetCode": target_b},
+            ],
+            "targetVersions": fresh_versions,
+        })
+        self.assertEqual(replaced.status_code, 200, replaced.text)
+        self.assertEqual(med(target_a, target_a_headers), "Synthetic source A")
+        self.assertEqual(med(target_b, target_b_headers), "Synthetic source B")
+        for headers in (target_a_headers, target_b_headers):
+            items = client.get("/api/recovery", headers=headers).json()["items"]
+            self.assertEqual(items[0]["action"], "POST /api/import/standard")
+            self.assertEqual(items[0]["counts"]["medications"], 1)
+            verified = client.post("/api/recovery/verify", headers=headers, json={"id": items[0]["id"]})
+            self.assertEqual(verified.status_code, 200, verified.text)
+            self.assertEqual(verified.json()["missing"], 0)
+
+
+    def test_standard_replace_creates_new_member_without_history(self):
+        client = self.start()
+        saved = client.put("/api/history", json={
+            "medications": [{"id": "m-new", "name": "Synthetic replace new"}],
+        }, headers={"X-Health-Version": self.snapshot_version(client)})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        archive = client.get("/api/export/standard", params={"format": "csv"})
+        upload = {"format": "csv", "fileBase64": base64.b64encode(archive.content).decode("ascii")}
+        target = "replace-new-member"
+        imported = client.post("/api/import/standard", json={
+            **upload, "mode": "replace",
+            "mappings": [{"sourceCode": "default", "targetCode": target, "targetName": "Synthetic new"}],
+        })
+        self.assertEqual(imported.status_code, 200, imported.text)
+        headers = {"X-Health-Profile": target}
+        self.assertEqual(
+            client.get("/api/all", headers=headers).json()["medications"][0]["name"],
+            "Synthetic replace new",
+        )
+        self.assertIn(target, {item["id"] for item in client.get("/api/profiles").json()["profiles"]})
+        self.assertEqual(client.get("/api/recovery", headers=headers).json()["items"], [])
+
+    def test_standard_replace_aborts_before_any_write_when_history_missing(self):
+        client = self.start()
+        first = client.put("/api/history", json={
+            "medications": [{"id": "m-a", "name": "Synthetic existing"}],
+        }, headers={"X-Health-Version": self.snapshot_version(client)})
+        self.assertEqual(first.status_code, 200, first.text)
+        version = first.json()["snapshotVersion"]
+        source_b = client.post("/api/profiles", json={"name": "Synthetic source B"}).json()["id"]
+        source_b_headers = {"X-Health-Profile": source_b}
+        second = client.put("/api/history", json={
+            "medications": [{"id": "m-b", "name": "Synthetic source B"}],
+        }, headers={**source_b_headers, "X-Health-Version": self.snapshot_version(client, source_b_headers)})
+        self.assertEqual(second.status_code, 200, second.text)
+        archive = client.get("/api/export/standard", params={"format": "csv"})
+        upload = {"format": "csv", "fileBase64": base64.b64encode(archive.content).decode("ascii")}
+        with patch.object(recovery_api, "save_before_write", return_value=None):
+            blocked = client.post("/api/import/standard", json={
+                **upload, "mode": "replace",
+                "mappings": [
+                    {"sourceCode": "default", "targetCode": "replace-new-target", "targetName": "Synthetic new"},
+                    {"sourceCode": source_b, "targetCode": "default"},
+                ],
+                "targetVersions": {"default": version},
+            })
+        self.assertEqual(blocked.status_code, 500, blocked.text)
+        self.assertEqual(client.get("/api/all").json()["medications"][0]["name"], "Synthetic existing")
+        self.assertNotIn(
+            "replace-new-target",
+            {item["id"] for item in client.get("/api/profiles").json()["profiles"]},
+        )
+        self.assertEqual(self.snapshot_version(client), version)
+
+    def test_standard_replace_new_member_conflicts_if_created_concurrently(self):
+        client = self.start()
+        archive = client.get("/api/export/standard", params={"format": "csv"})
+        upload = {"format": "csv", "fileBase64": base64.b64encode(archive.content).decode("ascii")}
+        target = "racing-target"
+        original_member = standard_io.hf.member
+        seen = []
+
+        def racing_member(pid):
+            if pid == target:
+                seen.append(pid)
+                if len(seen) >= 3:
+                    return {"id": pid, "name": "Synthetic raced", "relation": ""}
+                return None
+            return original_member(pid)
+
+        with patch.object(standard_io.hf, "member", side_effect=racing_member):
+            rejected = client.post("/api/import/standard", json={
+                **upload, "mode": "replace",
+                "mappings": [{"sourceCode": "default", "targetCode": target, "targetName": "Synthetic new"}],
+            })
+        self.assertEqual(rejected.status_code, 409, rejected.text)
+        self.assertEqual(len(seen), 3)
+        self.assertNotIn(target, {item["id"] for item in client.get("/api/profiles").json()["profiles"]})
 
 
 def data_url(raw):

@@ -10,6 +10,7 @@ import { api } from '../../api/client';
 import type { Vital } from '../../api/types';
 import { VitalsTrendChart } from './VitalsTrendChart';
 import { useRevealNewForm } from './useRevealNewForm';
+import { useMemoryDraft } from './useMemoryDraft';
 import {
   latestVital,
   latestVitalForMetric,
@@ -52,11 +53,32 @@ function vitalFlag(k: string, v: number | null | undefined, rec?: Vital): '' | '
 }
 const flagColor = (f: string) => (f === 'H' || f === 'L' ? '#B4553F' : undefined);
 
+function isBlankVitalForm(form: Vital | null): boolean {
+  if (!form) return true;
+  if (form.id) return false;
+  return form.date === today()
+    && !form.measuredTime
+    && form.systolic == null
+    && form.diastolic == null
+    && form.pulse == null
+    && form.temperature == null
+    && form.spo2 == null
+    && form.glucose == null
+    && (form.glucoseTag || 'fasting') === 'fasting'
+    && !form.note;
+}
+
 export function VitalsSeg({ openNew = false }: { openNew?: boolean }) {
   const { data, reload } = useStore();
   const { setHead } = useHead();
   const [metric, setMetric] = useState<string>('systolic');
-  const [form, setForm] = useState<null | Vital>(() => (openNew ? blankVital() : null));
+  const {
+    value: form,
+    setValue: setForm,
+    restored,
+    keepEditing,
+    discard,
+  } = useMemoryDraft<Vital | null>('daily-vitals-form', openNew ? blankVital() : null, isBlankVitalForm);
   const [saving, setSaving] = useState(false);
   const formRef = useRevealNewForm<HTMLElement>(openNew);
   const raw = data?.vitals ?? [];
@@ -176,6 +198,23 @@ export function VitalsSeg({ openNew = false }: { openNew?: boolean }) {
 
   return (
     <div className="stack">
+      {restored && (
+        <div className="notice notice--info" role="status">
+          <div>
+            <p style={{ margin: 0 }}><b>已恢复上次未保存的体征草稿</b>（仅保存在本页内存，按当前成员隔离，不写入本地存储；保存或放弃后清除）</p>
+            <div className="form-actions" style={{ marginTop: 8 }}>
+              <button className="btn btn-primary btn-mini" type="button" onClick={keepEditing}>继续编辑</button>
+              <button
+                className="btn btn-secondary btn-mini"
+                type="button"
+                onClick={() => { discard(); setForm(null); }}
+              >
+                放弃草稿
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {list.length === 0 ? (
         <section className="card">
           <div className="card-head"><h2>还没有体征记录</h2><span className="link">0 条</span></div>

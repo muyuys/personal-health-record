@@ -10,6 +10,7 @@ import { api } from '../../api/client';
 import type { SleepLog } from '../../api/types';
 import { EChart, type EChartPoint } from '../../lib/EChart';
 import { useRevealNewForm } from './useRevealNewForm';
+import { useMemoryDraft } from './useMemoryDraft';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const uid = () => 'sl' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -84,10 +85,27 @@ function parseXiaomiSleepCSV(text: string): { rows: SleepLog[]; error?: string }
   return { rows: out };
 }
 
+function isBlankSleepForm(form: SleepLog | null): boolean {
+  if (!form) return true;
+  if (form.id) return false;
+  return form.date === today()
+    && form.hours == null
+    && !form.bedtime
+    && !form.wake
+    && !form.note.trim()
+    && (form.source || 'manual') === 'manual';
+}
+
 export function SleepSeg({ openNew = false }: { openNew?: boolean }) {
   const { data, reload } = useStore();
   const { setHead } = useHead();
-  const [form, setForm] = useState<null | SleepLog>(() => (openNew ? blankSleep() : null));
+  const {
+    value: form,
+    setValue: setForm,
+    restored,
+    keepEditing,
+    discard,
+  } = useMemoryDraft<SleepLog | null>('daily-sleep-form', openNew ? blankSleep() : null, isBlankSleepForm);
   const [saving, setSaving] = useState(false);
   const [pendingImport, setPendingImport] = useState<SleepLog[] | null>(null);
   const [importing, setImporting] = useState(false);
@@ -205,6 +223,17 @@ export function SleepSeg({ openNew = false }: { openNew?: boolean }) {
 
   return (
     <div className="stack">
+      {restored && (
+        <div className="notice notice--info" role="status">
+          <div>
+            <p style={{ margin: 0 }}><b>已恢复上次未保存的睡眠草稿</b>（仅保存在本页内存，按当前成员隔离，不写入本地存储；保存或放弃后清除）</p>
+            <div className="form-actions" style={{ marginTop: 8 }}>
+              <button className="btn btn-primary btn-mini" type="button" onClick={keepEditing}>继续编辑</button>
+              <button className="btn btn-secondary btn-mini" type="button" onClick={() => { discard(); setForm(null); }}>放弃草稿</button>
+            </div>
+          </div>
+        </div>
+      )}
       <input ref={fileRef} type="file" accept=".csv,.txt" style={{ display: 'none' }} onChange={(e) => void onFile(e)} />
       {msg && <div className="notice" role="status">{msg}</div>}
       {pendingImport && (

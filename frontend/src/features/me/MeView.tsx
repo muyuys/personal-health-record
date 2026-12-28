@@ -11,8 +11,15 @@ import { showWriteError } from '../../lib/writeFeedback';
 import { api } from '../../api/client';
 import { getWorkspace, getCapabilities } from '../../api/runtime';
 import { ARCHIVE } from '../../lib/archive';
-import type { Weight, SleepLog } from '../../api/types';
+import type { Weight, SleepLog, Report } from '../../api/types';
+import { isPdfFile } from '../reports/reportFiles';
 import { PreferencesPanel } from './PreferencesPanel';
+
+function summarizeReportAttachments(reports: Report[]) {
+  const attached = reports.filter((r) => typeof r.file === 'string' && r.file.trim());
+  const pdf = attached.filter((r) => isPdfFile(r.file as string)).length;
+  return { total: reports.length, attached: attached.length, pdf, image: attached.length - pdf };
+}
 
 // 可编辑基础资料字段（对齐旧 PROFILE_EDITABLE_KEYS）
 const EDITABLE = ['姓名／称呼', '出生日期', '生理性别（能量估算用）', '身高', '日常活动', '睡眠与作息', '吸烟／饮酒', '饮食习惯、外卖频率'];
@@ -143,15 +150,27 @@ export function MeView({ go }: { go: (to: string) => void }) {
     return () => window.clearTimeout(t);
   }, [highlightKey]);
 
+  const reportsRef = useRef(reports);
+  reportsRef.current = reports;
+  const reportStats = summarizeReportAttachments(reports);
+
   const doExport = async () => {
+    const s = summarizeReportAttachments(reportsRef.current);
+    const noFileCount = s.total - s.attached;
+    const attachmentText = s.total === 0
+      ? '附件：当前成员没有报告记录，备份不含报告图片或 PDF 原件。'
+      : s.attached === 0
+        ? `附件：共 ${s.total} 份报告均未添加原件，备份不含报告图片或 PDF 原件。`
+        : `附件：共 ${s.total} 份报告，其中 ${s.attached} 份带原件随 JSON 一起导出（报告图片 ${s.image} 张、PDF 原件 ${s.pdf} 份）${noFileCount > 0 ? `；另有 ${noFileCount} 份报告未添加原件，不含附件` : ''}。`;
     const ok = await confirm({
       title: '导出当前档案备份？',
       message: [
-        `范围：仅当前成员「${memberLabel}」的档案，不含其他成员。`,
+        `范围：仅当前成员「${memberLabel}」的档案数据，不含其他成员。`,
         '格式：单个 JSON 备份文件。',
-        '附件：包含当前成员的报告照片，图片随 JSON 一起导出。',
+        attachmentText,
+        '提醒：文件含个人健康信息与报告原件，请妥善保管，仅分享给可信任的人。',
       ].join('\n'),
-      archiveText: `当前档案：${memberLabel}`,
+      archiveText: `当前档案：${memberLabel} · 报告原件 ${s.attached} 份（图片 ${s.image} / PDF ${s.pdf}）`,
       confirmText: '确认导出',
       cancelText: '取消',
     });
@@ -369,7 +388,7 @@ export function MeView({ go }: { go: (to: string) => void }) {
       }
       const ok = await confirm({
         title: '导入 JSON 备份？',
-        message: `将用所选备份恢复当前成员「${memberLabel}」的档案数据和报告照片。若这份备份属于其他成员，请先切换成员再导入。`,
+        message: `将用所选备份恢复当前成员「${memberLabel}」的档案数据、报告图片与 PDF 原件。若这份备份属于其他成员，请先切换成员再导入。`,
         archiveText: `导入目标：${memberLabel}（当前档案）`,
         confirmText: '确认导入',
         cancelText: '取消',
@@ -612,7 +631,7 @@ export function MeView({ go }: { go: (to: string) => void }) {
           <button className="btn btn-primary" type="button" onClick={() => void doExport()}><Icon name="download" />导出当前档案备份</button>
           <label className="btn btn-ghost"><Icon name="upload" />导入数据<input ref={(el) => { fileRef.current = el; }} type="file" accept="application/json,.json" hidden onChange={(e) => void doImport(e)} /></label>
         </div>
-        <p className="hint" style={{ marginTop: 10 }}>{importMsg || `导出的 JSON 仅含当前成员「${memberLabel}」的档案和报告照片，不含其他成员；可用「导入数据」恢复到当前档案。`}</p>
+        <p className="hint" style={{ marginTop: 10 }}>{importMsg || `当前成员「${memberLabel}」报告附件：报告图片 ${reportStats.image} 张、PDF 原件 ${reportStats.pdf} 份${reportStats.total > reportStats.attached ? `（另有 ${reportStats.total - reportStats.attached} 份报告未添加原件）` : ''}。导出的 JSON 仅含当前成员「${memberLabel}」的档案和这些附件，不含其他成员；可用「导入数据」恢复到当前档案。`}</p>
         </> : <p className="hint">当前部署未启用备份与恢复。</p>}
       </section>
 

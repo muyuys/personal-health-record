@@ -15,6 +15,7 @@ import { WeekSeg } from './WeekSeg';
 import { BodySeg, bodyOf } from './BodySeg';
 import { CompSeg, WEIGHT_METRICS, metricVal, type WeightMetricKey } from './CompSeg';
 import { useRevealNewForm } from './useRevealNewForm';
+import { useMemoryDraft } from './useMemoryDraft';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const uid = () => 'w' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -75,13 +76,38 @@ const draftOf = (w: Weight): Draft => ({
   bone: finite(w.bone) ? String(w.bone) : '',
 });
 
+interface WeightFormState {
+  editingId: string | null;
+  draft: Draft;
+}
+
+function isBlankWeightForm(state: WeightFormState): boolean {
+  if (state.editingId === null) return true;
+  if (state.editingId !== '') return false;
+  const base = emptyDraft();
+  return (Object.keys(base) as (keyof Draft)[]).every((k) => state.draft[k] === base[k]);
+}
+
 export function WeightSeg({ openNew = false }: { openNew?: boolean }) {
   const { data, reload } = useStore();
   const { setHead } = useHead();
   const [inner, setInner] = useState<InnerSeg>('weight');
   // editingId：null=收起；''=新增；其它=编辑该条（首次入口直达时直接打开新增体重表单）
-  const [editingId, setEditingId] = useState<string | null>(() => (openNew ? '' : null));
-  const [draft, setDraft] = useState<Draft>(emptyDraft);
+  const {
+    value: weightForm,
+    setValue: setWeightForm,
+    restored,
+    keepEditing,
+    discard,
+  } = useMemoryDraft<WeightFormState>(
+    'daily-weight-form',
+    { editingId: openNew ? '' : null, draft: emptyDraft() },
+    isBlankWeightForm,
+  );
+  const { editingId, draft } = weightForm;
+  const setEditingId = (v: string | null) => setWeightForm((prev) => ({ ...prev, editingId: v }));
+  const setDraft: (u: Draft | ((d: Draft) => Draft)) => void = (u) =>
+    setWeightForm((prev) => ({ ...prev, draft: typeof u === 'function' ? u(prev.draft) : u }));
   const [msg, setMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const formRef = useRevealNewForm<HTMLElement>(openNew);
@@ -179,6 +205,17 @@ export function WeightSeg({ openNew = false }: { openNew?: boolean }) {
 
   return (
     <div className="stack" style={{ minWidth: 0, maxWidth: '100%' }}>
+      {restored && inner === 'weight' && (
+        <div className="notice notice--info" role="status">
+          <div>
+            <p style={{ margin: 0 }}><b>已恢复上次未保存的体重草稿</b>（仅保存在本页内存，按当前成员隔离，不写入本地存储；保存或放弃后清除）</p>
+            <div className="form-actions" style={{ marginTop: 8 }}>
+              <button className="btn btn-primary btn-mini" type="button" onClick={keepEditing}>继续编辑</button>
+              <button className="btn btn-secondary btn-mini" type="button" onClick={() => { discard(); setEditingId(null); }}>放弃草稿</button>
+            </div>
+          </div>
+        </div>
+      )}
       <div className="filter-row" style={{ marginBottom: 4, flexWrap: 'wrap' }}>
         {INNER.map((s) => (
           <button

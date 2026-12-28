@@ -95,9 +95,11 @@ def _next_at(directory: Path) -> int:
     return max(int(time.time() * 1000), latest + 1)
 
 
-def save_before_write(request: Request, pid: str, connection, action: str) -> dict | None:
+def save_before_write(request: Request, pid: str, connection, action: str, *, required: bool = False) -> dict | None:
     """在成员写事务锁内保存当前档案写前回退点；失败时抛错阻止本次写入。"""
     if not _can_save(request):
+        if required:
+            raise HTTPException(500, "写前回退点不可用，本次修改未生效")
         return None
     workspace = request.app.state.workspace
     try:
@@ -128,6 +130,7 @@ def save_before_write(request: Request, pid: str, connection, action: str) -> di
         _atomic_write(workspace, directory, target, raw)
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
         raise HTTPException(500, "写前回退点保存失败，本次修改未生效") from None
+    # 保存成功后清理旧回退点；清理失败不应回滚已完成的写入。
     try:
         _prune(workspace, directory)
     except (OSError, ValueError):

@@ -12,6 +12,7 @@ import { api } from '../../api/client';
 import { EChart, type EChartSeries } from '../../lib/EChart';
 import type { BodyMeasure, Weight } from '../../api/types';
 import { dailyMeasurements } from './measurements';
+import { useMemoryDraft } from './useMemoryDraft';
 
 const todayISO = () => new Date().toISOString().slice(0, 10);
 const uid = () => 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -45,12 +46,33 @@ export function weightOf(weights: Weight[], date: string): Weight | null {
 interface Draft { date: string; chest: string; waist: string; hip: string; note: string }
 const emptyDraft = (date = todayISO()): Draft => ({ date, chest: '', waist: '', hip: '', note: '' });
 
+interface BodyFormState {
+  editing: string | null;
+  draft: Draft;
+}
+
+function isBlankBodyForm(state: BodyFormState): boolean {
+  if (state.editing === null) return true;
+  if (state.editing !== '') return false;
+  const base = emptyDraft();
+  return (Object.keys(base) as (keyof Draft)[]).every((k) => state.draft[k] === base[k]);
+}
+
 export function BodySeg() {
   const { data, reload } = useStore();
   const body = data?.body ?? [];
   const weights = data?.weights ?? [];
-  const [editing, setEditing] = useState<string | null>(null); // null=收起；''=新增；id=编辑
-  const [draft, setDraft] = useState<Draft>(emptyDraft());
+  const {
+    value: bodyForm,
+    setValue: setBodyForm,
+    restored,
+    keepEditing,
+    discard,
+  } = useMemoryDraft<BodyFormState>('daily-body-form', { editing: null, draft: emptyDraft() }, isBlankBodyForm);
+  const { editing, draft } = bodyForm;
+  const setEditing = (v: string | null) => setBodyForm((prev) => ({ ...prev, editing: v }));
+  const setDraft: (u: Draft | ((d: Draft) => Draft)) => void = (u) =>
+    setBodyForm((prev) => ({ ...prev, draft: typeof u === 'function' ? u(prev.draft) : u }));
   const [msg, setMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -149,6 +171,17 @@ export function BodySeg() {
 
   return (
     <section className="card">
+      {restored && (
+        <div className="notice notice--info" role="status" style={{ marginBottom: 12 }}>
+          <div>
+            <p style={{ margin: 0 }}><b>已恢复上次未保存的围度草稿</b>（仅保存在本页内存，按当前成员隔离，不写入本地存储；保存或放弃后清除）</p>
+            <div className="form-actions" style={{ marginTop: 8 }}>
+              <button className="btn btn-primary btn-mini" type="button" onClick={keepEditing}>继续编辑</button>
+              <button className="btn btn-secondary btn-mini" type="button" onClick={() => { discard(); setEditing(null); }}>放弃草稿</button>
+            </div>
+          </div>
+        </div>
+      )}
       <div className="bs-head">
         <h2>身体围度</h2>
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>

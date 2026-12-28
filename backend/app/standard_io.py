@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from .db import advance_snapshot
+from .db import advance_snapshot, connect, snapshot_version
 from .deps import profile_context, valid_profile_id
 import health_services as hf
 import health_repository as hs
@@ -66,6 +66,14 @@ class MappingError(ValueError):
 
 class LegacyPackageError(ValueError):
     """旧版 SQLite 标准包需要先离线升级。"""
+
+
+class ImportConflict(ValueError):
+    """目标成员在预览后已变化，需重新预览后再导入。"""
+
+
+class HistoryUnavailable(RuntimeError):
+    """无法创建写前回退点，阻止覆盖。"""
 
 
 def _counts(payload: dict[str, Any]) -> dict[str, int]:
@@ -374,8 +382,64 @@ def parse_package(raw: bytes, kind: str, imports: Path) -> list[dict[str, Any]]:
         return items
 
 
+def attachment_summary(snapshot: dict[str, Any]) -> dict[str, int]:
+    """当前档案里会被标准包覆盖影响的附件关联数（报告附件、饮食照片）。"""
+    reports = sum(
+        1 for row in snapshot.get('reports') or []
+        if isinstance(row, dict) and isinstance(row.get('file'), str) and row['file'].strip()
+    )
+    diet = 0
+    for day in snapshot.get('dietDays') or []:
+        if not isinstance(day, dict):
+            continue
+        photo = day.get('photo')
+        values: list[Any] = []
+        if isinstance(photo, dict):
+            values = list(photo.values())
+        elif isinstance(photo, str) and photo.strip():
+            if photo.lstrip().startswith('{'):
+                try:
+                    parsed = json.loads(photo)
+                except ValueError:
+                    parsed = None
+                values = list(parsed.values()) if isinstance(parsed, dict) else [photo]
+            else:
+                values = [photo]
+        diet += sum(1 for value in values if isinstance(value, str) and value.strip())
+    return {'reports': reports, 'dietDays': diet, 'total': reports + diet}
+
+
+def existing_members() -> list[dict[str, Any]]:
+    """现有成员预览：当前版本与当前附件数，供覆盖前核对与提醒。"""
+    members: list[dict[str, Any]] = []
+    for profile in hf.profiles():
+        pid = profile.get('id')
+        if not valid_profile_id(pid):
+            continue
+        try:
+            with profile_context(pid), connect() as connection:
+                connection.execute('BEGIN')
+                snapshot = hs.get_all(connection=connection)
+                version = snapshot_version(connection, snapshot)
+                attachments = attachment_summary(snapshot)
+        except Exception:  # noqa: BLE001
+            continue
+        members.append({
+            'code': pid,
+            'name': profile.get('name') or '',
+            'relation': profile.get('relation') or '',
+            'snapshotVersion': version,
+            'attachmentCount': attachments['total'],
+            'attachments': attachments,
+        })
+    return members
+
+
 def preview(raw: bytes, kind: str, imports: Path) -> dict[str, Any]:
     items = parse_package(raw, kind, imports)
+    codes = [item['code'] for item in items]
+    if len(set(codes)) != len(codes):
+        raise MappingError('包内来源档案码重复')
     return {
         'format': kind,
         'codeLabel': CODE_LABEL,
@@ -383,6 +447,7 @@ def preview(raw: bytes, kind: str, imports: Path) -> dict[str, Any]:
             {'code': i['code'], 'counts': _counts(i['payload'])}
             for i in items
         ],
+        'members': existing_members(),
     }
 
 
@@ -493,13 +558,18 @@ def _ensure_member(code: str, name: str, relation: str = '') -> dict[str, Any]:
     return hf.save_member({'name': name, 'relation': relation}, new_id=code)
 
 
-def apply_import(raw: bytes, kind: str, mappings: list[dict], mode: str, imports: Path) -> dict[str, Any]:
+def apply_import(
+    raw: bytes, kind: str, mappings: list[dict], mode: str, imports: Path,
+    *, request=None, target_versions: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """按「来源档案码 → 目标档案码」落库。
 
     目标档案码：
     - 已存在的档案码：直接落到该档案；
     - 新档案码（附 targetName）：先创建档案再落库。
     导出包匿名，故来源只认档案码，绝不从包里读取姓名。
+    覆盖现有成员前必须提供预览版本，校验全部目标后再逐个生成写前历史；
+    任一目标版本不符或写前历史无法保存时，整体停止覆盖。
     """
     items = parse_package(raw, kind, imports)
     by_code = {i['code']: i for i in items}
@@ -507,36 +577,108 @@ def apply_import(raw: bytes, kind: str, mappings: list[dict], mode: str, imports
         raise MappingError('包内来源档案码重复')
     if mode not in ('merge', 'replace'):
         raise MappingError('导入模式只能是 merge 或 replace')
+    if target_versions is None:
+        target_versions = {}
+    if not isinstance(target_versions, dict):
+        raise MappingError('目标成员版本格式不正确')
     pending = []
+    seen_sources: set[str] = set()
+    seen_targets: set[str] = set()
     for mp in mappings:
         if not isinstance(mp, dict):
             raise MappingError('档案码映射格式不正确')
-        source = by_code.get(str(mp.get('sourceCode') or ''))
+        source_code = str(mp.get('sourceCode') or '')
+        source = by_code.get(source_code)
         if not source:
             raise MappingError('包内没有指定的来源档案码')
+        if source_code in seen_sources:
+            raise MappingError('同一来源档案码不能重复映射')
+        seen_sources.add(source_code)
         target = str(mp.get('targetCode') or '').strip()
         if not valid_profile_id(target):
             raise MappingError('目标档案码须由英文字母、数字、下划线或连字符组成')
+        folded = target.casefold()
+        if folded in seen_targets:
+            raise MappingError('多个来源档案不能映射到同一目标成员')
+        seen_targets.add(folded)
         name = str(mp.get('targetName') or '').strip()
         relation = str(mp.get('targetRelation') or '').strip()
-        if not hf.member(target) and (not name or len(name) > 60 or len(relation) > 40):
+        existing = bool(hf.member(target))
+        if not existing and (not name or len(name) > 60 or len(relation) > 40):
             raise MappingError('请填写新档案称呼（最多 60 字）和关系（最多 40 字）')
-        pending.append((source, target, name, relation))
+        expected_raw = target_versions.get(target)
+        if expected_raw is None and mp.get('expectedVersion') is not None:
+            expected_raw = mp.get('expectedVersion')
+        expected = ''
+        if expected_raw is not None:
+            if not isinstance(expected_raw, str) or not expected_raw.strip():
+                raise MappingError('目标成员版本格式不正确')
+            expected = expected_raw.strip()
+        if mode == 'replace' and existing and not expected:
+            raise MappingError('覆盖现有成员前须先读取导出包预览并核对所有目标成员版本')
+        pending.append({
+            'source': source, 'target': target, 'name': name,
+            'relation': relation, 'existing': existing, 'expected': expected,
+        })
 
     results = []
-    for source, target, name, relation in pending:
-        with hs._db_lock:
-            _ensure_member(target, name, relation)
-            with profile_context(target), hs.write_transaction() as c:
-                payload = source['payload']
-                if mode == 'merge':
-                    payload = _merge(hs.get_all(connection=c), payload)
-                replace_snapshot(payload)
-                advance_snapshot(c)
-        info = hf.member(target) or {}
-        results.append({
-            'sourceCode': source['code'], 'targetCode': target,
-            'targetName': info.get('name') or target,
-            'counts': _counts(source['payload']),
-        })
+    points: dict[str, dict] = {}
+    written: set[str] = set()
+    from .routers import recovery as recovery_api
+    with hs._db_lock:
+        for item in pending:
+            item['existing'] = bool(hf.member(item['target']))
+            if mode == 'replace' and item['existing'] and not item['expected']:
+                raise MappingError('覆盖现有成员前须先读取导出包预览并核对所有目标成员版本')
+        try:
+            # 先核对所有目标版本并为各已有目标生成写前历史，全部成功后才开始写入。
+            for item in pending:
+                if not item['existing']:
+                    continue
+                if mode != 'replace' and not item['expected']:
+                    continue
+                target = item['target']
+                if mode == 'replace' and request is None:
+                    raise HistoryUnavailable('无法创建写前回退点，本次覆盖未执行')
+                with profile_context(target), hs.write_transaction() as connection:
+                    current = snapshot_version(connection, hs.get_all(connection=connection))
+                    if item['expected'] and current != item['expected']:
+                        raise ImportConflict('目标成员档案已更新，请重新读取导出包预览后再导入')
+                    if mode == 'replace':
+                        point = recovery_api.save_before_write(
+                            request, target, connection, 'POST /api/import/standard', required=True,
+                        )
+                        if point is None:
+                            raise HistoryUnavailable('无法创建写前回退点，本次覆盖未执行')
+                        points[target] = point
+            for item in pending:
+                source, target = item['source'], item['target']
+                name, relation = item['name'], item['relation']
+                if not item['existing']:
+                    if hf.member(target):
+                        raise ImportConflict('目标成员档案已更新，请重新读取导出包预览后再导入')
+                    _ensure_member(target, name, relation)
+                with profile_context(target), hs.write_transaction() as c:
+                    payload = source['payload']
+                    if item['existing'] and item['expected']:
+                        if snapshot_version(c, hs.get_all(connection=c)) != item['expected']:
+                            raise ImportConflict('目标成员档案已更新，请重新读取导出包预览后再导入')
+                    if mode == 'merge':
+                        payload = _merge(hs.get_all(connection=c), payload)
+                    elif item['existing'] and target not in points:
+                        raise HistoryUnavailable('无法创建写前回退点，本次覆盖未执行')
+                    replace_snapshot(payload)
+                    advance_snapshot(c)
+                written.add(target)
+                info = hf.member(target) or {}
+                results.append({
+                    'sourceCode': source['code'], 'targetCode': target,
+                    'targetName': info.get('name') or target,
+                    'counts': _counts(source['payload']),
+                })
+        except BaseException:
+            for target, point in points.items():
+                if target not in written:
+                    recovery_api.discard(point)
+            raise
     return {'ok': True, 'mode': mode, 'results': results}

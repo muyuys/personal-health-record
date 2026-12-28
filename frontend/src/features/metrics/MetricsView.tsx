@@ -108,6 +108,7 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
   const [period, setPeriod] = useState<'all' | '90' | '365' | 'custom'>('all');
   const [page, setPage] = useState(1);
   const [picking, setPicking] = useState(false);
+  const compareRef = useRef<HTMLDivElement | null>(null);
   const [memberName, setMemberName] = useState('我的档案');
   const lastKeyRef = useRef('');
   const appliedInitialKeyRef = useRef<string | null>(null);
@@ -144,6 +145,15 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
     }
   };
 
+  const goCompare = () => {
+    setPicking(false);
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        compareRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    });
+  };
+
   useEffect(() => {
     let alive = true;
     const pid = getActiveProfile();
@@ -173,6 +183,14 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
         <>
           <button className="btn btn-ghost" type="button" onClick={() => go('labs-unmapped')}>指标维护</button>
           <button className="btn btn-ghost" type="button" onClick={() => go('labs-all')}>全部检验记录</button>
+          <button
+            className="btn btn-secondary"
+            type="button"
+            onClick={goCompare}
+            aria-label="进入多指标对比，保留当前已选选项并跳到对比图"
+          >
+            多指标对比 ↓
+          </button>
           <button className="btn btn-primary" type="button" onClick={() => importModal({ mode: 'text' })}><Icon name="plus" />录入检验</button>
         </>
       ),
@@ -279,11 +297,13 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
         <div className="metric-index-head">
           <div className="metric-index-title-row">
             <h2>选择指标 <small>{groups.length}</small></h2>
-            {picking && (
-              <button type="button" className="btn btn-ghost metric-index-close" onClick={() => setPicking(false)}>
-                完成
-              </button>
-            )}
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              {picking && (
+                <button type="button" className="btn btn-ghost metric-index-close" onClick={() => setPicking(false)}>
+                  完成
+                </button>
+              )}
+            </span>
           </div>
           <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索指标名称" aria-label="搜索指标名称" />
           <select value={kind} onChange={(e) => { setKind(e.target.value); setLabCat(''); }} aria-label="按指标来源筛选">
@@ -528,7 +548,9 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
           to={to}
           label={selected.label}
         />
-        <ComparePanel groups={groups} activeKey={selected.key} from={from} to={to} />
+        <div ref={compareRef} style={{ scrollMarginTop: 72 }}>
+          <ComparePanel groups={groups} activeKey={selected.key} from={from} to={to} />
+        </div>
       </section>
     </div>
   );

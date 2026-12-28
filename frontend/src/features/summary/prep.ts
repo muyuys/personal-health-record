@@ -2,6 +2,7 @@
 // 不生成诊断、不推测缺项、不访问网络；SummaryView 与单元测试共用。
 import type { Allergy, Lab, Medication, Report, Symptom, TodoItem, Visit } from '../../api/types';
 import { reportLabelMap, sortReportsForPicker } from '../../lib/reportLabel';
+import { medStatusConflict, normalizeMedStatus } from '../meds/medEvents';
 
 export const DEFAULT_RECENT_DAYS = 90;
 
@@ -71,6 +72,8 @@ export interface PrepSummary {
   abnormalLabs: Lab[];
   currentMeds: Medication[];
   historyMeds: Medication[];
+  /** 用药 id -> 状态与起止日期矛盾的原因；这些药不计入当前用药，需待核实 */
+  medConflicts: Record<string, string>;
   symptoms: Symptom[];
   reactions: ReactionRow[];
   todos: TodoItem[];
@@ -141,6 +144,8 @@ function buildSuggestedQuestions(input: {
   allergies: Allergy[];
   reactions: ReactionRow[];
   currentMeds: Medication[];
+  conflictedMeds: Medication[];
+  medConflicts: Record<string, string>;
   symptoms: Symptom[];
   todos: TodoItem[];
 }): SuggestedQuestion[] {
@@ -182,6 +187,18 @@ function buildSuggestedQuestions(input: {
     const shown = currentNames.slice(0, 8).join('、');
     const suffix = currentNames.length > 8 ? ` 等 ${currentNames.length} 种` : '';
     push('q-med-current', `目前在服 ${shown}${suffix}，本次诊疗是否需要调整？`, '当前用药');
+  }
+
+  // 状态与日期矛盾的存量记录只提示核实，不自动断言在服或已停
+  for (const m of input.conflictedMeds) {
+    const name = clean(m.name);
+    if (!name) continue;
+    const reason = input.medConflicts[m.id] || '状态与起止日期不一致';
+    push(
+      `q-med-conflict-${clean(m.id) || name}`,
+      `用药「${name}」记录为正在服用，但${reason}，目前实际是否仍在服用？`,
+      '用药状态待核实',
+    );
   }
 
   if (input.symptoms.length) {
@@ -325,11 +342,28 @@ export function buildPrep(
     });
   }
 
-  // —— 当前用药与历史用药分开 ——
-  const currentMeds = medsAll.filter((m) => m.status === 'active');
-  const historyMeds = isVisit
-    ? medsAll.filter((m) => m.status !== 'active' && (m.visitId === visit!.id || medOverlapsRange(m, windowFrom, windowTo)))
-    : medsAll.filter((m) => m.status !== 'active' && medOverlapsRange(m, explicitFrom, explicitTo));
+  // —— 当前用药与历史用药分开；状态在服但起止日期矛盾的存量记录标记待核实 ——
+  const currentMeds: Medication[] = [];
+  const conflictedMeds: Medication[] = [];
+  const medConflicts: Record<string, string> = {};
+  for (const m of medsAll) {
+    if (normalizeMedStatus(m.status) !== 'active') continue;
+    const conflict = medStatusConflict(m, todayISO);
+    if (conflict) {
+      conflictedMeds.push(m);
+      medConflicts[m.id] = conflict;
+    } else {
+      currentMeds.push(m);
+    }
+  }
+  const conflictIds = new Set(conflictedMeds.map((m) => m.id));
+  const historyMeds = medsAll.filter((m) => {
+    if (conflictIds.has(m.id)) return true;
+    if (normalizeMedStatus(m.status) === 'active') return false;
+    return isVisit
+      ? m.visitId === visit!.id || medOverlapsRange(m, windowFrom, windowTo)
+      : medOverlapsRange(m, explicitFrom, explicitTo);
+  });
 
   // —— 近期症状 ——
   const symptoms = symptomsAll
@@ -368,6 +402,8 @@ export function buildPrep(
     allergies,
     reactions,
     currentMeds,
+    conflictedMeds,
+    medConflicts,
     symptoms,
     todos,
   });
@@ -384,6 +420,7 @@ export function buildPrep(
     abnormalLabs,
     currentMeds,
     historyMeds,
+    medConflicts,
     symptoms,
     reactions,
     todos,

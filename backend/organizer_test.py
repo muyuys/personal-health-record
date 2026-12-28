@@ -186,8 +186,10 @@ class OrganizerTests(unittest.TestCase):
                 self.assertEqual(self.organizer(client, target_headers), {
                     **organizer, "localOnly": "synthetic",
                 })
-                replaced = client.post("/api/import/standard",
-                                       json={**upload, "mode": "replace"})
+                replaced = client.post("/api/import/standard", json={
+                    **upload, "mode": "replace",
+                    "targetVersions": {target: self.version(client, target_headers)},
+                })
                 self.assertEqual(replaced.status_code, 200, replaced.text)
                 self.assertEqual(self.organizer(client, target_headers), organizer)
 
@@ -211,9 +213,11 @@ class OrganizerTests(unittest.TestCase):
                                  {"themes": [{"id": "target-theme"}], "localOnly": True})
 
                 upload_old["mode"] = "replace"
+                upload_old["targetVersions"] = {merge_member: self.version(client, merge_headers)}
                 old_replaced = client.post("/api/import/standard", json=upload_old)
                 self.assertEqual(old_replaced.status_code, 200, old_replaced.text)
                 self.assertEqual(self.organizer(client, merge_headers), {})
+                upload_old.pop("targetVersions", None)
 
                 new_merge_member = client.post(
                     "/api/profiles", json={"name": "Synthetic new merge"}).json()["id"]

@@ -28,7 +28,7 @@ function isAbnormal(r: Lab) {
   return (r.low !== null && r.value < (r.low as number)) || (r.high !== null && r.value > (r.high as number));
 }
 const fmtRef = (r: Lab) => (r.low === null && r.high === null ? '未记录' : `${r.low === null ? '—' : num(r.low)} – ${r.high === null ? '—' : num(r.high)}`);
-const MED_STATUS_LABEL: Record<string, string> = { active: '在服', stopped: '已停', unknown: '待确认' };
+const MED_STATUS_LABEL: Record<string, string> = { active: '在服', stopped: '已停', historical: '历史处方', unknown: '待确认' };
 const medStatusLabel = (s: string) => MED_STATUS_LABEL[s] || s;
 const SYMPTOM_SEV_LABEL: Record<string, string> = { mild: '轻', moderate: '中', severe: '重' };
 const symptomSeverityLabel = (s: string) => SYMPTOM_SEV_LABEL[s] || s || '—';
@@ -79,23 +79,19 @@ export function SummaryView({ go, presetVisit }: { go: (to: string) => void; pre
   const [to, setTo] = useState('');
   const [recentDays, setRecentDays] = useState(DEFAULT_RECENT_DAYS);
   const [visible, setVisible] = useState<Record<SectionKey, boolean>>(() => ({ ...DEFAULT_SECTIONS }));
-  // null 表示使用根据当前数据自动整理的建议问题；开始编辑后保存为用户草稿（仅本次页面，不写回档案）
-  const [questions, setQuestions] = useState<QuestionDraft[] | null>(null);
+  // 手写问题与对自动建议的编辑分开保存；重新生成或修改条件时不清空手写问题
+  const [questionEdits, setQuestionEdits] = useState<Record<string, { text?: string; checked?: boolean; removed?: boolean }>>({});
+  const [customQuestions, setCustomQuestions] = useState<QuestionDraft[]>([]);
   // 只有点了「生成摘要」或带 ?visit= 预选时才出文档
-  const [scope, setScope] = useState<PrepScope>(presetVisit && visits.some((v) => v.id === presetVisit) ? { mode: 'visit', visit: visits.find((v) => v.id === presetVisit)! } : { mode: 'none' });
+  const initialScope: PrepScope = presetVisit && visits.some((v) => v.id === presetVisit)
+    ? { mode: 'visit', visit: visits.find((v) => v.id === presetVisit)! }
+    : { mode: 'none' };
+  const [scope, setScope] = useState<PrepScope>(initialScope);
+  const [builtDays, setBuiltDays] = useState(DEFAULT_RECENT_DAYS);
+  const keyOf = (v: string, f: string, t: string, d: number) => `${v}|${f}|${t}|${d}`;
+  const [builtKey, setBuiltKey] = useState(() => (initialScope.mode !== 'none' ? keyOf(presetVisit || '', '', '', DEFAULT_RECENT_DAYS) : ''));
+  const [printNotice, setPrintNotice] = useState('');
   const presetResolvedRef = useRef(!presetVisit || !!data);
-
-  useEffect(() => {
-    setHead({
-      eyebrow: `当前成员 · ${memberLabel}`,
-      title: '就诊摘要与就诊前准备',
-      sub: '整理近期检查、当前与历史用药、症状、不良反应、过敏与待问医生问题，勾选后预览打印或导出 PDF',
-      actions: (
-        <button className="btn btn-primary" type="button" onClick={() => window.print()}><Icon name="download" />打印 / 导出 PDF</button>
-      ),
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [memberLabel]);
 
   // 带 ?visit= 直达时，若首次渲染档案尚未返回，等当前成员数据到位后再解析；
   // 只认当前成员数据里的就诊，找不到不猜测、不套用，避免跨成员泄露。
@@ -106,6 +102,9 @@ export function SummaryView({ go, presetVisit }: { go: (to: string) => void; pre
     if (!v) return;
     setVisitId(v.id);
     setScope({ mode: 'visit', visit: v });
+    setBuiltDays(recentDays);
+    setBuiltKey(keyOf(v.id, from, to, recentDays));
+    setPrintNotice('');
   }, [data, presetVisit]);
 
   const prep = useMemo(() => {
@@ -114,8 +113,69 @@ export function SummaryView({ go, presetVisit }: { go: (to: string) => void; pre
       const cur = (data?.visits ?? []).find((x) => x.id === scope.visit.id);
       scoped = cur ? { mode: 'visit', visit: cur } : { mode: 'none' };
     }
-    return buildPrep(data as unknown as PrepData, scoped, recentDays, todayISO());
-  }, [data, scope, recentDays]);
+    return buildPrep(data as unknown as PrepData, scoped, builtDays, todayISO());
+  }, [data, scope, builtDays]);
+
+  const currentKey = keyOf(visitId, from, to, recentDays);
+  const stale = scope.mode !== 'none' && !!prep && builtKey !== currentKey;
+  const canPrint = scope.mode !== 'none' && !!prep && !stale;
+  const blockReason = stale
+    ? '预览已过期：日期、就诊或近期时段已更改，请重新点「生成摘要」后再打印 / 导出 PDF。'
+    : '请先生成摘要，再打印 / 导出 PDF。';
+  const canPrintRef = useRef(false);
+  const blockReasonRef = useRef('');
+  canPrintRef.current = canPrint;
+  blockReasonRef.current = blockReason;
+
+  const printSummary = () => {
+    if (!canPrintRef.current) {
+      setPrintNotice(blockReasonRef.current);
+      return;
+    }
+    setPrintNotice('');
+    window.print();
+  };
+
+  useEffect(() => {
+    setHead({
+      eyebrow: `当前成员 · ${memberLabel}`,
+      title: '就诊摘要与就诊前准备',
+      sub: '整理近期检查、当前与历史用药、症状、不良反应、过敏与待问医生问题，勾选后预览打印或导出 PDF',
+      actions: (
+        <button className="btn btn-primary" type="button" disabled={!canPrint} title={canPrint ? '打印或另存为 PDF' : blockReason} onClick={printSummary}><Icon name="download" />打印 / 导出 PDF</button>
+      ),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [memberLabel, canPrint]);
+
+  // 所有打印入口共用状态检查：条件变化后禁止打印，Ctrl/Cmd+P 同样拦截，避免打印过期内容
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      if (e.key.toLowerCase() !== 'p') return;
+      if (canPrintRef.current) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setPrintNotice(blockReasonRef.current);
+    };
+    const onBeforePrint = () => {
+      if (canPrintRef.current) return;
+      const doc = document.getElementById('summaryDoc');
+      if (doc) doc.style.display = 'none';
+    };
+    const onAfterPrint = () => {
+      const doc = document.getElementById('summaryDoc');
+      if (doc && doc.style.display === 'none') doc.style.display = '';
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('beforeprint', onBeforePrint);
+    window.addEventListener('afterprint', onAfterPrint);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('beforeprint', onBeforePrint);
+      window.removeEventListener('afterprint', onAfterPrint);
+    };
+  }, []);
 
   const visitsSorted = () => visits.slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 
@@ -128,17 +188,41 @@ export function SummaryView({ go, presetVisit }: { go: (to: string) => void; pre
   };
 
   const suggested = prep?.suggestedQuestions ?? [];
-  const questionList: QuestionDraft[] = questions ?? suggested.map((q) => ({ ...q, checked: true }));
+  const questionList: QuestionDraft[] = [
+    ...suggested.flatMap((q) => {
+      const edit = questionEdits[q.id];
+      if (edit?.removed) return [];
+      return [{ ...q, checked: edit?.checked ?? true, text: edit?.text ?? q.text }];
+    }),
+    ...customQuestions,
+  ];
   const updateQuestion = (id: string, patch: Partial<QuestionDraft>) => {
-    setQuestions(questionList.map((q) => (q.id === id ? { ...q, ...patch } : q)));
+    if (customQuestions.some((q) => q.id === id)) {
+      setCustomQuestions((list) => list.map((q) => (q.id === id ? { ...q, ...patch } : q)));
+      return;
+    }
+    setQuestionEdits((edits) => ({
+      ...edits,
+      [id]: {
+        ...edits[id],
+        ...(patch.checked !== undefined ? { checked: patch.checked } : {}),
+        ...(patch.text !== undefined ? { text: patch.text } : {}),
+      },
+    }));
   };
   const addQuestion = () => {
-    setQuestions([
-      ...questionList,
+    setCustomQuestions((list) => [
+      ...list,
       { id: 'q-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), text: '', source: '自己补充', checked: true },
     ]);
   };
-  const removeQuestion = (id: string) => setQuestions(questionList.filter((q) => q.id !== id));
+  const removeQuestion = (id: string) => {
+    if (customQuestions.some((q) => q.id === id)) {
+      setCustomQuestions((list) => list.filter((q) => q.id !== id));
+      return;
+    }
+    setQuestionEdits((edits) => ({ ...edits, [id]: { ...edits[id], removed: true } }));
+  };
 
   const renderDoc = (p: PrepSummary) => {
     const name = ov['姓名／称呼'] || '【待填】';
@@ -155,13 +239,17 @@ export function SummaryView({ go, presetVisit }: { go: (to: string) => void; pre
     const medTable = (ms: Medication[], withPeriod: boolean) => (
       <table className="data sum-table">
         <thead><tr><th>药品</th><th>剂量</th><th>频次</th><th>用法</th><th>状态</th>{withPeriod ? <th>起止</th> : null}<th>用途</th></tr></thead>
-        <tbody>{ms.map((m) => (
-          <tr key={m.id}>
-            <td>{m.name}</td><td>{m.dose || '—'}</td><td>{m.frequency || '—'}</td><td>{m.route || '—'}</td><td>{medStatusLabel(m.status)}</td>
-            {withPeriod ? <td>{m.startDate || m.endDate ? `${m.startDate || '—'} 至 ${m.endDate || '—'}` : '—'}</td> : null}
-            <td>{m.purpose || '—'}</td>
-          </tr>
-        ))}</tbody>
+        <tbody>{ms.map((m) => {
+          const conflict = p.medConflicts[m.id];
+          return (
+            <tr key={m.id}>
+              <td>{m.name}</td><td>{m.dose || '—'}</td><td>{m.frequency || '—'}</td><td>{m.route || '—'}</td>
+              <td>{conflict ? <><span className="fl up">待核实</span><div className="hint">{conflict}</div></> : medStatusLabel(m.status)}</td>
+              {withPeriod ? <td>{m.startDate || m.endDate ? `${m.startDate || '—'} 至 ${m.endDate || '—'}` : '—'}</td> : null}
+              <td>{m.purpose || '—'}</td>
+            </tr>
+          );
+        })}</tbody>
       </table>
     );
 
@@ -232,11 +320,14 @@ export function SummaryView({ go, presetVisit }: { go: (to: string) => void; pre
               <>
                 <p className="sum-sub" style={{ margin: '4px 0 6px' }}>当前用药（在服，共 {p.currentMeds.length} 项）</p>
                 {p.currentMeds.length ? medTable(p.currentMeds, false) : <p className="hint">当前没有记录为「在服」的用药（未记录 / 待确认）。</p>}
+                {Object.keys(p.medConflicts).length ? (
+                  <p className="hint">另有 {Object.keys(p.medConflicts).length} 项记录状态为在服但起止日期矛盾，已移入下方并标为「待核实」，未计入当前用药。</p>
+                ) : null}
               </>
             )}
             {visible.historyMeds && (
               <>
-                <p className="sum-sub" style={{ margin: '12px 0 6px' }}>历史 / 非在服用药（已停 · 待确认，共 {p.historyMeds.length} 项）</p>
+                <p className="sum-sub" style={{ margin: '12px 0 6px' }}>历史 / 非在服用药（已停 · 待确认 · 待核实，共 {p.historyMeds.length} 项）</p>
                 {p.historyMeds.length ? medTable(p.historyMeds, true) : <p className="hint">所选范围 / 时段未记录历史用药。</p>}
               </>
             )}
@@ -368,23 +459,25 @@ export function SummaryView({ go, presetVisit }: { go: (to: string) => void; pre
         <div className="card-head"><h2>选择摘要范围</h2><span className="hint"><ArchiveIdentity prefix="当前成员" /></span></div>
         <div className="summary-controls">
           <label className="sum-ctl">按就诊
-            <select id="smVisit" value={visitId} onChange={(e) => { presetResolvedRef.current = true; setVisitId(e.target.value); }}>
+            <select id="smVisit" value={visitId} onChange={(e) => { presetResolvedRef.current = true; setVisitId(e.target.value); setPrintNotice(''); }}>
               <option value="">— 不选（改用日期区间）—</option>
               {visitsSorted().map((v) => <option key={v.id} value={v.id}>{v.date}　{v.visitType || '就诊'}　{v.hospital || ''}</option>)}
             </select>
           </label>
           <label className="sum-ctl">日期区间
-            <input type="date" id="smFrom" value={from} onChange={(e) => { presetResolvedRef.current = true; setFrom(e.target.value); }} /> <span>至</span>
-            <input type="date" id="smTo" value={to} onChange={(e) => { presetResolvedRef.current = true; setTo(e.target.value); }} />
+            <input type="date" id="smFrom" value={from} onChange={(e) => { presetResolvedRef.current = true; setFrom(e.target.value); setPrintNotice(''); }} /> <span>至</span>
+            <input type="date" id="smTo" value={to} onChange={(e) => { presetResolvedRef.current = true; setTo(e.target.value); setPrintNotice(''); }} />
           </label>
           <label className="sum-ctl">近期时段
-            <select id="smRecent" value={recentDays} onChange={(e) => { setRecentDays(Number(e.target.value)); setQuestions(null); }}>
+            <select id="smRecent" value={recentDays} onChange={(e) => { setRecentDays(Number(e.target.value)); setPrintNotice(''); }}>
               {RECENT_DAY_OPTIONS.map(([days, label]) => <option key={days} value={days}>{label}</option>)}
             </select>
           </label>
-          <button className="btn btn-primary" type="button" onClick={() => { setScope(genScope()); setQuestions(null); }}>生成摘要</button>
-          <button className="btn btn-ghost" type="button" onClick={() => { presetResolvedRef.current = true; setVisitId(''); setFrom(''); setTo(''); setScope({ mode: 'none' }); setQuestions(null); }}>清空</button>
+          <button className="btn btn-primary" type="button" onClick={() => { setScope(genScope()); setBuiltDays(recentDays); setBuiltKey(keyOf(visitId, from, to, recentDays)); setPrintNotice(''); }}>生成摘要</button>
+          <button className="btn btn-ghost" type="button" onClick={() => { presetResolvedRef.current = true; setVisitId(''); setFrom(''); setTo(''); setScope({ mode: 'none' }); setBuiltKey(''); setPrintNotice(''); }}>清空</button>
         </div>
+        {stale ? <p className="hint" role="alert" style={{ marginTop: 8, color: 'var(--warn)' }}>预览已过期：日期、就诊或近期时段已更改，下方仍是上一次的生成内容；请重新点「生成摘要」后再打印 / 导出 PDF。</p> : null}
+        {printNotice ? <p className="hint" role="alert" style={{ marginTop: 8, color: 'var(--warn)' }}>{printNotice}</p> : null}
         {prepWindowHint ? <p className="hint" style={{ marginTop: 8 }}>{prepWindowHint}</p> : null}
         <p className="hint">摘要只汇总已记录内容，缺项显示「待填 / 未记录」，不生成诊断、不推测、不编造。选择就诊会连带该次关联报告与近期检查；不选就诊则按日期区间（含首尾）汇总，未填写日期区间时默认按所选近期时段（截至今天）生成。仅在当前设备预览、打印或另存 PDF，不会自动外传、上传或发送给第三方。</p>
       </section>
@@ -406,7 +499,7 @@ export function SummaryView({ go, presetVisit }: { go: (to: string) => void; pre
         <div className="form-actions" style={{ marginTop: 10 }}>
           <button className="btn btn-ghost" type="button" onClick={() => setVisible({ ...DEFAULT_SECTIONS })}>全选</button>
           <button className="btn btn-ghost" type="button" onClick={() => setVisible(Object.fromEntries(SECTION_OPTIONS.map(([k]) => [k, false])) as Record<SectionKey, boolean>)}>清空勾选</button>
-          <button className="btn btn-secondary" type="button" disabled={!prep} onClick={() => window.print()}><Icon name="download" />预览打印 / 导出 PDF</button>
+          <button className="btn btn-secondary" type="button" disabled={!canPrint} title={canPrint ? '打印或另存为 PDF' : blockReason} onClick={printSummary}><Icon name="download" />预览打印 / 导出 PDF</button>
         </div>
 
         {prep ? (

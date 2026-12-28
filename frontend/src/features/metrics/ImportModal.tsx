@@ -20,6 +20,7 @@ import { reportLabelMap, sortReportsForPicker } from '../../lib/reportLabel';
 import type { Report } from '../../api/types';
 import { importedLab, mergeReportLabs } from './labImport';
 import { useReportModal } from '../reports/ReportModal';
+import { clearMemoryDraft, readMemoryDraft, writeMemoryDraft } from '../daily/useMemoryDraft';
 
 const CATS = ['血常规', '肝功能', '肾功能', '其他'];
 const PANELS = ['生化', '血常规', '尿常规', '肝功能', '肾功能', '血脂', '影像'];
@@ -93,6 +94,34 @@ const normalizeImageMeta = (raw: any): ImageMeta => {
   };
 };
 
+const IMPORT_DRAFT_KEY = 'labs-import-modal';
+
+/** 仅保存在本页内存的导入草稿（不写入本地存储）；Esc/遮罩关闭后重开可恢复。 */
+interface ImportDraft {
+  mode: Mode;
+  raw: string;
+  date: string;
+  source: string;
+  rows: Row[] | null;
+  skipped: { line: string; why: string; no: number }[];
+  meta: { specimen?: string; apply?: string };
+  imgs: BatchImage[];
+  reportId: string;
+  newRep: { date: string; title: string; panel: string; specimen: string; hospital: string };
+}
+
+const importDraftDirty = (d: ImportDraft): boolean =>
+  d.raw.trim() !== ''
+  || d.rows !== null
+  || d.imgs.length > 0
+  || d.source.trim() !== ''
+  || d.reportId !== ''
+  || d.newRep.title.trim() !== ''
+  || d.newRep.panel.trim() !== ''
+  || d.newRep.specimen.trim() !== ''
+  || d.newRep.hospital.trim() !== ''
+  || d.date !== todayISO();
+
 export function useImportModal() {
   const { openModal, closeModal } = useModal();
   return (args: { mode?: Mode; onDone?: () => void } = {}) => {
@@ -107,21 +136,28 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
   const reports = data?.reports ?? [];
   const labs = data?.labs ?? [];
 
-  const [mode, setMode] = useState<Mode>(initMode);
-  const [raw, setRaw] = useState('');
-  const [date, setDate] = useState(todayISO());
-  const [source, setSource] = useState('');
-  const [rows, setRows] = useState<Row[] | null>(null);
+  const [restoredDraft] = useState<ImportDraft | null>(() => {
+    const savedDraft = readMemoryDraft<ImportDraft>(IMPORT_DRAFT_KEY);
+    return savedDraft && importDraftDirty(savedDraft) ? savedDraft : null;
+  });
+  const [restoredNotice, setRestoredNotice] = useState(() => restoredDraft !== null);
+  const [mode, setMode] = useState<Mode>(() => restoredDraft?.mode ?? initMode);
+  const [raw, setRaw] = useState(() => restoredDraft?.raw ?? '');
+  const [date, setDate] = useState(() => restoredDraft?.date ?? todayISO());
+  const [source, setSource] = useState(() => restoredDraft?.source ?? '');
+  const [rows, setRows] = useState<Row[] | null>(() => restoredDraft?.rows ?? null);
   const [openRows, setOpenRows] = useState<Record<number, boolean>>({}); // 窄屏卡片里展开核对的额外字段
-  const [skipped, setSkipped] = useState<{ line: string; why: string; no: number }[]>([]);
-  const [meta, setMeta] = useState<{ specimen?: string; apply?: string }>({});
+  const [skipped, setSkipped] = useState<{ line: string; why: string; no: number }[]>(() => restoredDraft?.skipped ?? []);
+  const [meta, setMeta] = useState<{ specimen?: string; apply?: string }>(() => restoredDraft?.meta ?? {});
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [ocrBusy, setOcrBusy] = useState(false);
-  const [imgs, setImgs] = useState<BatchImage[]>([]); // 图片批次：每张图的压缩原件、识别状态、原文与来源信息
+  const [imgs, setImgs] = useState<BatchImage[]>(() => (restoredDraft?.imgs ?? []).map((it) => (
+    it.status === 'running' ? { ...it, status: 'pending' as ImageStatus, err: undefined } : it
+  ))); // 图片批次：每张图的压缩原件、识别状态、原文与来源信息
   // 归到：''=不关联；'__new'=新建一份报告；其它=已有报告 id
-  const [reportId, setReportId] = useState('');
-  const [newRep, setNewRep] = useState({ date: todayISO(), title: '', panel: '', specimen: '', hospital: '' });
+  const [reportId, setReportId] = useState(() => restoredDraft?.reportId ?? '');
+  const [newRep, setNewRep] = useState(() => restoredDraft?.newRep ?? { date: todayISO(), title: '', panel: '', specimen: '', hospital: '' });
   const [saved, setSaved] = useState<{
     memberName: string;
     report: Report | null;
@@ -139,6 +175,37 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
     cancelRef.current = true;
     runSeq.current += 1;
   }, []);
+
+  // 内存草稿：任何输入变化都同步保存，保存成功/明确放弃/回到空白后清除；不写入 localStorage。
+  const draftSnapshot: ImportDraft = { mode, raw, date, source, rows, skipped, meta, imgs, reportId, newRep };
+  const draftRef = useRef<ImportDraft | null>(null);
+  draftRef.current = saved || !importDraftDirty(draftSnapshot) ? null : draftSnapshot;
+  useEffect(() => {
+    if (draftRef.current) writeMemoryDraft(IMPORT_DRAFT_KEY, draftRef.current);
+    else clearMemoryDraft(IMPORT_DRAFT_KEY);
+  }, [mode, raw, date, source, rows, skipped, meta, imgs, reportId, newRep, saved]);
+  useEffect(() => () => {
+    // 弹层被 Esc/遮罩关闭时直接卸载：把最新输入留在内存草稿中，重开可恢复
+    if (draftRef.current) writeMemoryDraft(IMPORT_DRAFT_KEY, draftRef.current);
+  }, []);
+
+  const discardDraft = () => {
+    clearMemoryDraft(IMPORT_DRAFT_KEY);
+    draftRef.current = null;
+    setMode(initMode);
+    setRaw('');
+    setDate(todayISO());
+    setSource('');
+    setRows(null);
+    setOpenRows({});
+    setSkipped([]);
+    setMeta({});
+    setImgs([]);
+    setReportId('');
+    setNewRep({ date: todayISO(), title: '', panel: '', specimen: '', hospital: '' });
+    setErr(null);
+    setRestoredNotice(false);
+  };
 
   const currentMemberName = useArchiveIdentity().label;
 
@@ -446,6 +513,8 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
       }`;
       toast(feedback);
       setSaved({ memberName: currentMemberName, report: savedReport, reportLabel, message: countsMessage });
+      setRestoredNotice(false);
+      clearMemoryDraft(IMPORT_DRAFT_KEY);
       onDone?.();
     } catch (e) {
       setErr('写入失败：' + (e instanceof Error ? e.message : String(e)));
@@ -496,6 +565,17 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
         </>
       ) : (
         <>
+      {restoredNotice && (
+        <div className="notice notice--info" role="status" style={{ margin: '12px 0' }}>
+          <div>
+            <p style={{ margin: 0 }}><b>已恢复上次未保存的草稿</b>（仅保存在本页内存，按当前成员隔离，不写入本地存储；保存或放弃后清除）</p>
+            <div className="form-actions" style={{ marginTop: 8 }}>
+              <button className="btn btn-primary btn-mini" type="button" onClick={() => setRestoredNotice(false)}>继续编辑</button>
+              <button className="btn btn-secondary btn-mini" type="button" onClick={discardDraft}>放弃草稿</button>
+            </div>
+          </div>
+        </div>
+      )}
       <div className="chip-tabs">
         {([['text', '粘贴文本'], ['image', '图片识别'], ['csv', 'CSV 文件']] as const).map(([k, label]) => (
           <button

@@ -177,13 +177,23 @@ def import_standard(request: Request, payload: dict = Body(...)):
     raw, kind = _upload_payload(payload)
     mappings = payload.get("mappings") or []
     mode = str(payload.get("mode") or "merge")
+    target_versions = payload.get("targetVersions")
+    if target_versions is not None and not isinstance(target_versions, dict):
+        raise HTTPException(400, "目标成员版本格式不正确")
     if not isinstance(mappings, list) or not mappings:
         raise HTTPException(400, "请先为每个来源档案码填写目标档案码")
     try:
         workspace = request.app.state.workspace
-        return sio.apply_import(raw, kind, mappings, mode, workspace.checked_path(workspace.imports))
+        return sio.apply_import(
+            raw, kind, mappings, mode, workspace.checked_path(workspace.imports),
+            request=request, target_versions=target_versions,
+        )
+    except sio.ImportConflict as e:
+        raise HTTPException(409, str(e))
     except sio.MappingError as e:
         raise HTTPException(400, str(e))
+    except sio.HistoryUnavailable as e:
+        raise HTTPException(500, str(e))
     except sio.LegacyPackageError as e:
         raise HTTPException(400, str(e))
     except (AttributeError, KeyError, OverflowError, TypeError, ValueError, sqlite3.DatabaseError, zipfile.BadZipFile):

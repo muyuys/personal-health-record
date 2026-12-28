@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const ts = require('typescript');
 
@@ -150,4 +151,35 @@ test('future visit uses today as recent window anchor and ignores non-reaction e
   assert.deepEqual([prep.windowFrom, prep.windowTo], ['2026-06-07', '2026-06-20']);
   assert.deepEqual(Array.from(prep.reactions, (r) => r.id), ['e1']);
   assert.equal(buildPrep(sampleData(), { mode: 'none' }, 30, '2026-06-20'), null);
+});
+
+test('active med with a past stop date is marked for verification instead of being asserted as current', () => {
+  const data = sampleData();
+  data.medications.push(
+    med('m-conflict', '示例矛盾药', 'active', { startDate: '2026-12-01', endDate: '2026-12-15' }),
+  );
+  const prep = buildPrep(data, { mode: 'range', from: '2026-05-01', to: '2026-05-31' }, 30, '2026-12-28');
+  assert.ok(prep);
+  assert.ok(!prep.currentMeds.some((m) => m.id === 'm-conflict'));
+  const history = prep.historyMeds.find((m) => m.id === 'm-conflict');
+  assert.ok(history, 'conflicting med stays visible in history for verification');
+  assert.match(prep.medConflicts['m-conflict'], /停止日期 2026-12-15/);
+  const text = prep.suggestedQuestions.map((q) => q.text).join('\n');
+  assert.doesNotMatch(text, /目前在服[^\n]*示例矛盾药/);
+  assert.match(text, /示例矛盾药/);
+  assert.match(text, /目前实际是否仍在服用/);
+});
+
+test('summary print is guarded by preview freshness including Ctrl+P and hand-written questions persist', () => {
+  const view = fs.readFileSync(path.join(__dirname, '../src/features/summary/SummaryView.tsx'), 'utf8');
+  const modal = fs.readFileSync(path.join(__dirname, '../src/features/meds/MedModal.tsx'), 'utf8');
+  assert.match(view, /预览已过期/);
+  assert.match(view, /disabled=\{!canPrint\}/);
+  assert.match(view, /e\.key\.toLowerCase\(\) !== 'p'/);
+  assert.match(view, /beforeprint/);
+  assert.match(view, /customQuestions/);
+  assert.doesNotMatch(view, /setQuestions\(null\)/);
+  assert.match(modal, /medStatusConflict/);
+  assert.match(modal, /window\.confirm/);
+  assert.match(modal, /visitDisplayLabels/);
 });

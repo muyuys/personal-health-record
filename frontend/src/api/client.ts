@@ -69,10 +69,20 @@ export interface StandardArchivePreview {
   counts: Record<string, number>;
 }
 
+export interface StandardMemberPreview {
+  code: string;
+  name: string;
+  relation?: string;
+  snapshotVersion: string;
+  attachmentCount: number;
+  attachments: { reports: number; dietDays: number; total: number };
+}
+
 export interface StandardArchivePreviewResult {
   format: string;
   codeLabel: string;
   archives: StandardArchivePreview[];
+  members: StandardMemberPreview[];
 }
 
 export interface StandardImportMapping {
@@ -80,6 +90,7 @@ export interface StandardImportMapping {
   targetCode: string;
   targetName?: string;
   targetRelation?: string;
+  expectedVersion?: string;
 }
 
 export interface StandardImportResult {
@@ -216,6 +227,7 @@ export const api = {
     fileBase64: string; format: StandardExportFormat;
     mappings: StandardImportMapping[];
     mode: 'merge' | 'replace';
+    targetVersions?: Record<string, string>;
   }) => request<StandardImportResult>('/api/import/standard', { method: 'POST', body: JSON.stringify(data) }),
 
   // 整表替换：键名与后端路由一一对应

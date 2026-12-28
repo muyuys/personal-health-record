@@ -19,12 +19,14 @@ import {
   createMedEvent,
   medEventLabel,
   medEventsFor,
+  medStatusConflict,
   medStatusLabel,
   normalizeMedStatus,
   removeMedEvent,
   type MedEvent,
   type MedEventKind,
 } from './medEvents';
+import { visitDisplayLabels } from './medVisit';
 
 const uid = () => 'med' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const ROUTES = ['口服', '外用', '滴眼', '滴鼻', '吸入', '注射', '含服', '其他'];
@@ -106,9 +108,12 @@ function MedModalBody({ mode, med, presetVisitId, onSaved, onDeleted, close }: O
   const [eventNote, setEventNote] = useState('');
   const busy = saving || eventBusy;
   const events = med ? medEventsFor(data, med.id) : [];
+  const visitLabels = visitDisplayLabels(visits);
 
   const save = async () => {
     if (!draft.name.trim() || busy) return;
+    const conflict = medStatusConflict(draft, todayISO());
+    if (conflict && !window.confirm(`用药记录存在矛盾：${conflict}。\n仍要按当前内容保存吗？保存后摘要会将其标为「待核实」，不会自动当作在服。`)) return;
     setSaving(true);
     try {
       let next: Medication[];
@@ -280,7 +285,7 @@ function MedModalBody({ mode, med, presetVisitId, onSaved, onDeleted, close }: O
       ['开始日期', med.startDate],
       ['停止日期', med.endDate],
       ['用途', med.purpose],
-      ['关联就诊', visits.find((v: any) => v.id === med.visitId) ? `${(visits.find((v: any) => v.id === med.visitId) as any).date} ${(visits.find((v: any) => v.id === med.visitId) as any).visitType || '就诊'}` : ''],
+      ['关联就诊', med.visitId ? (visitLabels.get(med.visitId) || '') : ''],
       ['信息日期', med.infoDate],
       ['来源', med.sourceRef],
       ['待核实', med.toVerify],
@@ -331,7 +336,7 @@ function MedModalBody({ mode, med, presetVisitId, onSaved, onDeleted, close }: O
         <label className="field"><span>开始日期</span><input type="date" value={draft.startDate} onChange={(e) => set('startDate', e.target.value)} /></label>
         <label className="field"><span>停止日期</span><input type="date" value={draft.endDate} onChange={(e) => set('endDate', e.target.value)} /></label>
         <label className="field"><span>用途</span><input maxLength={120} value={draft.purpose} onChange={(e) => set('purpose', e.target.value)} placeholder="治什么问题、谁开的" /></label>
-        <label className="field"><span>关联就诊</span><select value={draft.visitId} onChange={(e) => set('visitId', e.target.value)}><option value="">（不关联）</option>{visits.map((v: any) => <option key={v.id} value={v.id}>{v.date} {v.visitType || '就诊'}</option>)}</select></label>
+        <label className="field"><span>关联就诊</span><select value={draft.visitId} onChange={(e) => set('visitId', e.target.value)}><option value="">（不关联）</option>{visits.map((v) => <option key={v.id} value={v.id}>{visitLabels.get(v.id) || `${v.date} ${v.visitType || '就诊'}`}</option>)}</select></label>
         <label className="field"><span>信息日期</span><input type="date" value={draft.infoDate} onChange={(e) => set('infoDate', e.target.value)} /></label>
         <label className="field"><span>来源</span><input maxLength={200} value={draft.sourceRef} onChange={(e) => set('sourceRef', e.target.value)} /></label>
         <label className="field"><span>待核实</span><input maxLength={300} value={draft.toVerify} onChange={(e) => set('toVerify', e.target.value)} /></label>

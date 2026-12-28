@@ -14,6 +14,7 @@ import {
   type StandardArchivePreview,
   type StandardExportFormat,
   type StandardImportMapping,
+  type StandardMemberPreview,
 } from '../../api/client';
 import { getCapabilities } from '../../api/runtime';
 import { getActiveProfile } from '../../api/profile';
@@ -138,6 +139,7 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
   // ---- 标准格式导出/导入（SQLite / CSV 的 ZIP，含全部成员）----
   const [stdFormat, setStdFormat] = useState<StandardExportFormat>('sqlite');
   const [stdArchives, setStdArchives] = useState<StandardArchivePreview[]>([]);
+  const [stdMembers, setStdMembers] = useState<StandardMemberPreview[]>([]);
   const [stdBase64, setStdBase64] = useState('');
   const [stdMappings, setStdMappings] = useState<Record<string, { targetCode: string; targetName: string }>>({});
   const [stdMode, setStdMode] = useState<'merge' | 'replace'>('merge');
@@ -233,43 +235,79 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
       const r = await api.previewStandard({ fileBase64, format: stdFormat });
       setStdBase64(fileBase64);
       setStdArchives(r.archives || []);
+      setStdMembers(r.members || []);
       const initial: Record<string, { targetCode: string; targetName: string }> = {};
       (r.archives || []).forEach((a) => { initial[a.code] = { targetCode: '', targetName: '' }; });
       setStdMappings(initial);
       setStdMsg(`读取到 ${(r.archives || []).length} 份来源档案，请为每份指定目标成员（并入现有成员或新建成员）。`);
     } catch (err: any) {
       setStdArchives([]);
+      setStdMembers([]);
       setStdMsg('读取失败：' + (err?.message || err));
     } finally { setStdBusy(false); e.target.value = ''; }
   };
   const doImportStd = async () => {
     if (!stdBase64) { setStdMsg('请先选择并读取导出包'); return; }
     const mappings: StandardImportMapping[] = [];
-    const targets: { index: number; targetName: string; existing: boolean }[] = [];
+    const targets: {
+      index: number; targetName: string; existing: boolean;
+      attachments: { reports: number; dietDays: number; total: number };
+    }[] = [];
+    const targetVersions: Record<string, string> = {};
+    const usedTargets = new Map<string, number>();
     for (let i = 0; i < stdArchives.length; i++) {
       const a = stdArchives[i];
       const m = stdMappings[a.code];
       const targetCode = (m?.targetCode || '').trim();
       if (!targetCode) { setStdMsg(`请为来源档案 ${i + 1} 指定目标成员`); return; }
+      const key = targetCode.toLowerCase();
+      if (usedTargets.has(key)) {
+        setStdMsg(`来源档案 ${i + 1} 与来源档案 ${usedTargets.get(key)} 指向同一目标成员，请为每份来源档案指定不同的目标成员`);
+        return;
+      }
+      usedTargets.set(key, i + 1);
       const existing = profiles.find((p) => p.id === targetCode);
+      const previewMember = stdMembers.find((x) => x.code === targetCode);
       const newName = (m?.targetName || '').trim();
-      if (!existing && !newName) { setStdMsg(`来源档案 ${i + 1} 的目标不是现有成员，请填写新成员称呼`); return; }
+      const isExisting = !!(existing || previewMember);
+      if (!isExisting && !newName) { setStdMsg(`来源档案 ${i + 1} 的目标不是现有成员，请填写新成员称呼`); return; }
+      if (isExisting) {
+        if (!previewMember || !previewMember.snapshotVersion) {
+          setStdMsg('目标成员在预览后新增或预览版本不可用，请重新读取导出包后再导入');
+          return;
+        }
+        targetVersions[targetCode] = previewMember.snapshotVersion;
+      }
+      const attachments = previewMember?.attachments || { reports: 0, dietDays: 0, total: 0 };
       targets.push({
         index: i + 1,
-        targetName: existing ? memberDisplayName(existing) : newName,
-        existing: !!existing,
+        targetName: existing ? memberDisplayName(existing) : (previewMember?.name || newName),
+        existing: isExisting,
+        attachments,
       });
-      mappings.push({ sourceCode: a.code, targetCode, targetName: existing ? undefined : newName });
+      mappings.push({ sourceCode: a.code, targetCode, targetName: isExisting ? undefined : newName });
     }
     const targetNames = Array.from(new Set(targets.map((t) => t.targetName)));
     const modeLabel = stdMode === 'merge' ? '合并（跳过已存在的重复记录）' : '覆盖（整表替换目标成员数据）';
+    const existingReplaceTargets = stdMode === 'replace' ? targets.filter((t) => t.existing) : [];
+    const attachmentTotal = existingReplaceTargets.reduce((sum, t) => sum + (t.attachments.total || 0), 0);
+    const reportAttachments = existingReplaceTargets.reduce((sum, t) => sum + (t.attachments.reports || 0), 0);
+    const dietAttachments = existingReplaceTargets.reduce((sum, t) => sum + (t.attachments.dietDays || 0), 0);
+    const lossWarning = stdMode === 'replace'
+      ? (attachmentTotal > 0
+        ? `附件损失提醒：标准包不含任何附件，覆盖将清空上述现有成员的附件关联（共 ${attachmentTotal} 个：报告图片/PDF ${reportAttachments} 个、饮食照片 ${dietAttachments} 张）。覆盖后这些附件将无法从档案中打开，请先用「导出当前档案备份（JSON）」保留原件。`
+        : '附件损失提醒：标准包不含任何附件，覆盖会清空现有成员当前的附件关联（这些成员当前没有附件）。')
+      : '标准包不含附件；合并只追加缺失记录，不会删除目标成员已有的附件关联。';
     const ok = await confirm({
       title: `确认导入 ${stdArchives.length} 份来源档案？`,
       message: [
         `导入方式：${modeLabel}。`,
         '导入目标：',
-        ...targets.map((t) => `· 来源档案 ${t.index} → ${t.targetName}（${t.existing ? '现有成员' : '新成员'}）`),
-        stdMode === 'replace' ? '覆盖会整表替换目标成员的现有数据，请核对目标后再继续。' : '合并会跳过目标成员已有的重复记录。',
+        ...targets.map((t) => `· 来源档案 ${t.index} → ${t.targetName}（${t.existing ? `现有成员，当前附件 ${t.attachments.total} 个` : '新成员'}）`),
+        lossWarning,
+        stdMode === 'replace'
+          ? '覆盖会整表替换目标成员的现有数据，并先为每个现有目标生成写前历史；若任一目标已变化或历史保存失败，将停止覆盖。'
+          : '合并会跳过目标成员已有的重复记录。',
       ].join('\n'),
       archiveText: `导入目标：${targetNames.join('、')}`,
       confirmText: '确认导入',
@@ -279,14 +317,16 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
     if (!ok) { setStdMsg('已取消导入，未写入任何数据。'); return; }
     setStdBusy(true); setStdMsg('正在导入…');
     try {
-      const r = await api.importStandard({ fileBase64: stdBase64, format: stdFormat, mappings, mode: stdMode });
+      const r = await api.importStandard({
+        fileBase64: stdBase64, format: stdFormat, mappings, mode: stdMode, targetVersions,
+      });
       const summary = (r.results || [])
         .map((x) => `${x.targetName || '目标成员'}（检验 ${x.counts?.labs ?? 0} 条）`)
         .join('、');
       setStdMsg('导入成功：' + summary);
       await refreshProfiles();
       await reload();
-      setStdArchives([]); setStdMappings({}); setStdBase64('');
+      setStdArchives([]); setStdMembers([]); setStdMappings({}); setStdBase64('');
     } catch (err: any) {
       setStdMsg('导入失败：' + (err?.message || err));
     } finally { setStdBusy(false); }
@@ -348,6 +388,23 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
   const platformURL = (typeof location !== 'undefined' ? location.origin : '') + '/';
   const q = search.trim().toLowerCase();
   const groups = Array.from(new Set(NAV.map((n) => n.group)));
+  const mappedExistingTargets = (() => {
+    const seen = new Set<string>();
+    const list: { index: number; name: string; info?: StandardMemberPreview }[] = [];
+    stdArchives.forEach((a, idx) => {
+      const code = (stdMappings[a.code]?.targetCode || '').trim();
+      if (!code || seen.has(code.toLowerCase())) return;
+      const profile = profiles.find((p) => p.id === code);
+      const info = stdMembers.find((m) => m.code === code);
+      if (!profile && !info) return;
+      seen.add(code.toLowerCase());
+      list.push({ index: idx + 1, name: profile ? memberDisplayName(profile) : (info?.name || code), info });
+    });
+    return list;
+  })();
+  const mappedAttachmentTotal = mappedExistingTargets.reduce(
+    (sum, t) => sum + (t.info?.attachmentCount ?? t.info?.attachments?.total ?? 0), 0,
+  );
 
   return (
     <div className={`settings-layout settings-mode${''}`}>
@@ -470,7 +527,7 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
                 <button className="settings-action" type="button" onClick={() => void doExportStd()}><Icon name="download" />导出</button>
               </div>
               <div className="setting-row">
-                <div><b>读取导出包</b><p>选包后列出每份来源档案的记录数，不写库；随后为每份来源档案指定目标成员。</p></div>
+                <div><b>读取导出包</b><p>选包后列出每份来源档案的记录数、现有成员当前版本与附件数，不写库；随后为每份来源档案指定目标成员。标准 ZIP 不含附件。</p></div>
                 <label className="settings-action"><Icon name="upload" />选包<input type="file" accept=".zip,application/zip" hidden onChange={(e) => void onStdFile(e)} /></label>
               </div>
               {stdArchives.length > 0 && (
@@ -523,12 +580,19 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
                     );
                   })}
                   <div className="setting-row">
-                    <div><b>导入方式</b><p>合并＝跳过已存在的重复记录；覆盖＝整表替换目标成员的数据。</p></div>
+                    <div><b>导入方式</b><p>合并＝跳过已存在的重复记录；覆盖＝整表替换目标成员的数据，并先为各现有目标生成写前历史。</p></div>
                     <select value={stdMode} onChange={(e) => setStdMode(e.target.value as 'merge' | 'replace')}>
                       <option value="merge">合并（跳过重复）</option>
                       <option value="replace">覆盖（整表替换）</option>
                     </select>
                   </div>
+                  {stdMode === 'replace' && mappedExistingTargets.length > 0 && (
+                    <p className="settings-help" role="alert" style={{ margin: '8px 0 0' }}>
+                      附件损失提醒：标准包不含附件，覆盖将清空现有目标成员的附件关联（共 {mappedAttachmentTotal} 个）：
+                      {mappedExistingTargets.map((t) => `${t.name}（${t.info ? `当前附件 ${t.info.attachmentCount} 个：报告图片/PDF ${t.info.attachments?.reports ?? 0}、饮食照片 ${t.info.attachments?.dietDays ?? 0}` : '缺少预览版本，请重新读包'}）`).join('、')}。
+                      原有报告图片、PDF 与饮食照片将无法从档案中打开，请先用 JSON 备份保留原件。
+                    </p>
+                  )}
                   <div className="form-actions" style={{ marginTop: 8 }}>
                     <button className="btn btn-secondary" type="button" disabled={stdBusy} onClick={() => void doImportStd()}>
                       <Icon name="upload" />{stdBusy ? '处理中…' : '按对应关系导入'}

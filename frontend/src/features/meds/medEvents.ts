@@ -46,6 +46,30 @@ export function isCurrentMedication(m: Pick<Medication, 'status'> | null | undef
   return !!m && normalizeMedStatus(m.status) === 'active';
 }
 
+const isoDateOnly = (value: unknown): string => {
+  const s = String(value ?? '').trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+};
+
+/** 记录为「正在服用」但起止日期矛盾时返回原因，否则返回空串。 */
+export function medStatusConflict(
+  m: Pick<Medication, 'status' | 'startDate' | 'endDate'>,
+  today: string,
+): string {
+  if (normalizeMedStatus(m.status) !== 'active') return '';
+  const todayISO = isoDateOnly(today);
+  const start = isoDateOnly(m.startDate);
+  const end = isoDateOnly(m.endDate);
+  if (start && end && end < start) return `停止日期 ${end} 早于开始日期 ${start}`;
+  if (todayISO && end && end < todayISO) {
+    return `记录为正在服用，但已填停止日期 ${end}（早于今天 ${todayISO}）`;
+  }
+  if (todayISO && start && start > todayISO) {
+    return `记录为正在服用，但开始日期 ${start} 晚于今天 ${todayISO}`;
+  }
+  return '';
+}
+
 export type MedEventKind = 'dose' | 'reaction' | 'stop' | 'start';
 
 export interface MedEvent {

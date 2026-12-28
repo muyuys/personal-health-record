@@ -8,6 +8,7 @@ import { showWriteError } from '../../lib/writeFeedback';
 import { api } from '../../api/client';
 import type { Symptom } from '../../api/types';
 import { useRevealNewForm } from './useRevealNewForm';
+import { useMemoryDraft } from './useMemoryDraft';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const uid = () => 'sy' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -17,11 +18,27 @@ const SEV: Record<string, { label: string; tone: string }> = {
   severe: { label: '重', tone: 'red' },
 };
 
+function isBlankSymptomForm(form: Symptom | null): boolean {
+  if (!form) return true;
+  if (form.id) return false;
+  return form.date === today()
+    && !form.part.trim()
+    && (form.severity || 'mild') === 'mild'
+    && !form.trigger.trim()
+    && !form.note.trim();
+}
+
 export function SymptomsSeg({ openNew = false }: { openNew?: boolean }) {
   const { data, reload } = useStore();
   const { setHead } = useHead();
   const [theme, setTheme] = useState('');
-  const [form, setForm] = useState<null | Symptom>(() => (openNew ? blankSymptom() : null));
+  const {
+    value: form,
+    setValue: setForm,
+    restored,
+    keepEditing,
+    discard,
+  } = useMemoryDraft<Symptom | null>('daily-symptoms-form', openNew ? blankSymptom() : null, isBlankSymptomForm);
   const [saving, setSaving] = useState(false);
   const formRef = useRevealNewForm<HTMLElement>(openNew);
   const all = (data?.symptoms ?? []).slice().sort((a, b) => b.date.localeCompare(a.date));
@@ -72,6 +89,17 @@ export function SymptomsSeg({ openNew = false }: { openNew?: boolean }) {
 
   return (
     <div className="stack">
+      {restored && (
+        <div className="notice notice--info" role="status">
+          <div>
+            <p style={{ margin: 0 }}><b>已恢复上次未保存的症状草稿</b>（仅保存在本页内存，按当前成员隔离，不写入本地存储；保存或放弃后清除）</p>
+            <div className="form-actions" style={{ marginTop: 8 }}>
+              <button className="btn btn-primary btn-mini" type="button" onClick={keepEditing}>继续编辑</button>
+              <button className="btn btn-secondary btn-mini" type="button" onClick={() => { discard(); setForm(null); }}>放弃草稿</button>
+            </div>
+          </div>
+        </div>
+      )}
       {all.length === 0 ? (
         <section className="card">
           <div className="card-head"><h2>还没有症状记录</h2><span className="link">0 条</span></div>

@@ -13,6 +13,7 @@ import {
   todayStr,
   type QuickSeg,
 } from './QuickShared';
+import { useMemoryDraft } from './useMemoryDraft';
 
 interface Draft {
   kg: string;
@@ -53,6 +54,35 @@ const blankDraft = (): Draft => ({
   trigger: '',
   note: '',
 });
+
+interface QuickFormState {
+  kind: QuickSeg;
+  startDate: string;
+  days: number;
+  cursor: number;
+  confirmedKey: string | null;
+  draft: Draft;
+}
+
+const initialQuickForm = (): QuickFormState => ({
+  kind: 'vitals',
+  startDate: todayStr(),
+  days: 1,
+  cursor: 0,
+  confirmedKey: null,
+  draft: blankDraft(),
+});
+
+const isBlankQuickForm = (state: QuickFormState): boolean => {
+  const base = blankDraft();
+  const fields = Object.keys(base) as (keyof Draft)[];
+  return state.kind === 'vitals'
+    && state.days === 1
+    && state.cursor === 0
+    && state.confirmedKey === null
+    && state.startDate === todayStr()
+    && fields.every((k) => state.draft[k] === base[k]);
+};
 
 let quickSeq = 0;
 function quickId(prefix: string): string {
@@ -97,12 +127,15 @@ function existingCount(data: Snapshot | null, kind: QuickSeg, date: string): num
 
 export function QuickEntry({ onClose }: { onClose?: () => void }) {
   const { data, reload } = useStore();
-  const [kind, setKind] = useState<QuickSeg>('vitals');
-  const [startDate, setStartDate] = useState<string>(() => todayStr());
-  const [days, setDays] = useState(1);
-  const [cursor, setCursor] = useState(0);
-  const [confirmedKey, setConfirmedKey] = useState<string | null>(null);
-  const [draft, setDraft] = useState<Draft>(blankDraft);
+  const {
+    value: formState,
+    setValue: setFormState,
+    restored,
+    keepEditing,
+    discard,
+    clear,
+  } = useMemoryDraft<QuickFormState>('daily-quick-entry', initialQuickForm(), isBlankQuickForm);
+  const { kind, startDate, days, cursor, confirmedKey, draft } = formState;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
@@ -115,19 +148,17 @@ export function QuickEntry({ onClose }: { onClose?: () => void }) {
   const label = QUICK_META[kind].label;
   const sameDayCount = existingCount(data, kind, currentDate);
 
-  const setField = (key: keyof Draft, value: string) => setDraft((prev) => ({ ...prev, [key]: value }));
+  const setField = (key: keyof Draft, value: string) =>
+    setFormState((prev) => ({ ...prev, draft: { ...prev.draft, [key]: value } }));
 
   const changeKind = (next: QuickSeg) => {
-    setKind(next);
-    setCursor(0);
+    setFormState((prev) => ({ ...prev, kind: next, cursor: 0 }));
     setError(null);
     setStatus(null);
   };
 
   const changeStartDate = (value: string) => {
-    setStartDate(value);
-    setCursor(0);
-    setConfirmedKey(null);
+    setFormState((prev) => ({ ...prev, startDate: value, cursor: 0, confirmedKey: null }));
     setError(null);
     setStatus(null);
   };
@@ -135,9 +166,13 @@ export function QuickEntry({ onClose }: { onClose?: () => void }) {
   const changeDays = (value: string) => {
     const n = Number(value);
     const next = Number.isFinite(n) && n >= 1 ? Math.min(31, Math.floor(n)) : 1;
-    setDays(next);
-    setCursor(0);
-    setConfirmedKey(null);
+    setFormState((prev) => ({ ...prev, days: next, cursor: 0, confirmedKey: null }));
+    setError(null);
+    setStatus(null);
+  };
+
+  const discardDraft = () => {
+    discard();
     setError(null);
     setStatus(null);
   };
@@ -229,27 +264,27 @@ export function QuickEntry({ onClose }: { onClose?: () => void }) {
       }
 
       await reload();
-      setDraft((prev) => ({
+      const nextDraft: Draft = {
         ...blankDraft(),
-        weightTag: prev.weightTag,
-        glucoseTag: prev.glucoseTag,
-        severity: prev.severity,
-      }));
+        weightTag: draft.weightTag,
+        glucoseTag: draft.glucoseTag,
+        severity: draft.severity,
+      };
 
       if (dates.length > 1 && safeCursor < dates.length - 1) {
         const nextDate = dates[safeCursor + 1];
-        setCursor(safeCursor + 1);
+        setFormState((prev) => ({ ...prev, draft: nextDraft, cursor: safeCursor + 1 }));
         setStatus(`已保存 ${date} 的${label}；下一条日期：${nextDate}。`);
       } else if (dates.length > 1) {
         const nextDate = addDays(dates[dates.length - 1], 1);
-        setStartDate(nextDate);
-        setDays(1);
-        setCursor(0);
-        setConfirmedKey(null);
+        setFormState((prev) => ({ ...prev, draft: nextDraft, startDate: nextDate, days: 1, cursor: 0, confirmedKey: null }));
         setStatus(`已保存 ${date} 的${label}；已切换到下一天 ${nextDate}，请确认日期后继续。`);
       } else {
+        setFormState((prev) => ({ ...prev, draft: nextDraft }));
         setStatus(`已保存 ${date} 的${label}；可继续在同一天快速追加下一条，原记录会保留。`);
       }
+      // 保存成功即清除内存草稿；之后若继续录入会重新生成新草稿
+      clear();
     } catch (err) {
       showWriteError(err);
       setError('保存失败：' + (err instanceof Error ? err.message : String(err)) + '；当前输入已保留。');
@@ -264,6 +299,18 @@ export function QuickEntry({ onClose }: { onClose?: () => void }) {
         <h2>连续录入 / 指定日期补录</h2>
         <span className="link">当前：{currentDate} · {label}</span>
       </div>
+
+      {restored && (
+        <div className="notice notice--info" role="status" style={{ margin: '0 0 10px' }}>
+          <div>
+            <p style={{ margin: 0 }}><b>已恢复上次未保存的草稿</b>（仅保存在本页内存，按当前成员隔离，不写入本地存储；保存或放弃后清除）</p>
+            <div className="form-actions" style={{ marginTop: 8 }}>
+              <button className="btn btn-primary btn-mini" type="button" onClick={keepEditing}>继续编辑</button>
+              <button className="btn btn-secondary btn-mini" type="button" onClick={discardDraft}>放弃草稿</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="form-grid">
         <label className="field">
@@ -307,7 +354,7 @@ export function QuickEntry({ onClose }: { onClose?: () => void }) {
           checked={confirmed}
           disabled={dates.length === 0}
           onChange={(e) => {
-            setConfirmedKey(e.target.checked ? planKey : null);
+            setFormState((prev) => ({ ...prev, confirmedKey: e.target.checked ? planKey : null }));
             setError(null);
           }}
         />

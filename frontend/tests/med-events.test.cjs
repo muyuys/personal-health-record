@@ -17,11 +17,13 @@ const {
   createMedEvent,
   isCurrentMedication,
   medEventsFor,
+  medStatusConflict,
   medStatusLabel,
   normalizeMedEvents,
   normalizeMedStatus,
   removeMedEvent,
 } = require('../src/features/meds/medEvents.ts');
+const { visitDisplayLabels } = require('../src/features/meds/medVisit.ts');
 const { medicalStream, recordCounts } = require('../src/features/records/recordsEvents.ts');
 
 test('四种用药状态明确区分，历史处方与空白都不视为当前用药', () => {
@@ -84,6 +86,41 @@ test('追加与删除事件返回新数组，并按当前快照隔离其他成�
   assert.deepEqual(removed.map((event) => event.id), ['m2']);
   const isolated = removeMedEvent(snapshot, 'med-b', 'old');
   assert.deepEqual(isolated.map((event) => event.id), ['old']);
+});
+
+test('same-day visits are distinguishable by hospital, department, known time or fallback summary/id', () => {
+  const labels = visitDisplayLabels([
+    { id: 'v-a', date: '2026-12-26', visitType: '门诊', hospital: '示例甲医院', department: '内科', time: '09:20' },
+    { id: 'v-b', date: '2026-12-26', visitType: '门诊', hospital: '示例乙医院', department: '骨科' },
+    { id: 'v-c', date: '2026-12-27', visitType: '门诊', hospital: '', department: '', chief: '复诊看结果' },
+    { id: 'visit-abcd1234', date: '2026-12-28', visitType: '门诊' },
+  ]);
+  assert.match(labels.get('v-a'), /示例甲医院/);
+  assert.match(labels.get('v-a'), /内科/);
+  assert.match(labels.get('v-a'), /09:20/);
+  assert.match(labels.get('v-a'), /同日第 1\/2 条/);
+  assert.match(labels.get('v-b'), /示例乙医院/);
+  assert.match(labels.get('v-b'), /骨科/);
+  assert.match(labels.get('v-b'), /同日第 2\/2 条/);
+  assert.notEqual(labels.get('v-a'), labels.get('v-b'));
+  assert.match(labels.get('v-c'), /复诊看结果/);
+  assert.match(labels.get('visit-abcd1234'), /1234/);
+});
+
+test('active medication with a past stop date or inverted dates reports a contradiction', () => {
+  assert.equal(medStatusConflict({ status: 'active', startDate: '2026-12-01', endDate: '' }, '2026-12-28'), '');
+  assert.match(
+    medStatusConflict({ status: 'active', startDate: '2026-12-01', endDate: '2026-12-15' }, '2026-12-28'),
+    /早于今天 2026-12-28/,
+  );
+  assert.match(
+    medStatusConflict({ status: 'active', startDate: '2026-12-20', endDate: '2026-12-15' }, '2026-12-28'),
+    /早于开始日期/,
+  );
+  assert.equal(
+    medStatusConflict({ status: 'stopped', startDate: '2026-12-01', endDate: '2026-12-15' }, '2026-12-28'),
+    '',
+  );
 });
 
 test('时间线保留药品条目并显示新的状态分类，不把历史处方当作在服', () => {
