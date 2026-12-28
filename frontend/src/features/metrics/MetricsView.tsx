@@ -18,6 +18,9 @@ import {
   unambiguousDailySeries,
 } from '../../lib/measurementOrder';
 import type { WindowMetricGroup, WindowMetricsRecord } from '../../lib/globals.d';
+import { CompareMedEvents } from './CompareMedEvents';
+import { CompareOutlierPanel, CompareRangePanel } from './CompareRange';
+import { ComparePanel } from './ComparePanel';
 
 const PAGE = 20;
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -473,6 +476,9 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
           })()}
         </p>
 
+        <CompareMedEvents data={data} from={from} to={to} records={records} />
+        <CompareOutlierPanel records={records} kind={selected.kind} unit={selected.unit} label={selected.label} />
+
         <div className="metric-history-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginTop: 16 }}>
           <h3 style={{ margin: 0, fontSize: 'var(--fs-h2)' }}>逐次记录</h3>
           <span className="hint">{records.length} 条 · {stats?.days ?? 0} 个记录日</span>
@@ -514,6 +520,15 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
             <button className="btn" type="button" disabled={curPage === totalPages} onClick={() => setPage((p) => p + 1)}>下一页</button>
           </div>
         )}
+        <CompareRangePanel
+          records={records}
+          kind={selected.kind}
+          unit={selected.unit}
+          from={from}
+          to={to}
+          label={selected.label}
+        />
+        <ComparePanel groups={groups} activeKey={selected.key} from={from} to={to} />
       </section>
     </div>
   );

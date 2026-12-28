@@ -12,6 +12,7 @@ import { api } from '../../api/client';
 import { getWorkspace, getCapabilities } from '../../api/runtime';
 import { ARCHIVE } from '../../lib/archive';
 import type { Weight, SleepLog } from '../../api/types';
+import { PreferencesPanel } from './PreferencesPanel';
 
 // 可编辑基础资料字段（对齐旧 PROFILE_EDITABLE_KEYS）
 const EDITABLE = ['姓名／称呼', '出生日期', '生理性别（能量估算用）', '身高', '日常活动', '睡眠与作息', '吸烟／饮酒', '饮食习惯、外卖频率'];
@@ -527,6 +528,8 @@ export function MeView({ go }: { go: (to: string) => void }) {
           <p className="hint">未记录的项目不会被自动补全，也不从文件名推测。修改会直接保存在本机档案库，随时可以补充。</p>
         </section>
       </div>
+
+      <PreferencesPanel memberLabel={memberLabel} />
 
       <section className="card">
         <div className="card-head"><h2>过敏 · 家族史 · 手术住院</h2><span className="link">就医与急救必读</span></div>

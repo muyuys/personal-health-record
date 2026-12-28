@@ -2,16 +2,26 @@
 // 外层四段（体重与饮食 / 血压等体征 / 症状 / 睡眠）用有轨道的 .segmented；
 // 体重与饮食段内层「体重 / 饮食 / 复盘」用无轨道 .filter-chip。两层层级必须能分开（027 §6.1）。
 // 首次进入（无 seg 深链且无历史分段）先给常用测量入口，选择后直达对应新建表单，不默认落到减重。
+// Task040：接入成员快捷偏好，提供连续录入与指定日期补录，最近分段按工作区与成员隔离。
 import { useEffect, useState } from 'react';
 import { Icon } from '../../components/icons';
 import { useHead } from '../../components/head';
 import { useRoute } from '../../store/useRoute';
+import { useStore } from '../../store/useStore';
 import { WeightSeg } from './WeightSeg';
 import { VitalsSeg } from './VitalsSeg';
 import { SymptomsSeg } from './SymptomsSeg';
 import { SleepSeg } from './SleepSeg';
-
-const LS_DAILY_SEG = 'personal-health-daily-seg-v1';
+import { QuickMeasures } from './QuickMeasures';
+import { QuickPreferences } from './QuickPreferences';
+import { QuickEntry } from './QuickEntry';
+import {
+  DEFAULT_QUICK,
+  dailySegStorageKey,
+  readQuickPrefs,
+  snapshotOrganizer,
+  type QuickSeg,
+} from './QuickShared';
 
 const DAILY_SEG_META = [
   { k: 'body', label: '体重与饮食' },
@@ -26,17 +36,9 @@ function parseOuterSeg(raw: string | undefined | null): OuterSeg | null {
   return null;
 }
 
-// 首次进入的常用测量入口：点选后进入对应分段并直接打开新建表单
-const FIRST_RUN_MEASURES: { k: OuterSeg; label: string; hint: string }[] = [
-  { k: 'body', label: '体重', hint: '记录一次体重' },
-  { k: 'vitals', label: '血压等体征', hint: '血压 / 心率 / 体温 / 血氧 / 血糖' },
-  { k: 'symptoms', label: '症状', hint: '记录今天的不适' },
-  { k: 'sleep', label: '睡眠', hint: '手动记一条睡眠' },
-];
-
 function readSavedSeg(): OuterSeg | null {
   try {
-    return parseOuterSeg(localStorage.getItem(LS_DAILY_SEG));
+    return parseOuterSeg(localStorage.getItem(dailySegStorageKey()));
   } catch {
     /* 隐私模式 */
     return null;
@@ -46,11 +48,15 @@ function readSavedSeg(): OuterSeg | null {
 export function DailyView() {
   const { route } = useRoute();
   const { setHead } = useHead();
+  const { data, reload } = useStore();
   const urlSeg = parseOuterSeg(route.query.seg) ?? parseOuterSeg(route.param);
   const [seg, setSeg] = useState<OuterSeg>(() => urlSeg ?? readSavedSeg() ?? 'body');
   const [firstRun, setFirstRun] = useState<boolean>(() => !urlSeg && readSavedSeg() === null);
   // 仅记录「由首次入口触发、需自动打开新建表单」的分段；普通切分段或路由变化时清空
   const [autoNew, setAutoNew] = useState<OuterSeg | null>(null);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const quick = readQuickPrefs(snapshotOrganizer(data)) ?? DEFAULT_QUICK;
 
   // 首次进入时设置总标题，避免沿用上一页标题；进入具体分段后由子段接管
   useEffect(() => {
@@ -72,7 +78,7 @@ export function DailyView() {
     setFirstRun(false);
     setAutoNew(null);
     try {
-      localStorage.setItem(LS_DAILY_SEG, next);
+      localStorage.setItem(dailySegStorageKey(), next);
     } catch {
       /* ignore */
     }
@@ -83,7 +89,7 @@ export function DailyView() {
     setAutoNew(openNew ? s : null);
     setSeg(s);
     try {
-      localStorage.setItem(LS_DAILY_SEG, s);
+      localStorage.setItem(dailySegStorageKey(), s);
     } catch {
       /* ignore */
     }
@@ -95,6 +101,12 @@ export function DailyView() {
         /* ignore */
       }
     }
+  };
+
+  const pickQuick = (k: QuickSeg) => {
+    setQuickOpen(false);
+    setPrefsOpen(false);
+    changeSeg(k, true);
   };
 
   return (
@@ -118,26 +130,41 @@ export function DailyView() {
       {firstRun ? (
         <section className="card">
           <div className="card-head"><h2>今天记录什么？</h2><span className="link">常用测量</span></div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 12 }}>
-            {FIRST_RUN_MEASURES.map((item) => (
-              <button
-                key={item.k}
-                type="button"
-                className="btn btn-secondary"
-                style={{ justifyContent: 'flex-start', textAlign: 'left', whiteSpace: 'normal', height: 'auto', padding: '12px 14px' }}
-                onClick={() => changeSeg(item.k, true)}
-              >
-                <Icon name="plus" />
-                <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}>
-                  <b>{item.label}</b>
-                  <small style={{ color: 'var(--ink-4)', fontWeight: 400 }}>{item.hint}</small>
-                </span>
-              </button>
-            ))}
-          </div>
+          <QuickMeasures quick={quick} onPick={pickQuick} />
           <p className="hint" style={{ marginTop: 12 }}>选择后直接打开对应新建表单；下次进入会回到最近使用的分段，也可以从上方分段随时切换。</p>
         </section>
       ) : (
+        <section className="card">
+          <div className="card-head"><h2>快捷测量</h2><span className="link">按成员偏好排序</span></div>
+          <QuickMeasures quick={quick} onPick={pickQuick} />
+        </section>
+      )}
+      <div className="form-actions" style={{ marginTop: 0 }}>
+        <button
+          className={'btn ' + (quickOpen ? 'btn-primary' : 'btn-secondary')}
+          type="button"
+          onClick={() => setQuickOpen((v) => !v)}
+        >
+          {quickOpen ? '收起连续录入' : '连续录入 / 指定日期补录'}
+        </button>
+        <button
+          className={'btn ' + (prefsOpen ? 'btn-primary' : '')}
+          type="button"
+          onClick={() => setPrefsOpen((v) => !v)}
+        >
+          {prefsOpen ? '收起快捷偏好' : '设置快捷测量'}
+        </button>
+      </div>
+      {prefsOpen && (
+        <QuickPreferences
+          data={data}
+          current={quick}
+          reload={reload}
+          onClose={() => setPrefsOpen(false)}
+        />
+      )}
+      {quickOpen && <QuickEntry onClose={() => setQuickOpen(false)} />}
+      {!firstRun && (
         <>
           {seg === 'body' && <WeightSeg openNew={autoNew === 'body'} />}
           {seg === 'vitals' && <VitalsSeg openNew={autoNew === 'vitals'} />}
