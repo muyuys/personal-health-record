@@ -1,5 +1,5 @@
 // 首页：复刻旧前端 renderHome（js/app.views.records.js:325）。
-// 结构：危急过敏横幅 → 三张快捷卡 → 接下来要做（todo 行）→ 最近记录（RecCard 紧凑）。
+// 结构：危急过敏横幅 → 快捷记录与入口 → 接下来要做（todo 行）→ 最近记录（RecCard 紧凑）。
 import { useEffect, useRef } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
@@ -7,15 +7,17 @@ import { useArchiveIdentity } from '../../components/ArchiveIdentity';
 import { useStore } from '../../store/useStore';
 import { showWriteError } from '../../lib/writeFeedback';
 import { RecCard } from '../records/RecCard';
-import { homeRecent, type RecEvent } from '../records/recordsEvents';
+import { homeRecent, isISODate, type RecEvent } from '../records/recordsEvents';
 import { TodoRow } from '../common/TodoRow';
 import { useRecordPickerModal } from '../common/RecordPickerModal';
 import { useGlobalSearchModal } from '../common/GlobalSearchModal';
 import { useReportModal } from '../reports/ReportModal';
 import { useMedModal } from '../meds/MedModal';
-import { nextUpTodos, openTodos, overdueCount } from '../../lib/todos';
+import { useImportModal } from '../metrics/ImportModal';
+import { nextUpTodos, overdueCount } from '../../lib/todos';
 import { api } from '../../api/client';
 import type { Allergy } from '../../api/types';
+import './Home.css';
 
 export function HomeView({ go }: { go: (to: string) => void }) {
   const { setHead } = useHead();
@@ -23,6 +25,7 @@ export function HomeView({ go }: { go: (to: string) => void }) {
   const archiveIdentity = useArchiveIdentity();
   const openReport = useReportModal();
   const openMed = useMedModal();
+  const importModal = useImportModal();
   const openRecordPicker = useRecordPickerModal(go, () => void reload());
   const openSearch = useGlobalSearchModal(go);
 
@@ -34,24 +37,28 @@ export function HomeView({ go }: { go: (to: string) => void }) {
   const lastDate = data
     ? [
         data.visits,
+        data.reports,
         data.labs,
         data.vitals,
         data.symptoms,
         data.sleepLogs,
         data.weights,
+        data.medications,
       ]
         .flat()
-        .map((x: any) => x?.date)
-        .filter(Boolean)
+        .map((x: any) => x?.date || x?.startDate)
+        .filter(isISODate)
         .sort()
-        .pop()
+        .pop() || null
     : null;
 
   useEffect(() => {
     setHead({
       eyebrow: `当前档案 · ${archiveIdentity.label}`,
       title: '健康档案',
-      sub: lastDate ? `最近更新 ${lastDate}　·　数据存在本机，随时可以补` : '从第一次记录开始',
+      sub: lastDate
+        ? '按日期整理就诊、报告、检验和日常记录，随时可以补记'
+        : '从第一次记录开始，随时可以补记',
       actions: (
         <>
           <button
@@ -92,7 +99,6 @@ export function HomeView({ go }: { go: (to: string) => void }) {
   const critical: Allergy[] = data.allergies.filter((a) => a.severity === 'critical');
   const tasks = nextUpTodos(data, 3);
   const recent = homeRecent(data, 3);
-  const openCount = openTodos(data).length;
   const overdue = overdueCount(data);
 
   const toggleTodo = async (id: string) => {
@@ -167,74 +173,117 @@ export function HomeView({ go }: { go: (to: string) => void }) {
         </section>
       )}
 
-      <section className="grid-quick home-shortcuts" aria-label="快捷记录">
-        <button className="quick-card quick-card--accent" type="button" onClick={() => go('new-visit')}>
-          <span className="qc-icon"><Icon name="plus" /></span>
-          <span className="qc-body">
-            <span className="qc-title">记一次就诊</span>
-            <span className="qc-desc">日期 + 一段记录</span>
-          </span>
-        </button>
-        <button
-          className="quick-card"
-          type="button"
-          onClick={() => openReport({ mode: 'edit', onSaved: () => void reload() })}
-        >
-          <span className="qc-icon"><Icon name="file" /></span>
-          <span className="qc-body">
-            <span className="qc-title">存一份报告</span>
-            <span className="qc-desc">先保存原件</span>
-          </span>
-        </button>
-        <button className="quick-card" type="button" onClick={() => go('daily')}>
-          <span className="qc-icon"><Icon name="pulse" /></span>
-          <span className="qc-body">
-            <span className="qc-title">记日常数据</span>
-            <span className="qc-desc">体重、血压、症状、睡眠</span>
-          </span>
-        </button>
+      <section className="home-actions" aria-label="快捷记录与入口">
+        <div className="grid-quick home-shortcuts" aria-label="快捷记录">
+          <button className="quick-card quick-card--accent" type="button" onClick={() => go('new-visit')}>
+            <span className="qc-icon"><Icon name="plus" /></span>
+            <span className="qc-body">
+              <span className="qc-title">记一次就诊</span>
+              <span className="qc-desc">日期 + 一段记录</span>
+            </span>
+          </button>
+          <button
+            className="quick-card"
+            type="button"
+            onClick={() => openReport({ mode: 'edit', onSaved: () => void reload() })}
+          >
+            <span className="qc-icon"><Icon name="file" /></span>
+            <span className="qc-body">
+              <span className="qc-title">存一份报告</span>
+              <span className="qc-desc">原件或提取检验</span>
+            </span>
+          </button>
+          <button className="quick-card" type="button" onClick={() => go('daily')}>
+            <span className="qc-icon"><Icon name="pulse" /></span>
+            <span className="qc-body">
+              <span className="qc-title">记日常数据</span>
+              <span className="qc-desc">体重、血压、症状、睡眠</span>
+            </span>
+          </button>
+        </div>
+        <div className="home-entry-bar" aria-label="更多入口">
+          <button className="home-entry" type="button" onClick={() => go('metrics')}>
+            <span className="home-entry-icon"><Icon name="trend" /></span>
+            <span className="home-entry-body">
+              <span className="home-entry-title">查指标</span>
+              <span className="home-entry-desc">检验与趋势</span>
+            </span>
+          </button>
+          <button className="home-entry" type="button" onClick={() => importModal({ mode: 'text' })}>
+            <span className="home-entry-icon"><Icon name="plus" /></span>
+            <span className="home-entry-body">
+              <span className="home-entry-title">录入检验</span>
+              <span className="home-entry-desc">补录检验结果</span>
+            </span>
+          </button>
+          <button className="home-entry only-desktop" type="button" onClick={() => go('themes')}>
+            <span className="home-entry-icon"><Icon name="check" /></span>
+            <span className="home-entry-body">
+              <span className="home-entry-title">健康主题</span>
+              <span className="home-entry-desc">按主题查看</span>
+            </span>
+          </button>
+        </div>
       </section>
 
-      {tasks.length > 0 && (
-        <section className="home-next">
-          <div className="section-head" style={{ marginTop: 0 }}>
-            <h2>接下来要做</h2>
-            <button className="btn-plain" type="button" onClick={() => go('todos')}>
-              全部 {openCount} 项
-              {overdue > 0 && <span className="rdot" role="img" aria-label={`其中 ${overdue} 项已过期`} />}
-              {' →'}
-            </button>
+      <section className="home-next" aria-labelledby="home-next-title">
+        <div className="section-head home-sec-head">
+          <div className="home-sec-title">
+            <h2 id="home-next-title">接下来要做</h2>
+            {overdue > 0 && (
+              <p className="home-sec-sub is-overdue">有 {overdue} 项已过期</p>
+            )}
           </div>
-          <div className="card" style={{ padding: 'var(--sp-2) var(--sp-4)' }}>
-            {tasks.map((t) => (
+          <button className="btn-plain" type="button" onClick={() => go('todos')}>
+            查看全部 →
+          </button>
+        </div>
+        <div className="card home-next-card">
+          {tasks.length > 0 ? (
+            tasks.map((t) => (
               <TodoRow key={t.id} todo={t} done={!!data.done[t.id]} onToggle={toggleTodo} />
-            ))}
-          </div>
-        </section>
-      )}
+            ))
+          ) : (
+            <div className="home-next-empty">
+              <Icon name="todo" className="home-next-empty-icon" />
+              <p>目前没有待处理的事项。新增复诊安排后，会优先显示在这里。</p>
+            </div>
+          )}
+        </div>
+      </section>
 
-      <section className="home-recent">
-        <div className="section-head" style={{ marginTop: 0 }}>
-          <h2>最近记录</h2>
+      <section className="home-recent" aria-labelledby="home-recent-title">
+        <div className="section-head home-sec-head">
+          <div className="home-sec-title">
+            <h2 id="home-recent-title">最近记录</h2>
+            <p className="home-last-date">
+              <span>最近有记录</span>
+              {lastDate ? (
+                <time dateTime={lastDate}>{lastDate}</time>
+              ) : (
+                <span className="home-last-date-none">暂无日期</span>
+              )}
+            </p>
+          </div>
           <button className="btn-plain" type="button" onClick={() => go('records')}>
             查看全部 →
           </button>
         </div>
         {recent.length ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' }}>
+          <div className="home-recent-list">
             {recent.map((e) => (
               <RecCard key={e.kind + ':' + (e.id || e.date + e.title)} ev={e} onOpen={openEvent} compact />
             ))}
           </div>
         ) : (
-          <div className="empty-state">
+          <div className="empty-state home-empty">
             <div className="es-icon"><Icon name="file" /></div>
             <p className="es-title">还没有记录</p>
-            <p className="es-desc">看完门诊记一句就够了，报告可以先存原件，其余以后可以补。</p>
-            <div className="es-actions" style={{ justifyContent: 'center' }}>
-              <button className="btn btn-primary" type="button" onClick={() => go('new-visit')}>
+            <p className="es-desc">从上方「记一次就诊」或「存一份报告」开始。</p>
+            <div className="es-actions">
+              <button className="btn btn-secondary" type="button" onClick={() => importModal({ mode: 'text' })}>
                 <Icon name="plus" />
-                记一次就诊
+                录入检验
               </button>
             </div>
           </div>

@@ -1,0 +1,231 @@
+/* Task039 导航增强：复用 styles.css / ui-refinement.css 的暖纸与深松绿 token。
+   桌面保持原有侧栏结构；移动端新增顶部身份与快捷入口，底部改为五项主目的地。 */
+
+/* ---------- 桌面侧栏：选中态与键盘焦点更清晰 ---------- */
+.rail .brand:focus-visible,
+.rail .rail-toggle:focus-visible,
+.rail .nav-item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.rail .nav-item.active {
+  box-shadow: inset 3px 0 0 var(--pine-500);
+}
+.rail .nav-item[aria-expanded='true'] {
+  background: var(--bg-hover);
+}
+.rail .nav-item.active[aria-expanded='true'] {
+  background: var(--bg-selected);
+}
+
+/* 移动端顶部快捷入口默认隐藏，仅在侧栏隐藏的窄屏出现 */
+.mbar {
+  display: none;
+}
+
+@media (max-width: 959px) {
+  html {
+    scroll-padding-top: calc(60px + env(safe-area-inset-top));
+  }
+
+  /* ---------- 移动端顶部条：品牌与当前档案 + 健康主题 / AI 问答 / 设置 ---------- */
+  .app .mbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 52px;
+    padding: 4px 12px;
+    padding-top: calc(4px + env(safe-area-inset-top));
+    background: var(--bg-card);
+    border-bottom: 1px solid var(--line);
+  }
+  .mbar .mbar-brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 44px;
+    border-radius: var(--r-md);
+    color: inherit;
+    text-decoration: none;
+  }
+  .mbar .mbar-brand:hover {
+    text-decoration: none;
+  }
+  .mbar .brand-mark {
+    width: 26px;
+    height: 26px;
+    flex: 0 0 26px;
+  }
+  .mbar .mbar-t {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.2;
+  }
+  .mbar .mbar-t b {
+    font: 600 14px/1.3 var(--font-sans);
+    color: var(--ink-1);
+    white-space: nowrap;
+  }
+  .mbar .mbar-t > span {
+    max-width: 78px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--ink-4);
+  }
+  .mbar .mbar-t > span:empty {
+    display: none;
+  }
+  .mbar .mbar-links {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: 0 0 auto;
+  }
+  .mbar .mbar-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 0 8px;
+    border-radius: var(--r-md);
+    font: 500 13px/1 var(--font-sans);
+    color: var(--ink-3);
+    white-space: nowrap;
+    transition: background 0.15s ease, color 0.15s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .mbar .mbar-link:hover {
+    background: var(--bg-hover);
+    color: var(--ink-1);
+  }
+  .mbar .mbar-link.is-on {
+    background: var(--pine-100);
+    color: var(--pine-700);
+    font-weight: 600;
+  }
+  .mbar .mbar-brand:focus-visible,
+  .mbar .mbar-link:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+  }
+
+  /* ---------- 移动端底部 5-Tab：图标胶囊选中态，390px 内完整显示四字标签 ---------- */
+  .app .tabbar {
+    padding-left: max(4px, env(safe-area-inset-left));
+    padding-right: max(4px, env(safe-area-inset-right));
+  }
+  .tabbar .tab {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: var(--tabbar-h);
+    padding: 4px 2px 3px;
+    gap: 3px;
+    font-size: 12px;
+    line-height: 1.25;
+    font-weight: 500;
+    color: var(--ink-4);
+    white-space: nowrap;
+    transition: color 0.15s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .tabbar .tab > .ico {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 48px;
+    height: 26px;
+    border-radius: 999px;
+    transition: background 0.15s ease;
+  }
+  .tabbar .tab svg {
+    width: 20px;
+    height: 20px;
+    color: var(--ink-4);
+    transition: color 0.15s ease;
+  }
+  .tabbar .tab > span:not(.ico) {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tabbar .tab:active > .ico {
+    background: var(--bg-selected);
+  }
+  .tabbar .tab[aria-expanded='true'] > .ico {
+    background: var(--bg-selected);
+  }
+  .tabbar .tab.on,
+  .tabbar .tab.active {
+    color: var(--pine-700);
+    font-weight: 600;
+  }
+  .tabbar .tab.on > .ico,
+  .tabbar .tab.active > .ico {
+    background: var(--pine-100);
+  }
+  .tabbar .tab.on svg,
+  .tabbar .tab.active svg {
+    color: var(--pine-700);
+  }
+  .tabbar .tab.on[aria-expanded='true'] > .ico {
+    background: var(--pine-100);
+  }
+  .tabbar .tab:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -3px;
+    border-radius: var(--r-lg);
+  }
+}
+
+@media (max-width: 959px) and (hover: hover) {
+  .tabbar .tab:hover {
+    color: var(--ink-1);
+  }
+  .tabbar .tab:hover > .ico {
+    background: var(--bg-hover);
+  }
+  .tabbar .tab:hover svg {
+    color: var(--ink-3);
+  }
+  .tabbar .tab.on:hover {
+    color: var(--pine-700);
+  }
+  .tabbar .tab.on:hover > .ico {
+    background: var(--pine-100);
+  }
+  .tabbar .tab.on:hover svg {
+    color: var(--pine-700);
+  }
+}
+
+/* 极窄屏进一步收紧顶部条，保证 5 项与快捷入口都不换行、不产生横滚 */
+@media (max-width: 359px) {
+  .app .mbar {
+    gap: 4px;
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  .mbar .mbar-t b {
+    font-size: 13px;
+  }
+  .mbar .mbar-t > span {
+    max-width: 54px;
+  }
+  .mbar .mbar-link {
+    padding: 0 6px;
+    font-size: 12px;
+  }
+}

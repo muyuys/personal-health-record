@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import './Navigation.css';
 import { Icon } from './icons';
 import { useHead } from './head';
 import { getActiveProfile } from '../api/profile';
@@ -27,14 +28,17 @@ const NAV = [
   { id: 'me', label: '我的', icon: 'user', bottom: true },
 ];
 
-// 移动端底部 5-Tab 导航（对齐 027 §2.1）
+// 移动端底部 5-Tab 导航：首页 / 就医记录 / 指标趋势 / 日常健康 / 我的
 const TABBAR = [
   { id: 'home', label: '首页', icon: 'home' },
-  { id: 'records', label: '就医', icon: 'file' },
-  { id: 'daily', label: '日常', icon: 'heart' },
-  { id: 'themes', label: '主题', icon: 'check' },
+  { id: 'records', label: '就医记录', icon: 'file' },
+  { id: 'metrics', label: '指标趋势', icon: 'trend' },
+  { id: 'daily', label: '日常健康', icon: 'heart' },
   { id: 'me', label: '我的', icon: 'user' },
 ];
+
+// 移动端顶部快捷入口：健康主题、AI 问答（按能力显示）、设置
+const QUICK_IDS = ['themes', 'assistant', 'settings'];
 
 const RAIL_COLLAPSED_KEY = 'ph-rail-collapsed-v1';
 
@@ -71,9 +75,15 @@ export function Shell({ route, go, children }: { route: Route; go: (to: string) 
   const [collapsed, setCollapsed] = useState<boolean>(readRailCollapsed);
   const archiveIdentity = useArchiveIdentity();
   const [menuOpen, setMenuOpen] = useState(false);
-  const meBtnRef = useRef<HTMLButtonElement>(null);
+  // 菜单锚点取实际点击的入口（桌面侧栏或移动 Tab），避免窄屏仍指向隐藏的侧栏按钮
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const active = activeNav(route.name);
   const prevTaskHashRef = useRef('');
+
+  // 路由变化后收起档案菜单，避免停留在旧页面位置
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [route.raw]);
 
   useEffect(() => {
     try {
@@ -121,23 +131,26 @@ export function Shell({ route, go, children }: { route: Route; go: (to: string) 
     return () => { document.body.classList.remove('settings-mode'); };
   }, [route.name]);
 
-  const mainNav = NAV.filter((n) => !n.bottom && (n.id !== 'assistant' || getCapabilities().ai));
+  const aiOn = getCapabilities().ai;
+  const mainNav = NAV.filter((n) => !n.bottom && (n.id !== 'assistant' || aiOn));
   const bottomNav = NAV.filter((n) => n.bottom);
+  const quickNav = NAV.filter((n) => QUICK_IDS.includes(n.id) && (n.id !== 'assistant' || aiOn));
 
   const navBtn = (n: (typeof NAV)[number]) => {
     const isMe = n.id === 'me';
     return (
       <button
         key={n.id}
-        ref={isMe ? meBtnRef : undefined}
         className={'nav-item' + (active === n.id ? ' active' : '')}
         type="button"
         title={collapsed ? n.label : undefined}
+        aria-label={n.label}
         aria-current={active === n.id ? 'page' : undefined}
         aria-haspopup={isMe ? 'dialog' : undefined}
         aria-expanded={isMe ? menuOpen : undefined}
-        onClick={() => {
+        onClick={(e) => {
           if (isMe) {
+            setMenuAnchor(e.currentTarget);
             setMenuOpen((v) => !v);
           } else {
             setMenuOpen(false);
@@ -153,6 +166,37 @@ export function Shell({ route, go, children }: { route: Route; go: (to: string) 
 
   return (
     <div className="app">
+      <header className="mbar">
+        <a
+          className="mbar-brand"
+          href="#/home"
+          aria-label="回到首页"
+          onClick={(e) => { e.preventDefault(); setMenuOpen(false); go('home'); }}
+        >
+          <BrandMark />
+          <span className="mbar-t">
+            <b>健康档案</b>
+            <span title={archiveIdentity.name || undefined}>{archiveIdentity.label}</span>
+          </span>
+        </a>
+        <nav className="mbar-links" aria-label="快捷入口">
+          {quickNav.map((n) => {
+            const isOn = active === n.id;
+            return (
+              <button
+                key={n.id}
+                type="button"
+                className={'mbar-link' + (isOn ? ' is-on' : '')}
+                aria-current={isOn ? 'page' : undefined}
+                onClick={() => { setMenuOpen(false); go(n.id); }}
+              >
+                {n.label}
+              </button>
+            );
+          })}
+        </nav>
+      </header>
+
       <aside className={'rail' + (collapsed ? ' is-collapsed' : '')}>
         <div className="rail-header">
           <a
@@ -213,15 +257,23 @@ export function Shell({ route, go, children }: { route: Route; go: (to: string) 
       <nav className="tabbar" aria-label="底部导航">
         {TABBAR.map((t) => {
           const isOn = active === t.id;
+          const isMe = t.id === 'me';
           return (
             <button
               key={t.id}
               type="button"
               className={'tab' + (isOn ? ' on' : '')}
               aria-current={isOn ? 'page' : undefined}
-              onClick={() => {
-                setMenuOpen(false);
-                go(t.id);
+              aria-haspopup={isMe ? 'dialog' : undefined}
+              aria-expanded={isMe ? menuOpen : undefined}
+              onClick={(e) => {
+                if (isMe) {
+                  setMenuAnchor(e.currentTarget);
+                  setMenuOpen((v) => !v);
+                } else {
+                  setMenuOpen(false);
+                  go(t.id);
+                }
               }}
             >
               <Icon name={t.icon} />
@@ -233,7 +285,7 @@ export function Shell({ route, go, children }: { route: Route; go: (to: string) 
 
       <ProfileMenu
         open={menuOpen}
-        anchor={meBtnRef.current}
+        anchor={menuAnchor}
         onClose={() => setMenuOpen(false)}
         go={go}
       />
