@@ -4,6 +4,8 @@ import { Icon } from '../../components/icons';
 import { useModal } from '../../components/Modal';
 import { useStore } from '../../store/useStore';
 import { ARCHIVE } from '../../lib/archive';
+import { getActiveProfile } from '../../api/profile';
+import { hasUnsavedDraft } from '../../lib/leaveGuard';
 import { useReportModal } from '../reports/ReportModal';
 import { useMedModal } from '../meds/MedModal';
 import { medStatusLabel } from '../records/recordsEvents';
@@ -26,9 +28,50 @@ const ISSUES: AIssue[] = (ARCHIVE.issues ?? []) as unknown as AIssue[];
 interface Props {
   go: (to: string) => void;
   close: () => void;
+  initialKw?: string;
 }
 
 const LIMIT_PER_GROUP = 8;
+const SEARCH_MARK_KEY = 'healthSearchEntry';
+// 关键词只留在内存；history.state 仅记录随机令牌，避免敏感词持久化或跨成员恢复。
+const searchMemory = new Map<string, { kw: string; profile: string }>();
+const handledPops = new WeakSet<object>();
+let activeSearchClose: (() => void) | null = null;
+
+function newSearchToken(): string {
+  return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+function readHistoryState(): Record<string, unknown> {
+  const state = typeof window !== 'undefined' && window.history ? window.history.state : null;
+  return state && typeof state === 'object' ? { ...(state as Record<string, unknown>) } : {};
+}
+
+function markSearchEntry(token: string): void {
+  if (typeof window === 'undefined' || !window.history || typeof window.history.replaceState !== 'function') return;
+  try {
+    window.history.replaceState({ ...readHistoryState(), [SEARCH_MARK_KEY]: token }, '', window.location.href);
+  } catch {
+    // 忽略历史状态写入失败
+  }
+}
+
+function clearSearchMark(token: string): void {
+  if (typeof window === 'undefined' || !window.history || typeof window.history.replaceState !== 'function') return;
+  const state = readHistoryState();
+  if (state[SEARCH_MARK_KEY] !== token) return;
+  delete state[SEARCH_MARK_KEY];
+  try {
+    window.history.replaceState(Object.keys(state).length ? state : null, '', window.location.href);
+  } catch {
+    // 忽略历史状态写入失败
+  }
+}
+
+function readSearchMark(): string {
+  const token = readHistoryState()[SEARCH_MARK_KEY];
+  return typeof token === 'string' ? token : '';
+}
 
 function searchLabValue(l: Lab): string {
   if (typeof l.value === 'number' && Number.isFinite(l.value)) {
@@ -37,12 +80,30 @@ function searchLabValue(l: Lab): string {
   return l.qualitative || '—';
 }
 
-export function GlobalSearchModal({ go, close }: Props) {
+export function GlobalSearchModal({ go, close, initialKw }: Props) {
   const { data, reload } = useStore();
   const openReport = useReportModal();
   const openMed = useMedModal();
-  const [kw, setKw] = useState('');
+  const [kw, setKw] = useState(initialKw || '');
   const inputRef = useRef<HTMLInputElement>(null);
+  const tokenRef = useRef('');
+  if (!tokenRef.current) tokenRef.current = newSearchToken();
+  const kwRef = useRef(kw);
+  kwRef.current = kw;
+  const keepEntryRef = useRef(false);
+
+  useEffect(() => {
+    const token = tokenRef.current;
+    activeSearchClose = close;
+    searchMemory.set(token, { kw: kwRef.current, profile: getActiveProfile() });
+    markSearchEntry(token);
+    return () => {
+      if (activeSearchClose === close) activeSearchClose = null;
+      if (keepEntryRef.current) return;
+      searchMemory.delete(token);
+      clearSearchMark(token);
+    };
+  }, [close]);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -119,9 +180,14 @@ export function GlobalSearchModal({ go, close }: Props) {
     results.themes.length +
     results.labs.length;
 
+  const leavesPage = (target: string) =>
+    typeof location === 'undefined' || (location.hash || '') !== '#/' + target;
+
   const openVisitItem = (v: Visit) => {
+    const target = 'visit/' + v.id;
+    keepEntryRef.current = leavesPage(target);
     close();
-    go('visit/' + v.id);
+    go(target);
   };
 
   const openReportItem = (r: Report) => {
@@ -147,13 +213,23 @@ export function GlobalSearchModal({ go, close }: Props) {
   };
 
   const openThemeItem = (issue: AIssue) => {
+    const target = 'theme/' + issue.id;
+    keepEntryRef.current = leavesPage(target);
     close();
-    go('theme/' + issue.id);
+    go(target);
   };
 
-  const openLabItem = () => {
+  const openLabItem = (l: Lab) => {
+    const params = new URLSearchParams();
+    const name = String(l.stdName || l.name || '').trim();
+    if (name) params.set('name', name);
+    const unit = String(l.unit || '').trim();
+    if (unit) params.set('unit', unit);
+    const qs = params.toString();
+    const target = qs ? `labs-all?${qs}` : 'labs-all';
+    keepEntryRef.current = leavesPage(target);
     close();
-    go('labs-all');
+    go(target);
   };
 
   return (
@@ -175,7 +251,13 @@ export function GlobalSearchModal({ go, close }: Props) {
           value={kw}
           placeholder="输入医院、诊断、药名、报告名、主题或检验指标…"
           autoComplete="off"
-          onChange={(e) => setKw(e.target.value)}
+          onChange={(e) => {
+            const v = e.target.value;
+            setKw(v);
+            kwRef.current = v;
+            searchMemory.set(tokenRef.current, { kw: v, profile: getActiveProfile() });
+            markSearchEntry(tokenRef.current);
+          }}
         />
       </div>
 
@@ -333,7 +415,7 @@ export function GlobalSearchModal({ go, close }: Props) {
                         type="button"
                         className="row"
                         style={{ width: '100%', textAlign: 'left', background: 'transparent', border: 0, cursor: 'pointer' }}
-                        onClick={openLabItem}
+                        onClick={() => openLabItem(l)}
                       >
                         <div className="row-main">
                           <p className="row-title">{l.stdName || l.name}</p>
@@ -375,7 +457,32 @@ export function GlobalSearchModal({ go, close }: Props) {
 
 export function useGlobalSearchModal(go: (to: string) => void) {
   const { openModal, closeModal } = useModal();
-  return () => {
-    openModal(<GlobalSearchModal go={go} close={closeModal} />, 'wide');
+  const openRef = useRef<(initialKw?: string) => void>(() => {});
+  openRef.current = (initialKw = '') => {
+    openModal(<GlobalSearchModal go={go} close={closeModal} initialKw={initialKw} />, 'wide');
   };
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPop = (e: PopStateEvent) => {
+      if (handledPops.has(e)) return;
+      handledPops.add(e);
+      // 草稿保护优先，不介入路由守卫的确认流程
+      if (hasUnsavedDraft()) return;
+      const token = readSearchMark();
+      const entry = token ? searchMemory.get(token) : undefined;
+      if (token && entry && entry.profile === getActiveProfile()) {
+        searchMemory.delete(token);
+        openRef.current(entry.kw);
+        return;
+      }
+      if (token) {
+        searchMemory.delete(token);
+        clearSearchMark(token);
+      }
+      if (activeSearchClose) activeSearchClose();
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+  return () => openRef.current('');
 }

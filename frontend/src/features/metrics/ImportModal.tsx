@@ -76,6 +76,7 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
   const [date, setDate] = useState(todayISO());
   const [source, setSource] = useState('');
   const [rows, setRows] = useState<Row[] | null>(null);
+  const [openRows, setOpenRows] = useState<Record<number, boolean>>({}); // 窄屏卡片里展开核对的额外字段
   const [skipped, setSkipped] = useState<{ line: string; why: string; no: number }[]>([]);
   const [meta, setMeta] = useState<{ specimen?: string; apply?: string }>({});
   const [err, setErr] = useState<string | null>(null);
@@ -124,6 +125,7 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
     setErr(null);
     // 低置信度默认不勾选，由人在预览表确认
     setRows(res.rows.map((r) => ({ ...r, include: r.conf !== 'low' })));
+    setOpenRows({});
     setSkipped(res.skipped || []);
     setMeta(res.meta || {});
     // 新建报告时用报告表头预填组套/样本（只转写，不推测）
@@ -381,22 +383,42 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
                   const hasNum = typeof r.value === 'number' && Number.isFinite(r.value);
                   const out = hasNum && !r.cmp && ((r.low !== null && (r.value as number) < r.low) || (r.high !== null && (r.value as number) > r.high));
                   const ref = r.low === null && r.high === null ? '—' : `${r.low === null ? '—' : r.low} – ${r.high === null ? '—' : r.high}`;
+                  const open = !!openRows[i];
+                  const stateText = r.conf === 'low'
+                    ? (r.include ? '低置信度 · 已勾选' : '低置信度 · 未勾选')
+                    : !r.include ? '不写入' : r.conf !== 'high' ? '需核对 · 已勾选' : '将写入';
+                  const stateTone = r.conf === 'low' || (r.include && r.conf !== 'high') ? ' is-warn' : r.include ? ' is-on' : ' is-off';
                   return (
-                    <tr key={i} className={(r.include ? '' : 'off') + (r.conf === 'low' ? ' low' : '')}>
-                      <td><input type="checkbox" checked={r.include} aria-label="选择这一行" onChange={(e) => setRow(i, { include: e.target.checked })} /></td>
-                      <td><input type="date" className="imp-in date" value={r.date} onChange={(e) => setRow(i, { date: e.target.value })} /></td>
-                      <td>
+                    <tr key={i} className={(r.include ? '' : 'off') + (r.conf === 'low' ? ' low' : '') + (open ? ' is-open' : '')}>
+                      <td className="imp-c-check"><input type="checkbox" checked={r.include} aria-label="选择这一行" onChange={(e) => setRow(i, { include: e.target.checked })} /></td>
+                      <td className="imp-c-date" data-label="日期">
+                        <input type="date" className="imp-in date" value={r.date} onChange={(e) => setRow(i, { date: e.target.value })} />
+                        <span className="imp-c-source">来源：{source.trim() || '未填写'}</span>
+                      </td>
+                      <td className="imp-c-name">
                         <input className="imp-in name" maxLength={80} value={r.name} onChange={(e) => setRow(i, { name: e.target.value })} />
                         {r.problems.length ? <span className="imp-note">{r.problems.join('、')}</span> : null}
+                        <span className={'imp-card-state' + stateTone}>{stateText}</span>
                       </td>
-                      <td className={'num' + (out || r.flag ? ' mark' : '')}>{hasNum ? `${r.cmp}${r.value}` : (r.qualitative || '—')}</td>
-                      <td className="flag">{r.flag === 'H' || out ? '↑' : r.flag === 'L' ? '↓' : '—'}</td>
-                      <td><input className="imp-in unit" maxLength={40} value={r.unit} placeholder="—" onChange={(e) => setRow(i, { unit: e.target.value })} /></td>
-                      <td className="ref">{ref}</td>
-                      <td>
+                      <td className={'num imp-c-result' + (out || r.flag ? ' mark' : '')}>{hasNum ? `${r.cmp}${r.value}` : (r.qualitative || '—')}</td>
+                      <td className="flag imp-c-flag">{r.flag === 'H' || out ? '↑' : r.flag === 'L' ? '↓' : '—'}</td>
+                      <td className="imp-c-unit"><input className="imp-in unit" maxLength={40} value={r.unit} placeholder="—" aria-label="单位" onChange={(e) => setRow(i, { unit: e.target.value })} /></td>
+                      <td className="ref imp-c-ref" data-label="参考范围">{ref}</td>
+                      <td className="imp-c-cat" data-label="类别">
                         <select className="imp-in cat" value={r.category} onChange={(e) => setRow(i, { category: e.target.value })}>
                           {CATS.map((c) => <option key={c} value={c}>{c}</option>)}
                         </select>
+                      </td>
+                      <td className="imp-c-toggle">
+                        <button
+                          type="button"
+                          className="imp-c-toggle-btn"
+                          aria-expanded={open}
+                          aria-label={`核对「${r.name || '未命名项目'}」`}
+                          onClick={() => setOpenRows((p) => ({ ...p, [i]: !p[i] }))}
+                        >
+                          {open ? '收起' : '核对'}
+                        </button>
                       </td>
                     </tr>
                   );

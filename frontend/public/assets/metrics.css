@@ -53,3 +53,48 @@
   .metric-table small{max-width:none;margin-top:4px}
   .metric-table .link-btn{white-space:normal;overflow-wrap:anywhere}
 }
+
+/* 检验导入预览：窄屏改为紧凑卡片，桌面表格与桌面隐藏的辅助元素保持不变。 */
+.import-modal .imp-c-toggle,.import-modal .imp-card-state,.import-modal .imp-c-source{display:none}
+@media(max-width:640px){
+  .import-modal .imp-scroll{overflow:visible;border:0;background:transparent;padding:0;max-width:100%}
+  .import-modal .imp-table{display:block;width:100%;min-width:0;font-size:13px}
+  .import-modal .imp-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .import-modal .imp-table tbody{display:grid;gap:10px}
+  .import-modal .imp-table tr{display:grid;grid-template-columns:22px minmax(0,1fr) auto auto;grid-template-areas:"chk name name toggle" "chk res flag unit";align-items:center;gap:8px;min-width:0;padding:12px;border:1px solid var(--line-strong,#cbd4c8);border-radius:10px;background:var(--bg-raise,#fff)}
+  .import-modal .imp-table tr.off{background:var(--bg-sunken,#f5f4ee)}
+  .import-modal .imp-table tr.low{border-style:dashed}
+  .import-modal .imp-table td{display:block;min-width:0;padding:0;border:0;overflow-wrap:anywhere}
+  .import-modal .imp-c-check{grid-area:chk;align-self:start;padding-top:9px}
+  .import-modal .imp-c-check input{width:18px;height:18px;margin:0}
+  .import-modal .imp-c-name{grid-area:name;min-width:0}
+  .import-modal .imp-table .imp-in{box-sizing:border-box;width:100%;max-width:100%;min-width:0;font:inherit;font-size:14px}
+  .import-modal .imp-table .imp-in.name{font-weight:600}
+  .import-modal .imp-c-name .imp-note{display:block;margin-top:4px;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+  .import-modal .imp-card-state{display:inline-flex;align-items:center;max-width:100%;margin-top:6px;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:500;line-height:1.6;overflow-wrap:anywhere;background:var(--bg-sunken,#f1f0ea);color:var(--ink-2,#526052)}
+  .import-modal .imp-card-state.is-on{background:#e6f0ea;color:var(--pine-700,#173f33)}
+  .import-modal .imp-card-state.is-warn{background:#fdf0e3;color:#8a4b12}
+  .import-modal .imp-c-result{grid-area:res;font-size:15px;font-weight:600;white-space:normal;overflow-wrap:anywhere;min-width:0}
+  .import-modal .imp-c-flag{grid-area:flag;font-weight:600;text-align:center}
+  .import-modal .imp-c-unit{grid-area:unit;width:96px;max-width:100%}
+  .import-modal .imp-c-toggle{display:block;grid-area:toggle;align-self:start}
+  .import-modal .imp-c-toggle-btn{font:inherit;font-size:12px;line-height:1.4;white-space:nowrap;min-height:32px;padding:6px 10px;border:1px solid var(--line-strong,#cbd4c8);border-radius:6px;background:var(--bg-sunken,#f3f1ea);color:var(--pine-700,#173f33);cursor:pointer}
+  .import-modal .imp-table td.imp-c-date,.import-modal .imp-table td.imp-c-ref,.import-modal .imp-table td.imp-c-cat{display:none}
+  .import-modal .imp-table tr.is-open td.imp-c-date,
+  .import-modal .imp-table tr.is-open td.imp-c-ref,
+  .import-modal .imp-table tr.is-open td.imp-c-cat{display:flex;grid-column:1/-1;align-items:center;gap:10px;min-width:0;padding:7px 10px;border-radius:6px;background:var(--bg-sunken,#f5f4ee);font-size:13px;color:var(--ink-2,#526052);overflow-wrap:anywhere}
+  .import-modal .imp-table tr.is-open td.imp-c-date::before,
+  .import-modal .imp-table tr.is-open td.imp-c-ref::before,
+  .import-modal .imp-table tr.is-open td.imp-c-cat::before{content:attr(data-label);flex:0 0 64px;font-size:12px;color:var(--ink-4,#687168)}
+  .import-modal .imp-table tr.is-open td.imp-c-date{flex-wrap:wrap}
+  .import-modal .imp-c-date .imp-in,
+  .import-modal .imp-c-cat .imp-in{flex:1 1 120px;width:auto;min-height:34px;padding:6px 8px}
+  .import-modal .imp-c-ref{line-height:1.5}
+  .import-modal .imp-c-source{display:block;flex:1 0 100%;margin-top:6px;padding-top:6px;border-top:1px dashed var(--line-strong,#cbd4c8);font-size:12px;line-height:1.5;color:var(--ink-4,#687168);overflow-wrap:anywhere}
+  .import-modal .imp-tools,.import-modal .imp-report-bar{flex-wrap:wrap;min-width:0}
+  .import-modal .imp-report-bar select{min-width:0;max-width:100%}
+  .import-modal .imp-new{min-width:0}
+  .import-modal .imp-new input{flex:1 1 140px;min-width:0;max-width:100%;box-sizing:border-box}
+  .import-modal .imp-skip{max-width:100%;overflow-wrap:anywhere}
+  .import-modal .imp-skip code{white-space:normal;overflow-wrap:anywhere}
+}

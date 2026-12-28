@@ -109,6 +109,10 @@ export interface RecEvent {
   /** 点击行为：内部跳转用 href（含 #/）；或 act（更多操作） */
   href?: string;
   act?: string;
+  /** 报告关联的检验项目名（去重），供就医记录关键词检索 */
+  labNames?: string[];
+  /** 当前关键词命中的检验项目名 */
+  hits?: string[];
 }
 
 export const MED_STATUS: [string, string][] = [
@@ -200,9 +204,23 @@ export function medicalStream(data: Snapshot): RecEvent[] {
     }),
   );
 
+  const labNamesByReport = new Map<string, string[]>();
+  const addLabName = (reportId: string, value: unknown) => {
+    const name = String(value || '').trim();
+    if (!name) return;
+    const names = labNamesByReport.get(reportId);
+    if (!names) labNamesByReport.set(reportId, [name]);
+    else if (!names.includes(name)) names.push(name);
+  };
+  data.labs.forEach((l) => {
+    if (!l.reportId) return;
+    addLabName(l.reportId, l.stdName);
+    addLabName(l.reportId, l.name);
+  });
   const labCountOf = (reportId: string) => data.labs.filter((r) => r.reportId === reportId).length;
   data.reports.forEach((r: Report) => {
     const n = labCountOf(r.id);
+    const labNames = labNamesByReport.get(r.id);
     ev.push({
       id: r.id,
       kind: 'report',
@@ -213,6 +231,7 @@ export function medicalStream(data: Snapshot): RecEvent[] {
       summary: [r.hospital, r.panel, r.specimen].filter(Boolean).join(' · '),
       meta: '报告 · ' + (n ? `${n} 项结果` : r.file ? '有原件' : '未添加原件'),
       act: 'viewreport',
+      ...(labNames && labNames.length ? { labNames } : {}),
     });
   });
 
@@ -263,12 +282,20 @@ export function recordEvents(data: Snapshot, q: RecordsQuery): RecEvent[] {
 
 export function filterEvents(list: RecEvent[], q: RecordsQuery): RecEvent[] {
   const kw = String(q.q || '').trim().toLowerCase();
-  return list.filter((e) => {
-    if (q.from && !(isISODate(e.date) && e.date >= q.from)) return false;
-    if (q.to && !(isISODate(e.date) && e.date <= q.to)) return false;
-    if (!kw) return true;
-    return [e.title, e.summary, e.meta, e.chip].join(' ').toLowerCase().includes(kw);
+  const out: RecEvent[] = [];
+  list.forEach((e) => {
+    if (q.from && !(isISODate(e.date) && e.date >= q.from)) return;
+    if (q.to && !(isISODate(e.date) && e.date <= q.to)) return;
+    if (!kw) {
+      out.push(e);
+      return;
+    }
+    const base = [e.title, e.summary, e.meta, e.chip].join(' ').toLowerCase();
+    const hits = (e.labNames ?? []).filter((name) => name.toLowerCase().includes(kw));
+    if (!base.includes(kw) && hits.length === 0) return;
+    out.push(hits.length ? { ...e, hits } : e);
   });
+  return out;
 }
 
 export interface RecordCounts {

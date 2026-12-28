@@ -1,7 +1,7 @@
 // 全部检验记录：复刻旧前端 js/app.views.health.js renderLabAll/paintLabAll。
 // 顶部工具条搜索 + 类别筛选 + 来源报告筛选；汇总条；按日期分组的折叠明细 + 分页；
 // 录入/删除逐条可改。点项目名跳到指标趋势。
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
 import { useStore } from '../../store/useStore';
@@ -15,6 +15,18 @@ import type { Lab, Report } from '../../api/types';
 
 const CATS = ['血常规', '肝功能', '肾功能', '其他'];
 const PAGE = 30;
+interface LabDetailQuery { name: string; unit: string }
+function parseLabDetailQuery(): LabDetailQuery {
+  if (typeof window === 'undefined' || typeof window.location === 'undefined') return { name: '', unit: '' };
+  const raw = String(window.location.hash || '').replace(/^#\/?/, '');
+  const qi = raw.indexOf('?');
+  if (qi < 0 || raw.slice(0, qi).split('/')[0] !== 'labs-all') return { name: '', unit: '' };
+  const params = new URLSearchParams(raw.slice(qi + 1));
+  return {
+    name: (params.get('name') || params.get('project') || '').trim(),
+    unit: (params.get('unit') || '').trim(),
+  };
+}
 const uid = () => 'lab' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const pad = (n: number) => String(n).padStart(2, '0');
 const num = (v: number | null | undefined) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? '—' : String(Number(Number(v).toPrecision(10))));
@@ -54,10 +66,12 @@ export function LabsAllView({ go }: { go: (to: string) => void }) {
   const reportModal = useReportModal();
   const labs = data?.labs ?? [];
   const reports = data?.reports ?? [];
-  const [q, setQ] = useState('');
+  const [q, setQ] = useState(() => parseLabDetailQuery().name);
   const [cat, setCat] = useState('');
   const [rep, setRep] = useState('');
   const [range, setRange] = useState<'all' | '1y'>('all');
+  const [detailFilter, setDetailFilter] = useState<LabDetailQuery>(() => parseLabDetailQuery());
+  const detailsRef = useRef<HTMLDetailsElement>(null);
   const [page, setPage] = useState(1);
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState({ date: todayISO(), category: '血常规', name: '', value: '', unit: '', low: '', high: '', note: '' });
@@ -86,6 +100,37 @@ export function LabsAllView({ go }: { go: (to: string) => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // 同一页内跳转（labs-all?name=...&unit=... 到另一指标）也要跟随 hash 更新筛选
+  useEffect(() => {
+    const applyHash = () => {
+      const next = parseLabDetailQuery();
+      setDetailFilter((cur) => (cur.name === next.name && cur.unit === next.unit ? cur : next));
+      setQ(next.name);
+    };
+    window.addEventListener('hashchange', applyHash);
+    return () => window.removeEventListener('hashchange', applyHash);
+  }, []);
+
+  useEffect(() => {
+    if ((detailFilter.name || detailFilter.unit) && detailsRef.current) detailsRef.current.open = true;
+  }, [detailFilter]);
+
+  const clearDetailFilter = () => {
+    setDetailFilter({ name: '', unit: '' });
+    if (typeof window === 'undefined' || typeof window.location === 'undefined') return;
+    const raw = String(window.location.hash || '').replace(/^#\/?/, '');
+    const qi = raw.indexOf('?');
+    if (qi < 0) return;
+    const path = raw.slice(0, qi);
+    if (path.split('/')[0] !== 'labs-all') return;
+    const params = new URLSearchParams(raw.slice(qi + 1));
+    params.delete('name');
+    params.delete('project');
+    params.delete('unit');
+    const qs = params.toString();
+    window.history.replaceState(window.history.state, '', '#/' + path + (qs ? '?' + qs : ''));
+  };
+
   const cats = useMemo(() => [...new Set(labs.map((l) => l.category).filter(Boolean))].sort((a, b) => {
     const ia = CATS.indexOf(a), ib = CATS.indexOf(b);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b, 'zh');
@@ -112,14 +157,20 @@ export function LabsAllView({ go }: { go: (to: string) => void }) {
       if (cat && r.category !== cat) return false;
       if (rep === '__none__') { if (r.reportId) return false; }
       else if (rep && r.reportId !== rep) return false;
+      if (detailFilter.name) {
+        const shownName = String(r.stdName || r.name || '').trim();
+        const rawName = String(r.name || '').trim();
+        if (shownName !== detailFilter.name && rawName !== detailFilter.name) return false;
+      }
+      if (detailFilter.unit && String(r.unit || '').trim() !== detailFilter.unit) return false;
       if (!kw) return true;
       const rp = r.reportId ? reportById.get(r.reportId) : null;
-      return [r.name, r.note, r.category, r.unit, r.value, r.qualitative, r.date, r.source,
+      return [r.name, r.stdName, r.note, r.category, r.unit, r.value, r.qualitative, r.date, r.source,
         rp?.title, rp?.hospital, rp?.panel, rp?.specimen].join(' ').toLowerCase().includes(kw);
     }).sort((a, b) => b.date.localeCompare(a.date) || a.category.localeCompare(b.category, 'zh') || a.name.localeCompare(b.name, 'zh'));
-  }, [labs, reports, cat, rep, q, range]);
+  }, [labs, reports, cat, rep, q, range, detailFilter]);
 
-  useEffect(() => { setPage(1); }, [q, cat, rep, range]);
+  useEffect(() => { setPage(1); }, [q, cat, rep, range, detailFilter]);
 
   const bad = rows.filter(isAbnormal).length;
   const unknown = rows.filter((r) => !r.qualitative && r.low === null && r.high === null).length;
@@ -248,7 +299,11 @@ export function LabsAllView({ go }: { go: (to: string) => void }) {
 
       <section className="card">
         <div className="laball-toolbar">
-          <label className="search">{<Icon name="search" />}<input value={q} onChange={(e) => setQ(e.target.value)} placeholder="项目、备注、医院" aria-label="搜索检验记录" /></label>
+          <label className="search">{<Icon name="search" />}<input value={q} onChange={(e) => {
+            const v = e.target.value;
+            setQ(v);
+            if (detailFilter.name || detailFilter.unit) clearDetailFilter();
+          }} placeholder="项目、备注、医院" aria-label="搜索检验记录" /></label>
           <label className="select"><select value={cat} onChange={(e) => setCat(e.target.value)} aria-label="按项目类别筛选">
             <option value="">全部类别</option>
             {cats.map((c) => <option key={c} value={c}>{c}</option>)}
@@ -259,6 +314,12 @@ export function LabsAllView({ go }: { go: (to: string) => void }) {
             <option value="__none__">未关联报告</option>
           </select></label>
         </div>
+        {(detailFilter.name || detailFilter.unit) && (
+          <p className="hint" role="status" style={{ margin: '4px 0 8px' }}>
+            当前指标：{detailFilter.name || '全部项目'}{detailFilter.unit ? ` · ${detailFilter.unit}` : ''}
+            <button className="btn-plain" type="button" style={{ marginLeft: 8 }} onClick={() => { clearDetailFilter(); setQ(''); }}>清除指标筛选</button>
+          </p>
+        )}
         {rep === '__none__' && (
           <p className="hint" role="status" style={{ margin: '4px 0 8px' }}>当前来源：未关联报告</p>
         )}
@@ -279,7 +340,7 @@ export function LabsAllView({ go }: { go: (to: string) => void }) {
         {rows.length === 0 ? (
           <p className="hint">{labs.length ? '没有符合筛选条件的记录，清空关键词或把类别/来源改回「全部」。' : '还没有检验记录。可以逐条录入，全部结果都会汇总在这里。'}</p>
         ) : (
-          <details className="detail-fold">
+          <details ref={detailsRef} className="detail-fold">
             <summary className="df-sum">
               <span className="df-title"><span className="df-chev" aria-hidden="true" />记录明细</span>
               <span className="df-count">{rows.length} 条</span>

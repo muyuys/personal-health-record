@@ -149,7 +149,7 @@ export function RecordsView({
   useEffect(() => {
     const nextHash = '#/' + buildRecordsPath(q);
     if (typeof window !== 'undefined' && window.location.hash !== nextHash) {
-      window.history.replaceState(null, '', nextHash);
+      window.history.replaceState(window.history.state, '', nextHash);
     }
   }, [q]);
 
@@ -382,6 +382,7 @@ export function RecordsView({
                     onOpen={openEvent}
                     onMore={() => openEvent(e)}
                     flash={!!(flash && flash.kind === e.kind && flash.id === e.id)}
+                    highlight={q.q}
                   />
                 ))}
               </section>
