@@ -204,6 +204,14 @@ def put_state(request: Request, data: dict = Body(...), pid: str = Depends(resol
     return _write_snapshot(request, pid, write)
 
 
+@router.put("/organizer")
+def put_organizer(request: Request, patch: dict = Body(...), pid: str = Depends(resolve_profile)):
+    def write():
+        return {"ok": True, "organizer": hs.patch_organizer(patch)}
+
+    return _write_snapshot(request, pid, write)
+
+
 @router.put("/history")
 def put_history(request: Request, data: dict = Body(...), pid: str = Depends(resolve_profile)):
     return _write_snapshot(request, pid, lambda: {"ok": True, "n": hs.replace_history(data)})

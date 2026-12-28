@@ -54,6 +54,7 @@ DICT_TABLES: list[tuple[str, str]] = [
     ('done', 'done.csv'),
     ('issueStatus', 'issue_status.csv'),
     ('profileOverrides', 'profile_overrides.csv'),
+    ('organizer', 'organizer.csv'),
 ]
 ALL_KEYS = [k for k, _ in LIST_TABLES + DICT_TABLES]
 DICT_KEYS = {k for k, _ in DICT_TABLES}
@@ -389,7 +390,7 @@ def preview(raw: bytes, kind: str, imports: Path) -> dict[str, Any]:
 
 def replace_snapshot(payload: dict[str, Any]) -> None:
     """以调用方的成员写事务替换兼容视图，先写被引用的记录。"""
-    if not any(key in payload for key in ALL_KEYS):
+    if not any(key in payload for key in ALL_KEYS if key != 'organizer'):
         raise ValueError('备份没有档案记录字段')
     for key in ALL_KEYS:
         value = payload.get(key)
@@ -414,6 +415,7 @@ def replace_snapshot(payload: dict[str, Any]) -> None:
     for key, fn in (
         ('issueStatus', hs.replace_issue_status),
         ('profileOverrides', hs.replace_profile_overrides),
+        ('organizer', hs.replace_organizer),
     ):
         if key in payload:
             fn(payload.get(key) or {})
@@ -434,6 +436,25 @@ def _row_key(key: str, row: dict[str, Any]) -> str | None:
     return json.dumps(row, sort_keys=True, ensure_ascii=False, default=str)
 
 
+def _list_key(row: Any) -> str:
+    if isinstance(row, dict) and row.get('id') not in (None, ''):
+        return 'id:' + str(row['id'])
+    return json.dumps(row, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _merge_by_id(target: list, incoming: list) -> list:
+    """按 id 合并数组：保留目标同 id 记录，不覆盖，追加来源新记录。"""
+    rows = list(target)
+    seen = {_list_key(r) for r in rows}
+    for r in incoming:
+        k = _list_key(r)
+        if k in seen:
+            continue
+        rows.append(r)
+        seen.add(k)
+    return rows
+
+
 def _merge(current: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
     """合并模式：按既有去重键跳过重复，不覆盖目标里已有的记录。"""
     out: dict[str, Any] = {}
@@ -442,7 +463,13 @@ def _merge(current: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
         if key in DICT_KEYS:
             merged = dict(cur or {})
             for k, v in (inc or {}).items():
-                merged.setdefault(k, v)
+                if (
+                    key == 'organizer' and k in ('themes', 'medEvents')
+                    and isinstance(merged.get(k), list) and isinstance(v, list)
+                ):
+                    merged[k] = _merge_by_id(merged[k], v)
+                else:
+                    merged.setdefault(k, v)
             out[key] = merged
             continue
         merged_rows = list(cur or [])

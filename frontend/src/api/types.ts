@@ -277,6 +277,7 @@ export interface Snapshot {
   sleepLogs: SleepLog[];
   issueStatus: Record<string, IssueStatusEntry>;
   todoItems: TodoItem[];
+  organizer?: Record<string, unknown>;
   export: ExportStatus;
 }
 

@@ -23,6 +23,11 @@ MAX_PDF = 20 * 1024 * 1024
 BACKUP_KEEP_DAYS = 30        # 每日滚动备份保留天数（每天最多 1 份）
 EXPORT_REMIND_DAYS = 7       # 超过多少天没导出 JSON 就提醒用户
 
+ORGANIZER_META_KEY = "organizer"
+MAX_ORGANIZER_BYTES = 512 * 1024
+_ORGANIZER_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}")
+_ORGANIZER_FORBIDDEN = {"__proto__", "constructor", "prototype"}
+
 import health_schema
 from health_workspace import Workspace, WorkspaceError, confined_path, workspace_for_db
 
@@ -467,7 +472,9 @@ def get_all(*, database: Path | None = None, profile_links: bool = True, connect
         profile_overrides = {r["k"]: _s(r["v"]) for r in c.execute(
             "SELECT k,v FROM profile_override")}
         meta_rows = {r["k"]: r["v"] for r in c.execute(
-            "SELECT k, v FROM meta WHERE k IN ('savedAt', 'lastExportAt')")}
+            "SELECT k, v FROM meta WHERE k IN ('savedAt', 'lastExportAt', ?)",
+            (ORGANIZER_META_KEY,))}
+        organizer = _organizer_from_meta(meta_rows.get(ORGANIZER_META_KEY))
         saved_at = int(meta_rows["savedAt"]) if meta_rows.get("savedAt") not in (None, "") else None
         last_export_raw = meta_rows.get("lastExportAt")
         prefix = health_schema.VITAL_TIME_PREFIX
@@ -491,6 +498,7 @@ def get_all(*, database: Path | None = None, profile_links: bool = True, connect
             "symptoms": symptoms, "dietDays": diet_days, "dietWeeks": diet_weeks,
             "sleepLogs": sleep_logs,
             "issueStatus": issue_status, "todoItems": todo_items,
+            "organizer": organizer,
             # 上次导出状态：前端据此在首页提示「未备份」，不额外发通知
             "export": export_status(last_export_raw)}
 
@@ -891,6 +899,80 @@ def replace_profile_overrides(data):
     return len(rows)
 
 
+def _organizer_check(value, *, top=False, depth=0):
+    if depth > 64:
+        raise ValueError("organizer 嵌套层级过深")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError("organizer 键须为文本")
+            if key in _ORGANIZER_FORBIDDEN:
+                raise ValueError("organizer 含有不允许的键")
+            if top:
+                if not _ORGANIZER_KEY.fullmatch(key):
+                    raise ValueError("organizer 顶层键格式无效")
+            elif len(key) > 128:
+                raise ValueError("organizer 键过长")
+            _organizer_check(item, top=False, depth=depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _organizer_check(item, top=False, depth=depth + 1)
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("organizer 数值必须有限")
+    elif value is not None and not isinstance(value, (str, int, bool)):
+        raise ValueError("organizer 值格式无效")
+
+
+def _organizer_json(value):
+    if not isinstance(value, dict):
+        raise ValueError("organizer 必须是 JSON 对象")
+    _organizer_check(value, top=True)
+    try:
+        text = json.dumps(value, ensure_ascii=False, separators=(",", ":"),
+                          sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError("organizer 无法序列化") from error
+    if len(text.encode("utf-8")) > MAX_ORGANIZER_BYTES:
+        raise ValueError("organizer 数据过大")
+    return text
+
+
+def _organizer_from_meta(raw):
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+        _organizer_check(value, top=True)
+    except (TypeError, ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def replace_organizer(data):
+    """整对象替换当前成员的 organizer（事务内），独立保存在 meta JSON。"""
+    text = _organizer_json(data)
+    with write_transaction() as c:
+        c.execute("INSERT INTO meta (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                  (ORGANIZER_META_KEY, text))
+        c.execute("INSERT OR REPLACE INTO meta (k,v) VALUES ('savedAt',?)", (str(int(time.time() * 1000)),))
+    return json.loads(text)
+
+
+def patch_organizer(patch):
+    """顶层键部分更新：非 null 替换整个顶层值，null 删除该键。"""
+    _organizer_json(patch)
+    with write_transaction() as c:
+        row = c.execute("SELECT v FROM meta WHERE k=?", (ORGANIZER_META_KEY,)).fetchone()
+        current = _organizer_from_meta(row["v"] if row else None)
+        for key, value in patch.items():
+            if value is None:
+                current.pop(key, None)
+            else:
+                current[key] = value
+        return replace_organizer(current)
+
+
 def replace_todo_items(rows):
     """整表替换用户页内新增的复诊待办（事务内）。text 必填，空文本跳过。"""
     cleaned = []
@@ -1094,4 +1176,5 @@ def export_payload():
         "sleepLogs": d["sleepLogs"],
         "issueStatus": d["issueStatus"], "todoItems": d["todoItems"],
         "profileOverrides": d["profileOverrides"],
+        "organizer": d["organizer"],
     }

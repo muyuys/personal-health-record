@@ -93,7 +93,7 @@ export interface MemberProfile {
   relation?: string;
 }
 
-interface SnapshotWriteResult { ok: boolean; snapshotVersion?: string }
+export interface SnapshotWriteResult { ok: boolean; snapshotVersion?: string }
 
 function hasSnapshotVersion(version: unknown): version is string {
   return typeof version === 'string' && version.trim() !== '';
@@ -185,6 +185,8 @@ export const api = {
     putSnapshotRows<SnapshotWriteResult & { n: Record<string, number> }>('/api/history', data, version),
   putIssueStatus: (data: Record<string, unknown>, version: string | undefined) =>
     putSnapshotRows<SnapshotWriteResult & { n: number }>('/api/issue-status', data, version),
+  putOrganizer: (patch: Record<string, unknown>, version: string | undefined): Promise<SnapshotWriteResult> =>
+    putSnapshotRows<SnapshotWriteResult>('/api/organizer', patch, version),
 
   // ---- AI / OCR / MCP ----
   ai: {
