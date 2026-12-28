@@ -3,12 +3,12 @@
 // 三种来源（老版另有「JSON 备份」「设备数据」，前者已有整包导入、后者需设备 CSV 解析器，本轮不做）：
 //   粘贴文本 —— 固定走 LabParse.text()（内部对逗号分隔行有兜底）
 //   CSV 文件 —— 走 LabParse.csv()，失败回落 text()；不要用 auto() 分流
-//   图片识别 —— 只负责把图变成文字行，文字进同一个 text() 预览表，由人确认
+//   图片识别 —— 多张图顺序识别（可取消/重试），按图保留来源与日期，合并进同一个 text() 预览表由人确认
 //
 // 不可违反的口径：
 //   - 只做转写不做推断：识别不到就留空 + 标 problems，低置信度默认不勾选。
 //   - 报告没印单位 → 写入时记「—」，不编造单位。
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../../components/icons';
 import { useModal } from '../../components/Modal';
 import { useArchiveIdentity } from '../../components/ArchiveIdentity';
@@ -29,6 +29,28 @@ const uid = () => 'lab' + Date.now().toString(36) + Math.random().toString(36).s
 
 type Mode = 'text' | 'csv' | 'image';
 
+type ImageStatus = 'pending' | 'running' | 'done' | 'error';
+
+interface ImageMeta {
+  date?: string;
+  hospital?: string;
+  title?: string;
+  panel?: string;
+  specimen?: string;
+  apply?: string;
+}
+
+/** 批量识别的单张图片：原件 dataURL、识别状态、原文与来源信息。 */
+interface BatchImage {
+  id: string;
+  name: string;
+  url: string;
+  status: ImageStatus;
+  text: string;
+  err?: string;
+  meta?: ImageMeta;
+}
+
 /** 预览表里的一行（LabParse 的 record + 勾选状态）。 */
 interface Row {
   date: string; category: string; name: string;
@@ -37,6 +59,7 @@ interface Row {
   conf: string; problems: string[]; raw: string; no: number;
   note?: string;
   observedAt?: string;
+  imgId?: string; // 图片识别行的来源图片 id
   include: boolean;
 }
 
@@ -55,6 +78,19 @@ const readImportImage = async (file: File): Promise<string> => {
   } catch {
     return readFileAsDataUrl(file);
   }
+};
+
+const metaText = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+const normalizeImageMeta = (raw: any): ImageMeta => {
+  const date = metaText(raw?.date).slice(0, 10);
+  return {
+    date: /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '',
+    hospital: metaText(raw?.hospital),
+    title: metaText(raw?.title),
+    panel: metaText(raw?.panel),
+    specimen: metaText(raw?.specimen),
+    apply: metaText(raw?.apply),
+  };
 };
 
 export function useImportModal() {
@@ -82,7 +118,7 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [ocrBusy, setOcrBusy] = useState(false);
-  const [ocrFiles, setOcrFiles] = useState<string[]>([]); // 图片识别来的 dataURL，新建报告时一并存成原件
+  const [imgs, setImgs] = useState<BatchImage[]>([]); // 图片批次：每张图的压缩原件、识别状态、原文与来源信息
   // 归到：''=不关联；'__new'=新建一份报告；其它=已有报告 id
   const [reportId, setReportId] = useState('');
   const [newRep, setNewRep] = useState({ date: todayISO(), title: '', panel: '', specimen: '', hospital: '' });
@@ -94,7 +130,15 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
   } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const newReportId = useRef('');
+  const newReportIds = useRef<Record<string, string>>({}); // 多原件新建报告：其余原件的报告 id（重试保持幂等）
   const batchId = useRef('');
+  const cancelRef = useRef(false);
+  const runSeq = useRef(0);
+
+  useEffect(() => () => {
+    cancelRef.current = true;
+    runSeq.current += 1;
+  }, []);
 
   const currentMemberName = useArchiveIdentity().label;
 
@@ -104,6 +148,39 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
   );
   const reportEntries = useMemo(() => Array.from(reportEntryById.values()), [reportEntryById]);
   const selectedReportEntry = reportId && reportId !== '__new' ? reportEntryById.get(reportId) || null : null;
+
+  const originalImgs = imgs.filter((it) => it.url);
+  const doneImgs = imgs.filter((it) => it.status === 'done' && it.text.trim());
+  const pendingImgs = imgs.filter((it) => it.status === 'pending');
+  const failedImgs = imgs.filter((it) => it.status === 'error');
+  const runningImg = imgs.find((it) => it.status === 'running');
+
+  //  多图来源核对：医院/日期不一致时禁止合并挂到同一份报告，避免误合并。
+  const batchConflict = useMemo(() => {
+    if (mode !== 'image') return { dateList: [] as string[], hospitalList: [] as string[], date: false, hospital: false, any: false };
+    const dates = new Set<string>();
+    const hospitals = new Set<string>();
+    for (const it of imgs) {
+      if (it.status !== 'done' || !it.text.trim()) continue;
+      const d = (it.meta?.date || '').trim();
+      if (d) dates.add(d);
+      const h = (it.meta?.hospital || '').trim();
+      if (h) hospitals.add(h);
+    }
+    // 预览里再按各行实际日期核对（各图分别解析，避免默认日期掩盖不同日期）
+    if (rows) for (const r of rows) if (r.imgId && r.date) dates.add(r.date);
+    const dateList = Array.from(dates).sort();
+    const hospitalList = Array.from(hospitals).filter(Boolean);
+    return {
+      dateList, hospitalList,
+      date: dateList.length > 1, hospital: hospitalList.length > 1,
+      any: dateList.length > 1 || hospitalList.length > 1,
+    };
+  }, [imgs, rows, mode]);
+  const batchConflictDetail = [
+    batchConflict.date ? `日期不一致（${batchConflict.dateList.join('、')}）` : '',
+    batchConflict.hospital ? `医院不一致（${batchConflict.hospitalList.join('、')}）` : '',
+  ].filter(Boolean).join('，');
 
   const parse = (text: string, viaCsv: boolean) => {
     const LP = window.LabParse;
@@ -141,36 +218,161 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
     parse(text, true);
   };
 
+  const updateImg = (id: string, patch: Partial<BatchImage>) =>
+    setImgs((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
+
+  const removeImg = (id: string) => setImgs((prev) => prev.filter((it) => it.id !== id));
+
+  const imageStatusText = (it: BatchImage) => {
+    if (it.status === 'pending') return '待识别';
+    if (it.status === 'running') return '识别中…';
+    if (it.status === 'done') return `已识别 ${it.text.split('\n').filter((l) => l.trim()).length} 行`;
+    return '识别失败';
+  };
+
+  const imageSourceText = (it: BatchImage) => {
+    const meta = it.meta || {};
+    return [meta.hospital, meta.date].filter(Boolean).join(' · ');
+  };
+
+  const imgLabel = (imgId?: string) => {
+    if (!imgId) return '';
+    const idx = imgs.findIndex((it) => it.id === imgId);
+    return idx >= 0 ? `图${idx + 1} ${imgs[idx].name}` : '';
+  };
+
+  // 每行来源明确到图片文件名 + 该图识别出的医院（+ 手动填写的报告来源），写入时随行保存。
+  const rowSource = (r: Row) => {
+    if (!r.imgId) return source.trim();
+    const it = imgs.find((x) => x.id === r.imgId);
+    if (!it) return source.trim();
+    const bits = [imgLabel(r.imgId)];
+    const hospital = (it.meta?.hospital || '').trim();
+    if (hospital) bits.push(hospital);
+    const manual = source.trim();
+    if (manual && manual !== hospital) bits.push(manual);
+    return bits.filter(Boolean).join(' · ');
+  };
+
   const onPickImages = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fs = Array.from(e.target.files || []);
     if (fileRef.current) fileRef.current.value = '';
     if (!fs.length) return;
+    setErr(null);
+    // 选图只在本地压缩保存原件，不自动上传/识别；由「开始识别」显式触发
+    const prepared = await Promise.all(fs.map(async (f) => {
+      const name = f.name || '未命名图片';
+      try {
+        return { name, url: await readImportImage(f), error: '' };
+      } catch (ex: any) {
+        return { name, url: '', error: ex?.message || '读取失败' };
+      }
+    }));
+    const ok = prepared.filter((p) => p.url);
+    const bad = prepared.filter((p) => !p.url);
+    if (ok.length) {
+      setImgs((prev) => [
+        ...prev,
+        ...ok.map((p) => ({
+          id: 'img' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+          name: p.name, url: p.url, status: 'pending' as ImageStatus, text: '',
+        })),
+      ]);
+    }
+    if (bad.length) {
+      setErr('以下图片读取失败，未加入批次：' + bad.map((p) => `${p.name}（${p.error}）`).join('；')
+        + (ok.length ? '；其余图片已加入，可继续识别。' : ''));
+    }
+  };
+
+  // 逐张顺序识别；任何失败只记为可重试的错误项，不写入文字/结果；取消后忽略在途返回。
+  const runBatch = async (ids: string[]) => {
+    if (ocrBusy) return;
+    const targets = imgs.filter((it) => ids.includes(it.id) && it.url);
+    if (!targets.length) return;
+    const seq = ++runSeq.current;
+    cancelRef.current = false;
     setOcrBusy(true);
     setErr(null);
     try {
-      const urls = await Promise.all(fs.map(readImportImage));
-      setOcrFiles((p) => [...p, ...urls]);
-      // 识别只负责把图变成文字；文字进同一个 text() 预览表由人确认
-      const texts: string[] = [];
-      for (const u of urls) {
-        const r = await api.ai.parse(u);
-        const lines = (r?.lines || []).map((x: any) => (typeof x === 'string' ? x : x.text)).filter(Boolean);
-        texts.push(lines.join('\n'));
+      for (const t of targets) {
+        if (cancelRef.current || runSeq.current !== seq) break;
+        updateImg(t.id, { status: 'running', err: undefined });
+        try {
+          const r = await api.ai.parse(t.url);
+          if (cancelRef.current || runSeq.current !== seq) break; // 已取消：不采纳迟到结果
+          if (r?.error) throw new Error(typeof r.error === 'string' ? r.error : '识别失败');
+          const lines: string[] = Array.isArray(r?.lines)
+            ? r.lines
+              .map((x: any) => (typeof x === 'string' ? x : x?.text))
+              .filter((x: unknown): x is string => typeof x === 'string' && x.trim() !== '')
+            : [];
+          const text = lines.join('\n');
+          if (!text.trim()) throw new Error('没有识别出文字');
+          updateImg(t.id, { status: 'done', text, meta: normalizeImageMeta(r?.meta), err: undefined });
+        } catch (ex: any) {
+          if (cancelRef.current || runSeq.current !== seq) break;
+          updateImg(t.id, { status: 'error', text: '', meta: undefined, err: ex?.message || '未知错误' });
+        }
       }
-      const joined = texts.join('\n');
-      setRaw((p) => (p ? p + '\n' + joined : joined));
-      if (!joined.trim()) setErr('没有识别出文字，换一张更清晰的报告照片试试');
-    } catch (e: any) {
-      setErr('识别失败：' + (e?.message || '未知错误'));
     } finally {
-      setOcrBusy(false);
+      if (runSeq.current === seq) setOcrBusy(false);
     }
+  };
+
+  const cancelBatch = () => {
+    cancelRef.current = true;
+    runSeq.current += 1;
+    setImgs((prev) => prev.map((it) => (it.status === 'running' ? { ...it, status: 'pending' as ImageStatus } : it)));
+    setOcrBusy(false);
+  };
+
+  // 合并预览：每张成功图片分别解析，行保留所属图片；解析报错/无结果不计入结果。
+  const parseImagesPreview = () => {
+    const LP = window.LabParse;
+    if (!LP) { setErr('解析脚本没有加载成功，请刷新页面再试'); setRows(null); return; }
+    const usable = imgs.filter((it) => it.status === 'done' && it.text.trim());
+    if (!usable.length) {
+      setErr(failedImgs.length ? '没有成功识别的图片，请先重试失败的图片' : '还没有识别出文字，先点「开始识别」');
+      setRows(null);
+      return;
+    }
+    const allRows: Row[] = [];
+    const allSkipped: { line: string; why: string; no: number }[] = [];
+    const unparsed: string[] = [];
+    const firstMeta: { specimen?: string; apply?: string } = {};
+    for (const it of usable) {
+      const res = LP.text(it.text, { date: it.meta?.date || date });
+      if (res.error) { unparsed.push(`${it.name}：${res.error}`); continue; }
+      if (!res.rows.length) { unparsed.push(`${it.name}：没有识别到可用的检验结果`); continue; }
+      for (const r of res.rows) allRows.push({ ...r, include: r.conf !== 'low', imgId: it.id });
+      for (const s of res.skipped || []) allSkipped.push({ ...s, line: `${it.name}｜${s.line}` });
+      if (!firstMeta.specimen && res.meta?.specimen) firstMeta.specimen = res.meta.specimen;
+      if (!firstMeta.apply && res.meta?.apply) firstMeta.apply = res.meta.apply;
+    }
+    if (!allRows.length) {
+      setErr('没有识别到可用的检验结果：' + (unparsed.length ? unparsed.join('；') : '请检查图片是否清晰，或改用粘贴文本。'));
+      setRows(null);
+      return;
+    }
+    setErr(unparsed.length ? '以下图片未生成预览（未计入结果）：' + unparsed.join('；') : null);
+    setRows(allRows);
+    setOpenRows({});
+    setSkipped(allSkipped);
+    setMeta(firstMeta);
+    setNewRep((n) => ({ ...n, date: n.date || date, panel: n.panel || firstMeta.apply || '', specimen: n.specimen || firstMeta.specimen || '' }));
   };
 
   const picked = (rows || []).filter((r) => r.include);
   const need = (rows || []).filter((r) => r.conf !== 'high').length;
   const setRow = (i: number, patch: Partial<Row>) =>
     setRows((prev) => (prev ? prev.map((r, j) => (j === i ? { ...r, ...patch, observedAt: patch.date ?? r.observedAt } : r)) : prev));
+
+  const closeSafely = () => {
+    cancelRef.current = true;
+    runSeq.current += 1;
+    close();
+  };
 
   const commit = async () => {
     if (!data || busy) return;
@@ -180,47 +382,65 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
       setErr('所选报告已移除，请重新选择。');
       return;
     }
+    if (batchConflict.any && reportId) {
+      setErr(`多张图片识别出的${batchConflictDetail}，可能不是同一份报告，不能合并挂到同一份报告；请改为「（不关联报告）」按各图来源分别保存，或返回修改移除/分开不一致的图片。`);
+      return;
+    }
 
     const rid = reportId === '__new' ? (newReportId.current ||= uid().replace(/^lab/, 'rep')) : reportId;
+    const firstOriginalId = originalImgs[0]?.id;
+    const reportIdForImage = (imgId?: string) => {
+      if (reportId !== '__new' || !imgId) return rid;
+      if (!originalImgs.some((it) => it.id === imgId) || imgId === firstOriginalId) return rid;
+      return (newReportIds.current[imgId] ||= uid().replace(/^lab/, 'rep'));
+    };
     const batch = (batchId.current ||= uid().replace(/^lab/, 'batch'));
-    const incoming = picked.flatMap(({ include: _include, conf: _conf, problems: _problems, raw: _raw, no: _no, ...row }) => {
-      const lab = importedLab({ ...row, batchId: batch }, uid(), rid, source);
+    const incoming = picked.flatMap((r) => {
+      const { include: _include, conf: _conf, problems: _problems, raw: _raw, no: _no, imgId, ...row } = r;
+      const targetId = reportId === '__new' ? reportIdForImage(imgId) : rid;
+      const lab = importedLab({ ...row, batchId: batch }, uid(), targetId, rowSource(r));
       return lab ? [lab] : [];
     });
     if (!incoming.length) { setErr('没有可写入的记录，请检查日期和结果。'); return; }
     const merged = mergeReportLabs(labs, incoming);
     setBusy(true);
     setErr(null);
+    const addedReports: Report[] = [];
     try {
       let version = data.snapshotVersion;
       let savedReport: Report | null = reportId && reportId !== '__new'
         ? reports.find((report) => report.id === reportId) || null
         : null;
-      if (reportId === '__new' && !reports.some((report) => report.id === rid)) {
-        const rec: Report = {
-          id: rid, date: newRep.date, title: newRep.title.trim(), panel: newRep.panel.trim(),
+      if (reportId === '__new') {
+        // 新建报告：每张原件各存一条报告记录（与报告弹窗的多原件一致），全部保留，不覆盖已有记录
+        const now = Date.now();
+        const base = {
+          date: newRep.date, title: newRep.title.trim(), panel: newRep.panel.trim(),
           specimen: newRep.specimen.trim(), hospital: newRep.hospital.trim(), note: '',
-          file: ocrFiles[0] || '', createdAt: Date.now(),
         };
-        savedReport = rec;
-        version = nextSnapshotVersion(version, await api.putTable('reports', [...reports, rec], version));
-      } else if (reportId === '__new') {
-        savedReport = reports.find((report) => report.id === rid) || {
-          id: rid, date: newRep.date, title: newRep.title.trim(), panel: newRep.panel.trim(),
-          specimen: newRep.specimen.trim(), hospital: newRep.hospital.trim(), note: '',
-          file: ocrFiles[0] || '', createdAt: Date.now(),
-        };
+        const wanted = originalImgs.length
+          ? originalImgs.map((it) => ({ id: reportIdForImage(it.id), file: it.url }))
+          : [{ id: rid, file: '' }];
+        for (const w of wanted) {
+          if (reports.some((report) => report.id === w.id) || addedReports.some((report) => report.id === w.id)) continue;
+          addedReports.push({ ...base, id: w.id, file: w.file, createdAt: now });
+        }
+        savedReport = reports.find((report) => report.id === wanted[0].id)
+          || addedReports.find((report) => report.id === wanted[0].id)
+          || { ...base, id: wanted[0].id, file: wanted[0].file, createdAt: now };
+        if (addedReports.length) {
+          version = nextSnapshotVersion(version, await api.putTable('reports', [...reports, ...addedReports], version));
+        }
       }
       if (merged.added) await api.putTable('labs', merged.rows, version);
       await reload();
 
-      const nextReports: Report[] = reportId === '__new' && savedReport && !reports.some((report) => report.id === savedReport!.id)
-        ? [...reports, savedReport!]
-        : reports;
+      const nextReports: Report[] = addedReports.length ? [...reports, ...addedReports] : reports;
       const nextLabs = merged.rows;
       const labelMap = reportLabelMap(sortReportsForPicker(nextReports), nextLabs);
       const reportLabel = savedReport ? (labelMap.get(savedReport.id)?.label || '') : '';
-      const countsMessage = `新增 ${merged.added} 条，跳过同报告重复 ${merged.skipped} 条，跳过无效 ${picked.length - incoming.length} 条`;
+      const originalsNote = reportId === '__new' && originalImgs.length ? `；原件 ${originalImgs.length} 张已保存` : '';
+      const countsMessage = `新增 ${merged.added} 条，跳过同报告重复 ${merged.skipped} 条，跳过无效 ${picked.length - incoming.length} 条${originalsNote}`;
       const feedback = `已写入成员「${currentMemberName}」：${countsMessage}；${
         savedReport ? `关联报告：${reportLabel}` : '未关联报告（结果单独保存）'
       }`;
@@ -251,7 +471,7 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
     <>
       <div className="modal-head">
         <div><h2>导入数据</h2><p>请核对预览后再保存到当前成员「{currentMemberName}」的档案。</p></div>
-        <button className="modal-close" type="button" aria-label="关闭" onClick={close}><Icon name="close" /></button>
+        <button className="modal-close" type="button" aria-label="关闭" onClick={closeSafely}><Icon name="close" /></button>
       </div>
 
       {saved ? (
@@ -283,7 +503,7 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
             type="button"
             className={'chip-tab' + (mode === k ? ' is-on' : '')}
             aria-pressed={mode === k}
-            onClick={() => { setMode(k); setRows(null); setErr(null); }}
+            onClick={() => { if (ocrBusy) cancelBatch(); setMode(k); setRows(null); setErr(null); }}
           >
             {label}
           </button>
@@ -322,20 +542,73 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
             <div className="imp-drop" style={{ marginTop: 12 }}>
               <b>{getCapabilities().ocr ? '选择报告照片' : '当前部署未启用图片识别'}</b>
               {getCapabilities().ocr && <>
-              <p>手机拍的检验单、体检报告都行，可一次选多张。图片会发送到配置的多模态模型，解析后请核对再保存。</p>
-              <label className="btn btn-ghost">
-                {ocrBusy ? '识别中…' : '选择图片'}
-                <input ref={fileRef} type="file" accept="image/*" multiple hidden disabled={ocrBusy} onChange={(e) => void onPickImages(e)} />
-              </label>
-              {ocrFiles.length > 0 && <p className="hint">已选 {ocrFiles.length} 张</p>}
+              <p>同一份报告可一次选多张图片，选好后点「开始识别」才会逐张发送到配置的多模态模型；识别结果需逐张核对、合并预览并确认后才写入。不会自动上传或自动写入。</p>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <label className="btn btn-ghost" style={{ marginTop: 0 }}>
+                  {ocrBusy ? '识别中…' : imgs.length ? '继续添加图片' : '选择图片'}
+                  <input ref={fileRef} type="file" accept="image/*" multiple hidden disabled={ocrBusy} onChange={(e) => void onPickImages(e)} />
+                </label>
+                {ocrBusy && (
+                  <button className="btn btn-secondary btn-mini" type="button" onClick={cancelBatch}>取消识别</button>
+                )}
+              </div>
+              {imgs.length > 0 && (
+                <div role="status" style={{ marginTop: 8, width: '100%', textAlign: 'left' }}>
+                  <p className="hint" style={{ margin: 0 }}>
+                    已选 {imgs.length} 张：待识别 {pendingImgs.length} · 已识别 {doneImgs.length} · 失败 {failedImgs.length}
+                  </p>
+                  {ocrBusy && (
+                    <>
+                      <p className="hint" style={{ margin: '4px 0 0' }}>
+                        识别中：第 {Math.min(imgs.length, doneImgs.length + failedImgs.length + 1)} / {imgs.length} 张{runningImg ? `（${runningImg.name}）` : ''}
+                      </p>
+                      <progress value={doneImgs.length + failedImgs.length} max={Math.max(1, imgs.length)} style={{ width: '100%', height: 6, marginTop: 4 }} />
+                    </>
+                  )}
+                  <ul style={{ listStyle: 'none', margin: '8px 0 0', padding: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {imgs.map((it, idx) => (
+                      <li key={it.id} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', flexWrap: 'wrap', padding: 8, border: '1px solid var(--line)', borderRadius: 8, background: 'var(--bg-card)' }}>
+                        {it.url ? <img src={it.url} alt="" style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 6, border: '1px solid var(--line-soft)', flex: '0 0 auto' }} /> : null}
+                        <div style={{ flex: '1 1 180px', minWidth: 0 }}>
+                          <p style={{ margin: 0, fontSize: 12, overflowWrap: 'anywhere' }}><b>图{idx + 1} · {it.name}</b></p>
+                          <p className="hint" style={{ margin: '2px 0 0' }}>
+                            {imageStatusText(it)}
+                            {it.status === 'error' && it.err ? `：${it.err}` : ''}
+                            {it.status === 'done' && imageSourceText(it) ? ` · ${imageSourceText(it)}` : ''}
+                          </p>
+                          {it.status === 'done' && (
+                            <details style={{ marginTop: 4 }}>
+                              <summary className="hint" style={{ cursor: 'pointer', margin: 0 }}>识别到的文字（认错的字可以直接改）</summary>
+                              <textarea className="imp-text" value={it.text} onChange={(e) => updateImg(it.id, { text: e.target.value })} style={{ minHeight: 90, marginTop: 4 }} />
+                            </details>
+                          )}
+                        </div>
+                        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flex: '0 0 auto' }}>
+                          {it.status === 'error' && (
+                            <button className="btn btn-secondary btn-mini" type="button" disabled={ocrBusy || !it.url} onClick={() => void runBatch([it.id])}>重试</button>
+                          )}
+                          <button className="btn-plain" type="button" disabled={ocrBusy || it.status === 'running'} onClick={() => removeImg(it.id)}>移除</button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                  {failedImgs.length > 0 && !ocrBusy && (
+                    <p className="hint" style={{ margin: '6px 0 0', color: 'var(--st-danger)' }}>
+                      {failedImgs.length} 张识别失败，不计入识别结果；可逐张点「重试」或点下方「重试失败」，其余成功图片仍可先合并预览。
+                    </p>
+                  )}
+                </div>
+              )}
               </>}
             </div>
           )}
 
-          {mode !== 'csv' && raw.trim() !== '' && mode === 'image' && (
-            <div className="field" style={{ marginTop: 16 }}>
-              <label>识别到的文字（认错的字可以直接改）</label>
-              <textarea className="imp-text" value={raw} onChange={(e) => setRaw(e.target.value)} style={{ minHeight: 140 }} />
+          {mode === 'image' && batchConflict.any && (
+            <div className="notice notice--warn" role="alert" style={{ marginTop: 12 }}>
+              <div>
+                <p style={{ margin: 0 }}><b>识别出的医院/日期不一致，可能不是同一份报告</b></p>
+                <p style={{ margin: '4px 0 0' }}>{batchConflictDetail}。合并预览时不会允许挂到同一份报告；可移除或分开识别不一致的图片。</p>
+              </div>
             </div>
           )}
 
@@ -345,10 +618,33 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
           </div>
           <p className="hint" style={{ marginTop: 10 }}>正文里带日期时以正文为准。识别不到的行不会写入，下一步可以逐条查看跳过原因。</p>
           <div className="form-actions">
-            {mode !== 'csv' && (
+            {mode === 'text' && (
               <button className="btn btn-primary" type="button" onClick={() => parse(raw, false)}>解析预览</button>
             )}
-            <button className="btn btn-secondary" type="button" onClick={close}>取消</button>
+            {mode === 'image' && (
+              ocrBusy ? (
+                <button className="btn btn-secondary" type="button" onClick={cancelBatch}>取消识别</button>
+              ) : (
+                <>
+                  {pendingImgs.length > 0 && (
+                    <button className="btn btn-primary" type="button" onClick={() => void runBatch(pendingImgs.map((it) => it.id))}>
+                      开始识别（{pendingImgs.length} 张）
+                    </button>
+                  )}
+                  {failedImgs.length > 0 && (
+                    <button className="btn btn-secondary" type="button" onClick={() => void runBatch(failedImgs.map((it) => it.id))}>
+                      重试失败（{failedImgs.length} 张）
+                    </button>
+                  )}
+                  {doneImgs.length > 0 && (
+                    <button className={pendingImgs.length || failedImgs.length ? 'btn btn-secondary' : 'btn btn-primary'} type="button" onClick={parseImagesPreview}>
+                      合并预览（{doneImgs.length} 张）
+                    </button>
+                  )}
+                </>
+              )
+            )}
+            <button className="btn btn-secondary" type="button" onClick={closeSafely}>取消</button>
           </div>
         </>
       ) : (
@@ -358,6 +654,27 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
               <p style={{ margin: 0 }}>当前成员：<b>{currentMemberName}</b>（这批结果将保存到该成员档案）</p>
             </div>
           </div>
+          {mode === 'image' && imgs.length > 0 && (
+            <div className="notice" role="status" style={{ margin: '12px 0' }}>
+              <div>
+                <p style={{ margin: 0 }}><b>本次图片：{imgs.length} 张</b>（已识别 {doneImgs.length} 张{failedImgs.length ? `，失败 ${failedImgs.length} 张未纳入` : ''}）</p>
+                <p className="hint" style={{ margin: '4px 0 0' }}>
+                  {imgs.map((it, idx) => `图${idx + 1} ${it.name}（${imageStatusText(it)}${it.status === 'done' && imageSourceText(it) ? ` · ${imageSourceText(it)}` : ''}）`).join('；')}
+                </p>
+                {failedImgs.length > 0 && (
+                  <p className="hint" style={{ margin: '4px 0 0' }}>失败图片不进入预览，也不作为结果；可点「返回修改」重试失败的图片后再合并预览。</p>
+                )}
+              </div>
+            </div>
+          )}
+          {batchConflict.any && (
+            <div className="notice notice--warn" role="alert" style={{ margin: '12px 0' }}>
+              <div>
+                <p style={{ margin: 0 }}><b>多张图片的医院/日期不一致，可能不是同一份报告</b></p>
+                <p style={{ margin: '4px 0 0' }}>{batchConflictDetail}。为避免误合并，本次不能挂到同一份报告；可改选「（不关联报告）」按各图来源分别保存，或返回修改移除/分开不一致的图片。</p>
+              </div>
+            </div>
+          )}
           <div className="imp-stat">
             <div><b>{rows.length}</b><span>识别到</span></div>
             <div><b>{picked.length}</b><span>将写入</span></div>
@@ -393,7 +710,7 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
                       <td className="imp-c-check"><input type="checkbox" checked={r.include} aria-label="选择这一行" onChange={(e) => setRow(i, { include: e.target.checked })} /></td>
                       <td className="imp-c-date" data-label="日期">
                         <input type="date" className="imp-in date" value={r.date} onChange={(e) => setRow(i, { date: e.target.value })} />
-                        <span className="imp-c-source">来源：{source.trim() || '未填写'}</span>
+                        <span className="imp-c-source">来源：{rowSource(r) || '未填写'}</span>
                       </td>
                       <td className="imp-c-name">
                         <input className="imp-in name" maxLength={80} value={r.name} onChange={(e) => setRow(i, { name: e.target.value })} />
@@ -453,15 +770,17 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
               </div>
             )}
             <span className="hint" style={{ flexBasis: '100%' }}>
-              {reportId === '__new' && (meta.specimen || meta.apply)
-                ? `已按报告表头预填：${[meta.apply, meta.specimen].filter(Boolean).join(' · ')}，可改；将新建报告并保存到成员「${currentMemberName}」`
-                : reportId === '__new'
-                  ? `将新建一份报告并保存到成员「${currentMemberName}」${ocrFiles.length ? '，刚才的照片一并存成原件' : ''}`
-                  : selectedReportEntry
-                    ? `这批结果将挂到所选报告并保存到成员「${currentMemberName}」：${selectedReportEntry.label}`
-                    : ocrFiles.length
-                      ? '选「＋ 新建一份报告」会把刚才的照片一并存成原件'
-                      : reports.length ? '未关联报告：这批结果会单独保存（逐条新增），不挂到任何报告' : '还没有报告原件，可以选「＋ 新建一份报告」'}
+              {batchConflict.any && reportId
+                ? `来源不一致：${batchConflictDetail}；不能挂到同一份报告，请改为「（不关联报告）」或返回修改。`
+                : reportId === '__new' && (meta.specimen || meta.apply)
+                  ? `已按报告表头预填：${[meta.apply, meta.specimen].filter(Boolean).join(' · ')}，可改；将新建报告并保存到成员「${currentMemberName}」${originalImgs.length ? `，全部 ${originalImgs.length} 张原件一并保存` : ''}`
+                  : reportId === '__new'
+                    ? `将新建一份报告并保存到成员「${currentMemberName}」${originalImgs.length ? `，全部 ${originalImgs.length} 张照片原件一并保存（不覆盖已有报告）` : ''}`
+                    : selectedReportEntry
+                      ? `这批结果将挂到所选报告并保存到成员「${currentMemberName}」：${selectedReportEntry.label}${originalImgs.length ? `；所选报告原件不改动，本次 ${originalImgs.length} 张照片不保存，需要保存原件请改选「＋ 新建一份报告」` : ''}`
+                      : originalImgs.length
+                        ? `选「＋ 新建一份报告」会把全部 ${originalImgs.length} 张照片一并存成原件`
+                        : reports.length ? '未关联报告：这批结果会单独保存（逐条新增），不挂到任何报告' : '还没有报告原件，可以选「＋ 新建一份报告」'}
             </span>
             <p className="hint">同一报告重导会跳过完全匹配的结果，保留同批复测次数。未关联报告的结果会逐条新增。</p>
           </div>
@@ -477,6 +796,7 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
             </details>
           )}
 
+          <p className="hint" style={{ marginTop: 10 }}>只有点击下方「写入」按钮才会保存到档案；识别不会自动入库。写入前会校验档案版本，避免覆盖他人的修改。</p>
           <div className="form-actions">
             <button className="btn btn-primary" type="button" disabled={busy} onClick={() => void commit()}>
               {busy ? '写入中…' : `写入 ${picked.length} 条`}

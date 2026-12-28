@@ -1,8 +1,9 @@
 // 报告弹窗：复刻老版 js/app.modal.js 的报告查看/编辑（openReport / viewReport）。
-// - view 模式：显示报告标题/日期/医院/备注/原件图片 + 关联检验指标链接（点击走 goMetric）。
-// - edit 模式：表单（date/title/panel/specimen/hospital/note）+ 图片原件多选上传 + 每图 OCR。
+// - view 模式：显示报告标题/日期/医院/备注/原件（图片或 PDF）+ 关联检验指标链接（点击走 goMetric）。
+// - edit 模式：表单（date/title/panel/specimen/hospital/note）+ 图片/PDF 原件多选上传 + 每图 OCR；PDF 仅本地选页转图并确认识别。
+// - 新增报告保存前按原件内容或日期/名称/医院核对疑似重复，需明确确认后另存为新报告，不自动合并复测。
 // 保存走 api.putTable('reports', 整表替换)；删除确认后整表移除。
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Icon } from '../../components/icons';
 import { useModal } from '../../components/Modal';
 import { useArchiveIdentity } from '../../components/ArchiveIdentity';
@@ -12,6 +13,11 @@ import { attachmentUrl } from '../../api/profile';
 import { getCapabilities } from '../../api/runtime';
 import type { Report, Lab } from '../../api/types';
 import { visitReportIds } from './ReportPicker';
+import { isPdfFile } from './reportFiles';
+import { ReportAttachment } from './ReportAttachment';
+import { pdfPage } from './pdfPages';
+import { isPdfFileObject, readPdfOriginal } from './reportPdf';
+import { fileContentFingerprint, findDuplicateReports } from './reportDuplicateCheck';
 import { shrinkImage, shrinkDataUrl, IMAGE_PRESETS } from '../../lib/image';
 import { comparatorOf, importedLab, labComparator, mergeReportLabs, parseImportedValue } from '../metrics/labImport';
 
@@ -95,6 +101,25 @@ function ReportModalBody({
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
   const reportIds = useRef<string[]>([]);
+  // PDF 选页本地转图（不自动送识别）：renderedPage 与 page 一致时才允许确认识别。
+  const [pdfOcr, setPdfOcr] = useState<{
+    idx: number; page: number; pages: number | null; image: string;
+    renderedPage: number | null; busy: boolean; err: string;
+  } | null>(null);
+  const pdfReqRef = useRef(0);
+  // 文件内容指纹只随 files 变化重算，避免填写日期/名称时反复扫描大 PDF 的 base64。
+  const duplicateFileFingerprints = useMemo(() => {
+    const set = new Set<string>();
+    for (const f of files) {
+      const fp = fileContentFingerprint(f);
+      if (fp) set.add(fp);
+    }
+    return set;
+  }, [files]);
+  const duplicateMatches = useMemo(
+    () => (report ? [] : findDuplicateReports(reports, { date: draft.date, title: draft.title, hospital: draft.hospital, files }, duplicateFileFingerprints)),
+    [report, reports, draft.date, draft.title, draft.hospital, files, duplicateFileFingerprints],
+  );
   // 解析结果：原文行 + 结构化检验项（可编辑）+ 报告元信息
   type ParsedLab = {
     [key: string]: unknown;
@@ -105,16 +130,20 @@ function ReportModalBody({
   const [importing, setImporting] = useState(false);
   const [importMsg, setImportMsg] = useState<string | null>(null);
 
-  const runOcr = async (idx: number) => {
-    const src = files[idx];
+  const runOcr = async (idx: number, imageSrc?: string) => {
+    const src = imageSrc ?? files[idx];
     if (!src) return;
+    if (!imageSrc && (isPdfFile(src) || /^data:application\/pdf;base64,/i.test(src) || /\.pdf(?:[?#]|$)/i.test(src))) {
+      setImportMsg('PDF 不会直接送图片识别：请点击该 PDF 下方的「选页识别」，在本地选择页码转成图片后再确认识别。');
+      return;
+    }
     setImportMsg(null);
     setOcr({ idx, busy: true, lines: [], err: '', labs: [], meta: {} });
     try {
       // 已存原件是 /files/xx 路径，需先取回二进制转成 dataURL 再交给解析接口
       let dataUrl = src;
-      if (!src.startsWith('data:')) {
-        const url = attachmentUrl(src);
+      if (!dataUrl.startsWith('data:')) {
+        const url = imageSrc ? dataUrl : attachmentUrl(dataUrl);
         if (!url) throw new Error('无法访问报告原件');
         const res = await fetch(url, { cache: 'no-store' });
         if (!res.ok) throw new Error('读取报告原件失败（' + res.status + '）');
@@ -164,6 +193,69 @@ function ReportModalBody({
     }
   };
 
+  // PDF 传经 attachmentUrl 处理的路径给 pdfPage；本地未保存 PDF 是 data URL，attachmentUrl 不识别时回退原 data URL 供本机解析。
+  const pdfSourceUrl = (src: string): string | undefined => {
+    const url = attachmentUrl(src);
+    if (url) return url;
+    return /^data:application\/pdf;base64,/i.test(src) ? src : undefined;
+  };
+
+  const closePdfOcr = () => {
+    pdfReqRef.current += 1;
+    setPdfOcr(null);
+  };
+
+  const loadPdfPage = async (idx: number, page: number, knownPages: number | null = null) => {
+    const src = files[idx];
+    if (!src || !isPdfFile(src)) return;
+    const req = ++pdfReqRef.current;
+    if (!Number.isInteger(page) || page < 1) {
+      setPdfOcr((prev) => (prev && prev.idx === idx ? { ...prev, page, busy: false, image: '', renderedPage: null, err: '请输入不小于 1 的整数页码' } : prev));
+      return;
+    }
+    if (knownPages && page > knownPages) {
+      setPdfOcr((prev) => (prev && prev.idx === idx ? { ...prev, page, busy: false, image: '', renderedPage: null, err: `页码超出范围（共 ${knownPages} 页）` } : prev));
+      return;
+    }
+    setPdfOcr((prev) => (prev && prev.idx === idx ? { ...prev, page, busy: true, err: '' } : prev));
+    try {
+      const target = pdfSourceUrl(src);
+      if (!target) throw new Error('无法访问报告原件');
+      const r = await pdfPage(target, page);
+      if (req !== pdfReqRef.current) return;
+      const total = r.pages > 0 ? r.pages : page;
+      if (page > total) throw new Error(`页码超出范围（共 ${total} 页）`);
+      setPdfOcr((prev) => (prev && prev.idx === idx ? { ...prev, page, pages: total, image: r.image, renderedPage: page, busy: false, err: '' } : prev));
+    } catch (e) {
+      if (req !== pdfReqRef.current) return;
+      setPdfOcr((prev) => (prev && prev.idx === idx ? { ...prev, page, busy: false, image: '', renderedPage: null, err: e instanceof Error ? e.message : String(e) } : prev));
+    }
+  };
+
+  const openPdfOcr = (idx: number) => {
+    const src = files[idx];
+    if (!src || !isPdfFile(src)) return;
+    setOcr(null);
+    setImportMsg(null);
+    setPdfOcr({ idx, page: 1, pages: null, image: '', renderedPage: null, busy: false, err: '' });
+    void loadPdfPage(idx, 1);
+  };
+
+  const recognizePdfPage = async () => {
+    if (!pdfOcr) return;
+    const { idx, page, image, renderedPage, busy } = pdfOcr;
+    if (busy || !image || renderedPage !== page) return;
+    const ok = await confirm({
+      title: `确认识别 PDF 第 ${page} 页？`,
+      message: '将只把这一页在浏览器本地转成的图片发送给多模态模型识别文字和检验项，不会上传整份 PDF。\n识别失败不影响保存原件；识别结果需你核对后再确认入库。',
+      confirmText: '确认识别',
+      cancelText: '取消',
+    });
+    if (!ok) return;
+    closePdfOcr();
+    await runOcr(idx, image);
+  };
+
   const updateOcrLab = (i: number, field: keyof ParsedLab, val: string) => {
     setOcr((prev) => {
       if (!prev) return prev;
@@ -202,8 +294,25 @@ function ReportModalBody({
     return { primaryId, replacements, next: [...reports.filter((r) => !ids.has(r.id)), ...replacements] };
   };
 
+  const confirmDuplicateIfNeeded = async (): Promise<boolean> => {
+    if (report) return true;
+    const duplicates = findDuplicateReports(reports, { date: draft.date, title: draft.title, hospital: draft.hospital, files });
+    if (!duplicates.length) return true;
+    const lines = duplicates.map((m, i) => {
+      const r = m.report;
+      return `${i + 1}. ${r.date || '日期待确认'}　${r.title || '未命名报告'}${r.hospital ? ` · ${r.hospital}` : ''}（${m.reasons.join('、')}）`;
+    });
+    return confirm({
+      title: `发现 ${duplicates.length} 份疑似重复报告`,
+      message: `核对到以下已有报告：\n${lines.join('\n')}\n\n不会自动合并或覆盖已有报告。若这是复测或另一份独立报告，请确认后另存为新报告。`,
+      confirmText: '仍要保存为新报告',
+      cancelText: '返回核对',
+    });
+  };
+
   const importLabs = async () => {
     if (!data || !ocr?.labs.length || importing) return;
+    if (!(await confirmDuplicateIfNeeded())) return;
     setImporting(true);
     setImportMsg(null);
     try {
@@ -237,10 +346,44 @@ function ReportModalBody({
 
   const onPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fs = Array.from(e.target.files || []);
-    const urls = await Promise.all(fs.map(readReportImage));
-    setFiles((prev) => [...prev, ...urls]);
+    if (!fs.length) return;
+    const urls: string[] = [];
+    const errs: string[] = [];
+    for (const f of fs) {
+      try {
+        if (isPdfFileObject(f)) {
+          urls.push(await readPdfOriginal(f));
+        } else if (f.type && !f.type.startsWith('image/')) {
+          throw new Error('仅支持图片或 PDF');
+        } else {
+          urls.push(await readReportImage(f));
+        }
+      } catch (err) {
+        errs.push(`「${f.name || '未命名文件'}」${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    if (urls.length) setFiles((prev) => [...prev, ...urls]);
+    setImportMsg(errs.length ? `部分文件未添加：${errs.join('；')}` : null);
     if (fileRef.current) fileRef.current.value = '';
     if (cameraRef.current) cameraRef.current.value = '';
+  };
+
+  // 移除原件时同步修正 OCR / PDF 选页指向的下标，避免识别结果落到别的原件上。
+  const removeFile = (i: number) => {
+    setFiles((p) => p.filter((_, j) => j !== i));
+    setOcr((prev) => {
+      if (!prev) return prev;
+      if (prev.idx === i) return null;
+      return prev.idx > i ? { ...prev, idx: prev.idx - 1 } : prev;
+    });
+    setPdfOcr((prev) => {
+      if (!prev) return prev;
+      if (prev.idx === i) {
+        pdfReqRef.current += 1;
+        return null;
+      }
+      return prev.idx > i ? { ...prev, idx: prev.idx - 1 } : prev;
+    });
   };
 
   /**
@@ -263,6 +406,7 @@ function ReportModalBody({
 
   const save = async () => {
     if (!data || (!draft.title.trim() && !files.length)) return;
+    if (!(await confirmDuplicateIfNeeded())) return;
     setSaving(true);
     try {
       const { primaryId, next } = reportRows();
@@ -283,7 +427,7 @@ function ReportModalBody({
     if (!data || !report) return;
     const ok = await confirm({
       title: '删除这份报告？',
-      message: '原件图片也会一并移除，且无法恢复。',
+      message: '关联的原件（图片 / PDF）也会一并移除，且无法恢复。',
       confirmText: '删除',
       cancelText: '取消',
       danger: true,
@@ -323,7 +467,6 @@ function ReportModalBody({
   };
 
   if (curMode === 'view' && report) {
-    const original = attachmentUrl(report.file);
     return (
       <>
         <div className="modal-head">
@@ -334,12 +477,10 @@ function ReportModalBody({
           <button className="modal-close" type="button" aria-label="关闭" onClick={close}><Icon name="close" /></button>
         </div>
         <div style={{ display: 'flex', gap: 'var(--sp-4)', alignItems: 'flex-start', flexWrap: 'wrap' }}>
-          {original ? (
-            <a href={original} target="_blank" rel="noreferrer">
-              <img src={original} alt={report.title} style={{ width: 160, height: 160, objectFit: 'cover', borderRadius: 'var(--r-sm)', border: '1px solid var(--line)' }} />
-            </a>
+          {report.file ? (
+            <ReportAttachment src={report.file} alt={report.title || '报告原件'} size={160} />
           ) : (
-            <div className="hint">（无原件图片）</div>
+            <div className="hint">（无原件）</div>
           )}
           <div style={{ flex: 1, minWidth: 240 }}>
             {report.note ? <p className="hint" style={{ margin: '0 0 8px', whiteSpace: 'pre-wrap' }}>备注：{report.note}</p> : null}
@@ -432,6 +573,7 @@ function ReportModalBody({
   const ocrSupported = Boolean(getCapabilities().ocr);
   // 已有报告编辑沿用原流程（有能力即可逐张识别）；新增报告按选图前选择的保存方式决定。
   const extractMode = ocrSupported && (Boolean(report) || saveIntent === 'extract');
+  const pdfPageReady = !!pdfOcr && !pdfOcr.busy && !!pdfOcr.image && pdfOcr.renderedPage === pdfOcr.page;
   const intentCardStyle = (active: boolean, disabled = false): React.CSSProperties => ({
     display: 'flex',
     alignItems: 'flex-start',
@@ -450,7 +592,7 @@ function ReportModalBody({
       <div className="modal-head">
         <div>
           <h2>{report ? '编辑报告' : '存一份报告'}</h2>
-          <p>拍照或选择图片，支持多选 JPG / PNG / WebP 等常见图片（PDF、Word 文档暂不支持）；名称和日期以后可以补</p>
+          <p>拍照或选择图片 / PDF，支持多选 JPG / PNG / WebP 等常见图片和单个 PDF（限 20 MiB）；名称和日期以后可以补</p>
           <p className="modal-archive" style={{ margin: '4px 0 0', overflowWrap: 'anywhere' }}>
             将保存到「<b>{memberLabel}</b>」的档案
           </p>
@@ -461,15 +603,15 @@ function ReportModalBody({
       {!report && (
         <div style={{ marginBottom: 'var(--sp-4)' }}>
           <p style={{ margin: '0 0 6px', fontSize: 13 }}>
-            <b>选图前先选择保存方式</b>
-            <span className="hint" style={{ margin: '0 0 0 6px' }}>之后也可以改，已选原图不用重选</span>
+            <b>选择原件前先选择保存方式</b>
+            <span className="hint" style={{ margin: '0 0 0 6px' }}>之后也可以改，已选原件不用重选</span>
           </p>
           <div role="radiogroup" aria-label="保存方式" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <label style={intentCardStyle(saveIntent === 'original')}>
               <input type="radio" name="reportSaveIntent" checked={saveIntent === 'original'} onChange={() => setSaveIntent('original')} style={{ margin: '2px 0 0', flexShrink: 0 }} />
               <span>
                 <b>仅存原件</b>
-                <span className="hint" style={{ display: 'block', margin: 0 }}>只把照片存入档案，不调用识别；日期可留空，之后随时补。</span>
+                <span className="hint" style={{ display: 'block', margin: 0 }}>只把照片或 PDF 存入档案，不调用识别；日期可留空，之后随时补。</span>
               </span>
             </label>
             <label style={intentCardStyle(saveIntent === 'extract', !ocrSupported)}>
@@ -477,13 +619,13 @@ function ReportModalBody({
               <span>
                 <b>同时提取结果</b>
                 <span className="hint" style={{ display: 'block', margin: 0 }}>
-                  {ocrSupported ? '选图后由你逐张点击「识别文字」，核对后再确认入库。' : '当前环境未启用多模态识别，暂时只能仅存原件。'}
+                  {ocrSupported ? '选好后由你逐份点击「识别文字」，核对后再确认入库；PDF 不直接识别，需先选页转图并确认。' : '当前环境未启用多模态识别，暂时只能仅存原件。'}
                 </span>
               </span>
             </label>
           </div>
           <p className="hint" style={{ margin: '6px 0 0' }}>
-            识别不会自动上传、也不会自动写检验：只有点「识别文字」才送识别，只有点「确认入库」才写入指标。想粘贴文本或用 CSV 批量录入检验，请到「指标趋势」里录入。
+            识别不会自动上传、也不会自动写检验：图片点「识别文字」、PDF 选页转图并确认后才送识别，只有点「确认入库」才写入指标。想粘贴文本或用 CSV 批量录入检验，请到「指标趋势」里录入。
           </p>
         </div>
       )}
@@ -495,25 +637,98 @@ function ReportModalBody({
         </label>
         <label className="btn btn-secondary">
           <Icon name="upload" />选择文件
-          <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => void onPick(e)} />
+          <input ref={fileRef} type="file" accept="image/*,application/pdf,.pdf" multiple hidden onChange={(e) => void onPick(e)} />
         </label>
       </div>
       {!report && extractMode && (
         <div className="notice" role="status" style={{ marginTop: 'var(--sp-3)' }}>
           {files.length === 0
-            ? '下一步：先拍照或选择文件；选好后不会自动识别，需要你逐张点击原图下方的「识别文字」。'
-            : `下一步：已选 ${files.length} 张原图，无需重选；请逐张点击下方原图下的「识别文字」，核对结果后再点「确认入库」。识别失败也不影响保存原件。`}
+            ? '下一步：先拍照或选择文件；选好后不会自动识别，需要你逐份点击原件下方的「识别文字」（PDF 需先选页转图并确认）。'
+            : `下一步：已选 ${files.length} 份原件，无需重选；请逐份点击下方原件下的「识别文字」，核对结果后再点「确认入库」（PDF 不直接送识别，需选页并确认识别）。识别失败也不影响保存原件。`}
         </div>
       )}
       {files.length > 0 && (
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 'var(--sp-4)' }}>
           {files.map((f, i) => (
             <div key={i} style={{ position: 'relative' }}>
-              <img src={attachmentUrl(f)} alt="原件" style={{ width: 80, height: 80, objectFit: 'cover', borderRadius: 'var(--r-sm)', border: '1px solid var(--line)' }} />
-              <button className="icon-btn" type="button" aria-label="移除" style={{ position: 'absolute', top: -6, right: -6, background: 'var(--bg-card)', borderRadius: '50%' }} onClick={() => setFiles((p) => p.filter((_, j) => j !== i))}><Icon name="close" /></button>
-              {extractMode && <button className="btn-plain" type="button" style={{ display: 'block', margin: '4px auto 0', fontSize: 12 }} onClick={() => void runOcr(i)}>识别文字</button>}
+              <ReportAttachment src={f} alt="原件" size={80} />
+              <button className="icon-btn" type="button" aria-label="移除" style={{ position: 'absolute', top: -6, right: -6, background: 'var(--bg-card)', borderRadius: '50%' }} onClick={() => removeFile(i)}><Icon name="close" /></button>
+              {extractMode && (
+                <button
+                  className="btn-plain"
+                  type="button"
+                  style={{ display: 'block', margin: '4px auto 0', fontSize: 12 }}
+                  onClick={() => {
+                    if (isPdfFile(f)) openPdfOcr(i);
+                    else void runOcr(i);
+                  }}
+                >
+                  {isPdfFile(f) ? '选页识别' : '识别文字'}
+                </button>
+              )}
             </div>
           ))}
+        </div>
+      )}
+      {!report && duplicateMatches.length > 0 && (
+        <div className="notice notice--danger" role="status" style={{ marginTop: 'var(--sp-3)' }}>
+          <p style={{ margin: 0 }}><b>发现 {duplicateMatches.length} 份疑似重复的已有报告：</b></p>
+          <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+            {duplicateMatches.map((m) => (
+              <li key={m.report.id}>
+                {m.report.date || '日期待确认'}　{m.report.title || '未命名报告'}
+                {m.report.hospital ? ` · ${m.report.hospital}` : ''}（{m.reasons.join('；')}）
+              </li>
+            ))}
+          </ul>
+          <p className="hint" style={{ margin: '4px 0 0' }}>不会自动合并或覆盖已有报告；若为复测或另一份独立报告，保存时会请你确认后另存为新报告。</p>
+        </div>
+      )}
+      {pdfOcr && extractMode && (
+        <div style={{ marginTop: 'var(--sp-4)', padding: 12, background: 'var(--bg-sunken)', borderRadius: 'var(--r-sm)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+            <b style={{ fontSize: 13 }}>PDF 选页转图识别</b>
+            <button className="btn-plain" type="button" style={{ fontSize: 12 }} onClick={closePdfOcr}>关闭</button>
+          </div>
+          <p className="hint" style={{ margin: '0 0 8px' }}>
+            PDF 不会直接送去识别：先在浏览器本地把所选页转成图片，核对页码后再确认识别。{pdfOcr.pages ? `共 ${pdfOcr.pages} 页。` : ''}
+          </p>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12.5 }}>
+              页码
+              <input
+                type="number"
+                min={1}
+                max={pdfOcr.pages || undefined}
+                value={pdfOcr.page}
+                onChange={(e) => {
+                  const next = Math.max(1, Math.floor(Number(e.target.value) || 1));
+                  setPdfOcr((prev) => (prev ? { ...prev, page: next, err: '' } : prev));
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void loadPdfPage(pdfOcr.idx, pdfOcr.page, pdfOcr.pages);
+                  }
+                }}
+                style={{ width: 64 }}
+              />
+              {pdfOcr.pages ? `/ ${pdfOcr.pages} 页` : ''}
+            </label>
+            <button className="btn btn-secondary btn-mini" type="button" disabled={pdfOcr.busy} onClick={() => void loadPdfPage(pdfOcr.idx, pdfOcr.page, pdfOcr.pages)}>
+              {pdfOcr.busy ? '本地转图中…' : '本地预览本页'}
+            </button>
+            <button className="btn btn-primary btn-mini" type="button" disabled={!pdfPageReady} onClick={() => void recognizePdfPage()}>
+              识别本页文字
+            </button>
+          </div>
+          {pdfOcr.err && <p className="hint" style={{ margin: '8px 0 0', color: 'var(--st-danger)' }}>{pdfOcr.err}</p>}
+          {pdfOcr.image && pdfOcr.renderedPage === pdfOcr.page && (
+            <div style={{ marginTop: 8 }}>
+              <img src={pdfOcr.image} alt={`PDF 第 ${pdfOcr.page} 页预览`} style={{ maxWidth: 160, maxHeight: 160, borderRadius: 'var(--r-sm)', border: '1px solid var(--line)' }} />
+              <p className="hint" style={{ margin: '4px 0 0' }}>以上是本地转换的第 {pdfOcr.page} 页预览，尚未发送识别；点「识别本页文字」后还会请你确认。</p>
+            </div>
+          )}
         </div>
       )}
       {ocr && extractMode && (
@@ -521,7 +736,7 @@ function ReportModalBody({
           {ocr.busy ? <p className="hint" style={{ margin: 0 }}>正在识别（需要多模态模型）…</p> : ocr.err ? (
             <>
               <p className="hint" style={{ margin: 0, color: 'var(--st-danger)' }}>{ocr.err}</p>
-              <p className="hint" style={{ margin: '6px 0 0' }}>识别失败不影响保留原件：可直接点下方「保存」把已选原图存入档案，也可重新点「识别文字」重试或手动填写备注。</p>
+              <p className="hint" style={{ margin: '6px 0 0' }}>识别失败不影响保留原件：可直接点下方「保存」把已选原件（含 PDF）存入档案，也可重新点识别按钮重试或手动填写备注。</p>
             </>
           ) : (
             <>

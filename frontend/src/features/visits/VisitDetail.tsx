@@ -3,10 +3,10 @@ import { api } from '../../api/client';
 import type { Visit } from '../../api/types';
 import { useHead } from '../../components/head';
 import { useStore } from '../../store/useStore';
-import { attachmentUrl } from '../../api/profile';
 import { Icon } from '../../components/icons';
 import { useModal } from '../../components/Modal';
 import { useReportModal } from '../reports/ReportModal';
+import { ReportAttachment } from '../reports/ReportAttachment';
 import { ReportPicker, visitReportIds } from '../reports/ReportPicker';
 import { useMedModal } from '../meds/MedModal';
 import { useTodoModal } from '../todos/TodoModal';
@@ -265,7 +265,7 @@ export function VisitDetail({ id, onBack, onEdit, go, back }: Props) {
             {linkedReports.map((r) => (
               <div className="row" key={r.id}>
                 <button className="rp-thumb" type="button" onClick={() => viewReport(r)} aria-label="查看原件">
-                  {r.file ? <img src={attachmentUrl(r.file)} alt="" /> : <span>未添加原件</span>}
+                  {r.file ? <ReportAttachment src={r.file} alt={r.title || '报告原件'} /> : <span>未添加原件</span>}
                 </button>
                 <div className="row-main">
                   <p className="row-title">{r.title || '未命名报告'}</p>

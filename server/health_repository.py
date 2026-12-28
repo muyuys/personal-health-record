@@ -3,6 +3,7 @@
 """Member-scoped v3 record, attachment and backup repository."""
 
 import base64
+import binascii
 from contextlib import closing, contextmanager, nullcontext
 import contextvars
 import hashlib
@@ -17,6 +18,7 @@ import time
 from pathlib import Path
 
 MAX_IMAGE = 24 * 1024 * 1024
+MAX_PDF = 20 * 1024 * 1024
 
 BACKUP_KEEP_DAYS = 30        # 每日滚动备份保留天数（每天最多 1 份）
 EXPORT_REMIND_DAYS = 7       # 超过多少天没导出 JSON 就提醒用户
@@ -684,6 +686,7 @@ def replace_labs(rows):
 # ---------------------------------------------------------------- 报告图片
 
 DATA_URL = re.compile(r"^data:image/(jpeg|jpg|png|webp);base64,(.+)$", re.S)
+PDF_DATA_URL = re.compile(r"^data:application/pdf;base64,(.*)$", re.S)
 FILE_URL = re.compile(r"^/files/([^/?#\\]+)(?:\?profile=[A-Za-z0-9_-]+)?$")
 
 
@@ -722,15 +725,35 @@ def attachment_path(name: str) -> Path | None:
     return None
 
 
-def _store_file(data_url, *, report_id=None):
+def _decode_pdf(data_url):
+    match = PDF_DATA_URL.match(data_url or "")
+    if not match:
+        return None
+    try:
+        raw = base64.b64decode(match.group(1), validate=True)
+    except (ValueError, binascii.Error):
+        raise ValueError("PDF 附件编码无效") from None
+    if len(raw) > MAX_PDF:
+        raise ValueError("PDF 附件过大")
+    if not raw.startswith(b"%PDF-") or not raw.rstrip(b" \t\r\n").endswith(b"%%EOF"):
+        raise ValueError("PDF 附件格式无效")
+    return raw
+
+
+def _store_file(data_url, *, report_id=None, allow_pdf=False):
     """Store immutable originals. Removing a reference retains the original file."""
     m = DATA_URL.match(data_url or "")
-    if not m:
+    raw = None
+    if m:
+        ext = "png" if m.group(1) == "png" else ("webp" if m.group(1) == "webp" else "jpg")
+        raw = base64.b64decode(m.group(2), validate=True)
+        if len(raw) > MAX_IMAGE:
+            raise ValueError("附件过大")
+    elif allow_pdf and PDF_DATA_URL.match(data_url or ""):
+        raw = _decode_pdf(data_url)
+        ext = "pdf"
+    else:
         return ""
-    ext = "png" if m.group(1) == "png" else ("webp" if m.group(1) == "webp" else "jpg")
-    raw = base64.b64decode(m.group(2), validate=True)
-    if len(raw) > MAX_IMAGE:
-        raise ValueError("附件过大")
     name = f"original-{hashlib.sha256(raw).hexdigest()}.{ext}"
     if isinstance(report_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,120}", report_id):
         legacy_name = f"{report_id}.{ext}"
@@ -764,8 +787,8 @@ def replace_reports(rows):
         prepared = []
         for r in rows:
             f = r.get("file") or ""
-            if DATA_URL.match(f):
-                new = _store_file(f, report_id=r["id"])
+            if DATA_URL.match(f) or PDF_DATA_URL.match(f):
+                new = _store_file(f, report_id=r["id"], allow_pdf=True)
             elif FILE_URL.match(f):
                 new = "/files/" + FILE_URL.match(f).group(1)
             else:
@@ -948,10 +971,15 @@ def replace_diet_days(rows):
     def _persist_one(val):
         """把单张照片值（dataURL 或 /files/ 路径）落成 /files/xx，返回新路径。"""
         v = val or ""
+        if PDF_DATA_URL.match(v):
+            raise ValueError("PDF 仅支持作为报告附件")
         if DATA_URL.match(v):
             return _store_file(v)
         if FILE_URL.match(v):
-            return "/files/" + FILE_URL.match(v).group(1)
+            name = FILE_URL.match(v).group(1)
+            if Path(name).suffix.lower() == ".pdf":
+                raise ValueError("PDF 仅支持作为报告附件")
+            return "/files/" + name
         return _s(v)
 
     def _persist_photo(ph):
@@ -1036,8 +1064,11 @@ def export_payload():
         if p is None:
             return "" if m else value
         ext = p.suffix.lstrip(".").lower()
+        encoded = base64.b64encode(p.read_bytes()).decode()
+        if ext == "pdf":
+            return "data:application/pdf;base64," + encoded
         mime = "jpeg" if ext in ("jpg", "jpeg") else ext
-        return f"data:image/{mime};base64," + base64.b64encode(p.read_bytes()).decode()
+        return f"data:image/{mime};base64," + encoded
 
     for report in d["reports"]:
         report["file"] = portable_file(report.get("file") or "")

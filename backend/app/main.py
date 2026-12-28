@@ -27,6 +27,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 NO_STORE = {"Cache-Control": "no-store"}
 NO_WORKSPACE = "尚未连接健康档案，请配置外部工作区并重启服务"
 INLINE_FILE_HEADERS = {"X-Content-Type-Options": "nosniff"}
+PDF_FILE_HEADERS = {**INLINE_FILE_HEADERS, "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox"}
+
+
+def _file_response(target: Path) -> FileResponse:
+    if target.suffix.lower() == ".pdf":
+        return FileResponse(target, media_type="application/pdf", headers=PDF_FILE_HEADERS)
+    return FileResponse(target, headers=INLINE_FILE_HEADERS)
 
 
 class InitializationRequired(WorkspaceError):
@@ -176,7 +183,7 @@ def create_app(*, authorize: Callable[[Request], None] | None = None) -> FastAPI
             target = hs.attachment_path(name)
         if target is None:
             raise HTTPException(404, "文件不存在")
-        return FileResponse(target, headers=INLINE_FILE_HEADERS)
+        return _file_response(target)
 
     @private.get("/api/originals/{relative:path}")
     def serve_original(relative: str, pid: str = Depends(resolve_profile)):
@@ -184,7 +191,7 @@ def create_app(*, authorize: Callable[[Request], None] | None = None) -> FastAPI
             target = hs.original_path(relative)
         if target is None:
             raise HTTPException(404, "文件不存在")
-        return FileResponse(target, headers=INLINE_FILE_HEADERS)
+        return _file_response(target)
 
     @private.get("/api/documents/{relative:path}")
     def read_document(relative: str, pid: str = Depends(resolve_profile)):
