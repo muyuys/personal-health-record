@@ -106,6 +106,11 @@ function Views() {
   const searchRef = useRef(openSearch);
   searchRef.current = openSearch;
 
+  // 离开编辑路由后清掉编辑目标，避免之后从历史返回 new-visit 时误带旧记录
+  useEffect(() => {
+    if (route.name !== 'new-visit') setEditing(undefined);
+  }, [route.name]);
+
   // 全局 `/` 快捷键唤起全局搜索弹层（输入框内与弹层已打开时除外）
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

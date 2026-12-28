@@ -62,6 +62,37 @@ async function request<T>(path: string, init?: RequestInit, options: { snapshotW
   return result as T;
 }
 
+export type StandardExportFormat = 'sqlite' | 'csv';
+
+export interface StandardArchivePreview {
+  code: string;
+  counts: Record<string, number>;
+}
+
+export interface StandardArchivePreviewResult {
+  format: string;
+  codeLabel: string;
+  archives: StandardArchivePreview[];
+}
+
+export interface StandardImportMapping {
+  sourceCode: string;
+  targetCode: string;
+  targetName?: string;
+  targetRelation?: string;
+}
+
+export interface StandardImportResult {
+  results?: { targetName?: string; counts?: Record<string, number> }[];
+  [key: string]: unknown;
+}
+
+export interface MemberProfile {
+  id: string;
+  name: string;
+  relation?: string;
+}
+
 interface SnapshotWriteResult { ok: boolean; snapshotVersion?: string }
 
 function hasSnapshotVersion(version: unknown): version is string {
@@ -131,18 +162,19 @@ export const api = {
     request<{ ok: boolean }>('/api/labs/map', { method: 'POST', body: JSON.stringify({ name, analyteId }) }),
   importBackup: (data: unknown, version: string | undefined) =>
     putSnapshotRows<SnapshotWriteResult & { labs: number; reports: number }>('/api/import', data, version, 'POST'),
+  // 仅当前成员档案的 JSON 备份（含当前成员的报告照片，不含其他成员）
   exportUrl: () => withProfileQuery(BASE + '/api/export'),
-  // 标准格式整包（匿名，按档案码）：SQLite / CSV，均为 ZIP 下载
-  exportStandardUrl: (format: 'sqlite' | 'csv') => `${BASE}/api/export/standard?format=${format}`,
-  previewStandard: (data: { fileBase64: string; format: 'sqlite' | 'csv' }) =>
-    request<{ format: string; codeLabel: string; archives: { code: string; counts: Record<string, number> }[] }>(
+  // 标准格式整包（ZIP 下载）：包含全部成员档案；正文可能含姓名、身份资料等个人信息；不含报告照片
+  exportStandardUrl: (format: StandardExportFormat) => `${BASE}/api/export/standard?format=${format}`,
+  previewStandard: (data: { fileBase64: string; format: StandardExportFormat }) =>
+    request<StandardArchivePreviewResult>(
       '/api/import/standard/preview', { method: 'POST', body: JSON.stringify(data) },
     ),
   importStandard: (data: {
-    fileBase64: string; format: 'sqlite' | 'csv';
-    mappings: { sourceCode: string; targetCode: string; targetName?: string; targetRelation?: string }[];
+    fileBase64: string; format: StandardExportFormat;
+    mappings: StandardImportMapping[];
     mode: 'merge' | 'replace';
-  }) => request<any>('/api/import/standard', { method: 'POST', body: JSON.stringify(data) }),
+  }) => request<StandardImportResult>('/api/import/standard', { method: 'POST', body: JSON.stringify(data) }),
 
   // 整表替换：键名与后端路由一一对应
   putTable: <T = unknown>(table: string, rows: T[], version: string | undefined) =>
@@ -198,7 +230,7 @@ export const api = {
       });
     },
     mcpConfig: () => request<any>('/api/mcp/config'),
-    profiles: () => request<{ profiles: any[] }>('/api/profiles'),
+    profiles: () => request<{ profiles: MemberProfile[] }>('/api/profiles'),
     saveProfile: (data: { id?: string; name: string; relation?: string }) =>
       request<any>('/api/profiles', { method: 'POST', body: JSON.stringify(data) }),
   },

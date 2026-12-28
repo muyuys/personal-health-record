@@ -1,5 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useHead } from '../../components/head';
+import {
+  archiveMemberLabel,
+  clearMembersReturnRoute,
+  publishArchiveProfiles,
+  readMembersReturnRoute,
+  useArchiveIdentity,
+} from '../../components/ArchiveIdentity';
 import { api } from '../../api/client';
 import { getActiveProfile, switchProfile } from '../../api/profile';
 
@@ -9,8 +16,11 @@ interface Member {
   relation?: string;
 }
 
+const memberNameForList = (m: Member) => (typeof m.name === 'string' && m.name.trim()) || '未命名成员';
+
 export function MembersView({ go }: { go: (to: string) => void }) {
   const { setHead } = useHead();
+  const archiveIdentity = useArchiveIdentity();
   const [members, setMembers] = useState<Member[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -19,7 +29,16 @@ export function MembersView({ go }: { go: (to: string) => void }) {
   const [relation, setRelation] = useState('');
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState('');
+  const [returnTo, setReturnTo] = useState('');
   const active = getActiveProfile();
+
+  // 等 Shell 记录好进入成员管理前的页面地址后再读取，保证首次进入也能显示「返回刚才的页面」。
+  useEffect(() => {
+    const syncReturnRoute = () => setReturnTo(readMembersReturnRoute());
+    syncReturnRoute();
+    const timer = window.setTimeout(syncReturnRoute, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     setHead({
@@ -40,7 +59,9 @@ export function MembersView({ go }: { go: (to: string) => void }) {
     setError('');
     try {
       const res = await api.ai.profiles();
-      setMembers(res.profiles as Member[]);
+      const list = (res.profiles as Member[]) || [];
+      setMembers(list);
+      publishArchiveProfiles(list, getActiveProfile());
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -49,7 +70,7 @@ export function MembersView({ go }: { go: (to: string) => void }) {
   };
 
   useEffect(() => {
-    load();
+    void load();
   }, []);
 
   const resetForm = () => {
@@ -68,21 +89,30 @@ export function MembersView({ go }: { go: (to: string) => void }) {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) {
+    const savedName = name.trim();
+    if (!savedName) {
       setStatus('请填写称呼');
       return;
     }
+    const editing = !!editingId;
+    const editingActive = editing && editingId === active;
     setSaving(true);
     setStatus('');
     try {
       await api.ai.saveProfile({
         ...(editingId ? { id: editingId } : {}),
-        name: name.trim(),
+        name: savedName,
         relation: relation.trim(),
       });
       resetForm();
       await load();
-      setStatus('');
+      setStatus(
+        editingActive
+          ? `已保存，当前档案已更新为「${savedName}」`
+          : editing
+            ? `已保存成员「${savedName}」`
+            : `已添加成员「${savedName}」`,
+      );
     } catch (err) {
       setStatus((err as Error).message);
     } finally {
@@ -90,7 +120,32 @@ export function MembersView({ go }: { go: (to: string) => void }) {
     }
   };
 
-  const activeName = (members.find((m) => m.id === active) || {}).name || (active === 'default' ? '我的档案' : '成员档案');
+  // 切换成员先切回原任务地址，再整页重载切换成员：可回到原任务，但旧页面草稿随重载丢弃、不会带过去。
+  const switchTo = (m: Member) => {
+    const target = returnTo || readMembersReturnRoute();
+    if (target) {
+      clearMembersReturnRoute();
+      setReturnTo('');
+      location.hash = target;
+    }
+    switchProfile(m.id);
+  };
+
+  const returnToTask = () => {
+    if (!returnTo) return;
+    const target = returnTo.replace(/^#\//, '');
+    clearMembersReturnRoute();
+    setReturnTo('');
+    go(target);
+  };
+
+  const activeMember = members.find((m) => m.id === active);
+  // 只展示真实称呼；列表未返回或读取失败时用中性文字，不回退到默认名，也不暴露技术 ID。
+  const activeName = archiveIdentity.status === 'ready'
+    ? archiveIdentity.label
+    : activeMember
+      ? archiveMemberLabel(activeMember.name)
+      : '当前成员';
 
   return (
     <div className="feature-settings">
@@ -100,6 +155,14 @@ export function MembersView({ go }: { go: (to: string) => void }) {
           <p>
             当前正在查看：<b>{activeName}</b>。这是同一台电脑上的家庭档案，成员切换不提供独立账户登录。
           </p>
+          {returnTo ? (
+            <p className="hint" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+              <button className="btn btn-mini" type="button" onClick={returnToTask}>
+                返回刚才的页面
+              </button>
+              <span>返回原任务时不会带上之前未保存的草稿。</span>
+            </p>
+          ) : null}
         </div>
         <div className="feature-panel">
           {loading ? (
@@ -113,12 +176,17 @@ export function MembersView({ go }: { go: (to: string) => void }) {
               {members.map((m) => (
                 <li key={m.id}>
                   <span>
-                    <b>{m.name}</b>
+                    <b>{memberNameForList(m)}</b>
                     <small>{m.relation || '关系未填写'}</small>
                   </span>
                   <div className="member-row-actions">
                     {m.id !== active ? (
-                      <button className="btn btn-mini" type="button" onClick={() => switchProfile(m.id)}>
+                      <button
+                        className="btn btn-mini"
+                        type="button"
+                        title="切换成员会重新载入页面，不带入未保存的草稿"
+                        onClick={() => switchTo(m)}
+                      >
                         切换档案
                       </button>
                     ) : (

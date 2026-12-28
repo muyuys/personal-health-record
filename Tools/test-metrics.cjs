@@ -30,8 +30,12 @@ test('空腹与餐后血糖不合并，检验与体征不合并', () => {
 test('覆盖体重、围度和睡眠，不补造缺失项目',()=>{
   const g=M.collect({weights:[{id:'w',date:'2026-01-01',kg:70}],body:[{id:'b',date:'2026-01-01',waist:80}],sleepLogs:[{id:'s',date:'2026-01-01',hours:7,score:null}]});assert.deepEqual(g.map(x=>x.label).sort(),['体重','腰围','睡眠时长'].sort());
 });
-test('保留同日每次测量与小数差值，不聚合平均',()=>{
- const g=M.collect({labs:[row('a',0.1),row('b',0.2),row('c',0.3)]})[0];assert.equal(g.records.length,3);assert.equal(M.summary(g.records).delta,0.1);assert.equal(M.summary(g.records).days,1);
+test('保留同日每次测量，无 observedAt 时不计算小数差值',()=>{
+ const g=M.collect({labs:[row('a',0.1),row('b',0.2),row('c',0.3)]})[0];assert.equal(g.records.length,3);assert.equal(M.summary(g.records).delta,null);assert.equal(M.summary(g.records).days,1);
+});
+test('同日多条按实际 observedAt 日期T时分排序计算差值',()=>{
+ const g=M.collect({labs:[row('a',0.2,{observedAt:'2026-01-01T09:00'}),row('b',0.1,{observedAt:'2026-01-01T08:00'}),row('c',0.3,{observedAt:'2026-01-01T10:00'})]})[0];
+ assert.equal(g.records.length,3);assert.equal(M.summary(g.records).delta,0.1);
 });
 test('非法日期排除且输入保持不变',()=>{
  const d={labs:[row('a',1,{date:'2026-02-30'}),row('b',2)]};const before=JSON.stringify(d);assert.equal(M.collect(d)[0].records.length,1);assert.equal(JSON.stringify(d),before);assert.deepEqual(M.collect({}),[]);

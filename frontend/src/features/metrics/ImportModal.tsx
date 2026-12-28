@@ -8,15 +8,18 @@
 // 不可违反的口径：
 //   - 只做转写不做推断：识别不到就留空 + 标 problems，低置信度默认不勾选。
 //   - 报告没印单位 → 写入时记「—」，不编造单位。
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Icon } from '../../components/icons';
 import { useModal } from '../../components/Modal';
+import { useArchiveIdentity } from '../../components/ArchiveIdentity';
 import { useStore } from '../../store/useStore';
 import { api, nextSnapshotVersion } from '../../api/client';
 import { getCapabilities } from '../../api/runtime';
 import { shrinkImage, IMAGE_PRESETS } from '../../lib/image';
+import { reportLabelMap, sortReportsForPicker } from '../../lib/reportLabel';
 import type { Report } from '../../api/types';
 import { importedLab, mergeReportLabs } from './labImport';
+import { useReportModal } from '../reports/ReportModal';
 
 const CATS = ['血常规', '肝功能', '肾功能', '其他'];
 const PANELS = ['生化', '血常规', '尿常规', '肝功能', '肾功能', '血脂', '影像'];
@@ -64,6 +67,7 @@ export function useImportModal() {
 function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone?: () => void; close: () => void }) {
   const { data, reload } = useStore();
   const { toast } = useModal();
+  const reportModal = useReportModal();
   const reports = data?.reports ?? [];
   const labs = data?.labs ?? [];
 
@@ -81,9 +85,24 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
   // 归到：''=不关联；'__new'=新建一份报告；其它=已有报告 id
   const [reportId, setReportId] = useState('');
   const [newRep, setNewRep] = useState({ date: todayISO(), title: '', panel: '', specimen: '', hospital: '' });
+  const [saved, setSaved] = useState<{
+    memberName: string;
+    report: Report | null;
+    reportLabel: string;
+    message: string;
+  } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const newReportId = useRef('');
   const batchId = useRef('');
+
+  const currentMemberName = useArchiveIdentity().label;
+
+  const reportEntryById = useMemo(
+    () => reportLabelMap(sortReportsForPicker(reports), labs),
+    [reports, labs],
+  );
+  const reportEntries = useMemo(() => Array.from(reportEntryById.values()), [reportEntryById]);
+  const selectedReportEntry = reportId && reportId !== '__new' ? reportEntryById.get(reportId) || null : null;
 
   const parse = (text: string, viaCsv: boolean) => {
     const LP = window.LabParse;
@@ -172,19 +191,40 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
     setErr(null);
     try {
       let version = data.snapshotVersion;
+      let savedReport: Report | null = reportId && reportId !== '__new'
+        ? reports.find((report) => report.id === reportId) || null
+        : null;
       if (reportId === '__new' && !reports.some((report) => report.id === rid)) {
         const rec: Report = {
           id: rid, date: newRep.date, title: newRep.title.trim(), panel: newRep.panel.trim(),
           specimen: newRep.specimen.trim(), hospital: newRep.hospital.trim(), note: '',
           file: ocrFiles[0] || '', createdAt: Date.now(),
         };
+        savedReport = rec;
         version = nextSnapshotVersion(version, await api.putTable('reports', [...reports, rec], version));
+      } else if (reportId === '__new') {
+        savedReport = reports.find((report) => report.id === rid) || {
+          id: rid, date: newRep.date, title: newRep.title.trim(), panel: newRep.panel.trim(),
+          specimen: newRep.specimen.trim(), hospital: newRep.hospital.trim(), note: '',
+          file: ocrFiles[0] || '', createdAt: Date.now(),
+        };
       }
       if (merged.added) await api.putTable('labs', merged.rows, version);
       await reload();
-      toast(`新增 ${merged.added} 条，跳过同报告重复 ${merged.skipped} 条，跳过无效 ${picked.length - incoming.length} 条`);
+
+      const nextReports: Report[] = reportId === '__new' && savedReport && !reports.some((report) => report.id === savedReport!.id)
+        ? [...reports, savedReport!]
+        : reports;
+      const nextLabs = merged.rows;
+      const labelMap = reportLabelMap(sortReportsForPicker(nextReports), nextLabs);
+      const reportLabel = savedReport ? (labelMap.get(savedReport.id)?.label || '') : '';
+      const countsMessage = `新增 ${merged.added} 条，跳过同报告重复 ${merged.skipped} 条，跳过无效 ${picked.length - incoming.length} 条`;
+      const feedback = `已写入成员「${currentMemberName}」：${countsMessage}；${
+        savedReport ? `关联报告：${reportLabel}` : '未关联报告（结果单独保存）'
+      }`;
+      toast(feedback);
+      setSaved({ memberName: currentMemberName, report: savedReport, reportLabel, message: countsMessage });
       onDone?.();
-      close();
     } catch (e) {
       setErr('写入失败：' + (e instanceof Error ? e.message : String(e)));
     } finally {
@@ -192,13 +232,48 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
     }
   };
 
+  const viewSavedReport = () => {
+    const target = saved?.report;
+    if (!target) return;
+    const latest = reports.find((report) => report.id === target.id) || target;
+    // 复用现有单模态：openModal 直接替换当前导入弹层，关闭报告详情后回到原页面
+    reportModal({
+      mode: 'view',
+      report: latest,
+      onSaved: () => void reload(),
+      onDeleted: () => void reload(),
+    });
+  };
+
   return (
     <>
       <div className="modal-head">
-        <div><h2>导入数据</h2><p>请核对预览后再保存到当前档案。</p></div>
+        <div><h2>导入数据</h2><p>请核对预览后再保存到当前成员「{currentMemberName}」的档案。</p></div>
         <button className="modal-close" type="button" aria-label="关闭" onClick={close}><Icon name="close" /></button>
       </div>
 
+      {saved ? (
+        <>
+          <div className="notice notice--info" role="status" style={{ margin: '12px 0' }}>
+            <div>
+              <p style={{ margin: 0 }}><b>已保存到成员「{saved.memberName}」</b></p>
+              <p style={{ margin: '4px 0 0' }}>{saved.message}</p>
+              {saved.report ? (
+                <p style={{ margin: '4px 0 0' }}>关联报告：<b>{saved.reportLabel}</b></p>
+              ) : (
+                <p style={{ margin: '4px 0 0' }}>未关联报告：本次结果单独保存，未绑定任何报告。</p>
+              )}
+            </div>
+          </div>
+          <div className="form-actions">
+            {saved.report && (
+              <button className="btn btn-primary" type="button" onClick={viewSavedReport}>查看报告详情</button>
+            )}
+            <button className="btn btn-secondary" type="button" onClick={close}>{saved.report ? '关闭' : '完成'}</button>
+          </div>
+        </>
+      ) : (
+        <>
       <div className="chip-tabs">
         {([['text', '粘贴文本'], ['image', '图片识别'], ['csv', 'CSV 文件']] as const).map(([k, label]) => (
           <button
@@ -276,6 +351,11 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
         </>
       ) : (
         <>
+          <div className="notice notice--info" role="status" style={{ margin: '12px 0' }}>
+            <div>
+              <p style={{ margin: 0 }}>当前成员：<b>{currentMemberName}</b>（这批结果将保存到该成员档案）</p>
+            </div>
+          </div>
           <div className="imp-stat">
             <div><b>{rows.length}</b><span>识别到</span></div>
             <div><b>{picked.length}</b><span>将写入</span></div>
@@ -330,10 +410,15 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
             <select id="impReport" value={reportId} onChange={(e) => setReportId(e.target.value)}>
               <option value="">（不关联报告）</option>
               <option value="__new">＋ 新建一份报告</option>
-              {reports.map((r) => (
-                <option key={r.id} value={r.id}>{r.date || '日期待确认'}　{r.title || '未命名报告'}</option>
+              {reportEntries.map((entry) => (
+                <option key={entry.id} value={entry.id}>{entry.label}</option>
               ))}
             </select>
+            {selectedReportEntry && (
+              <div className="hint" role="status" style={{ flexBasis: '100%', color: 'var(--ink-2)' }}>
+                已选报告：{selectedReportEntry.label}
+              </div>
+            )}
             {reportId === '__new' && (
               <div className="imp-new" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', flexBasis: '100%', marginTop: 8 }}>
                 <input type="date" value={newRep.date} onChange={(e) => setNewRep((n) => ({ ...n, date: e.target.value }))} />
@@ -347,10 +432,14 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
             )}
             <span className="hint" style={{ flexBasis: '100%' }}>
               {reportId === '__new' && (meta.specimen || meta.apply)
-                ? `已按报告表头预填：${[meta.apply, meta.specimen].filter(Boolean).join(' · ')}，可改`
-                : ocrFiles.length
-                  ? '选「＋ 新建一份报告」会把刚才的照片一并存成原件'
-                  : reports.length ? '这批结果会指向所选报告的原件' : '还没有报告原件，可以选「＋ 新建一份报告」'}
+                ? `已按报告表头预填：${[meta.apply, meta.specimen].filter(Boolean).join(' · ')}，可改；将新建报告并保存到成员「${currentMemberName}」`
+                : reportId === '__new'
+                  ? `将新建一份报告并保存到成员「${currentMemberName}」${ocrFiles.length ? '，刚才的照片一并存成原件' : ''}`
+                  : selectedReportEntry
+                    ? `这批结果将挂到所选报告并保存到成员「${currentMemberName}」：${selectedReportEntry.label}`
+                    : ocrFiles.length
+                      ? '选「＋ 新建一份报告」会把刚才的照片一并存成原件'
+                      : reports.length ? '未关联报告：这批结果会单独保存（逐条新增），不挂到任何报告' : '还没有报告原件，可以选「＋ 新建一份报告」'}
             </span>
             <p className="hint">同一报告重导会跳过完全匹配的结果，保留同批复测次数。未关联报告的结果会逐条新增。</p>
           </div>
@@ -372,6 +461,8 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
             </button>
             <button className="btn btn-secondary" type="button" onClick={() => setRows(null)}>返回修改</button>
           </div>
+        </>
+      )}
         </>
       )}
     </>

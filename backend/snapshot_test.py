@@ -236,7 +236,16 @@ class SnapshotTests(unittest.TestCase):
             "id": "diet-a", "date": "2000-01-01", "photo": {"lunch": data_url(b"meal")},
         }], headers={"X-Health-Version": written.json()["snapshotVersion"]})
         self.assertEqual(diet.status_code, 200, diet.text)
-        exported = client.get("/api/export").json()
+        exported_response = client.get("/api/export")
+        self.assertEqual(exported_response.status_code, 200, exported_response.text)
+        self.assertEqual(exported_response.headers["Content-Type"], "application/json")
+        self.assertEqual(
+            exported_response.headers["Content-Disposition"],
+            'attachment; filename="health-archive.json"',
+        )
+        self.assertEqual(exported_response.headers["Cache-Control"], "no-store")
+        exported = exported_response.json()
+        self.assertEqual(exported["format"], "health-archive")
         member = client.post("/api/profiles", json={"name": "Synthetic JSON target"}).json()["id"]
         headers = {"X-Health-Profile": member}
         self.assertEqual(client.get("/api/observations", headers=headers).json(), {"observations": []})

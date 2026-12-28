@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
+import { useArchiveIdentity } from '../../components/ArchiveIdentity';
 import { useStore } from '../../store/useStore';
 import { showWriteError } from '../../lib/writeFeedback';
 import { RecCard } from '../records/RecCard';
@@ -19,6 +20,7 @@ import type { Allergy } from '../../api/types';
 export function HomeView({ go }: { go: (to: string) => void }) {
   const { setHead } = useHead();
   const { data, loading, error, reload } = useStore();
+  const archiveIdentity = useArchiveIdentity();
   const openReport = useReportModal();
   const openMed = useMedModal();
   const openRecordPicker = useRecordPickerModal(go, () => void reload());
@@ -47,7 +49,7 @@ export function HomeView({ go }: { go: (to: string) => void }) {
 
   useEffect(() => {
     setHead({
-      eyebrow: '',
+      eyebrow: `当前档案 · ${archiveIdentity.label}`,
       title: '健康档案',
       sub: lastDate ? `最近更新 ${lastDate}　·　数据存在本机，随时可以补` : '从第一次记录开始',
       actions: (
@@ -73,7 +75,7 @@ export function HomeView({ go }: { go: (to: string) => void }) {
       ),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lastDate]);
+  }, [lastDate, archiveIdentity.label]);
 
   if (loading && !data) return <p className="hint">加载中…</p>;
   if (error && !data)

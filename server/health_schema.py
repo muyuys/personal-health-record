@@ -8,11 +8,19 @@ a complete v3 database; upgrading older databases lives in Tools/schema_upgrade.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from typing import NamedTuple
 
 SCHEMA_VERSION = 3
 COMPARATORS = ("", "<", "<=", ">", ">=", "=")
+VITAL_TIME_PREFIX = "vital.measuredTime:"
+_VITAL_TIME_RE = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
+_VITAL_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def valid_vital_time(value):
+    return isinstance(value, str) and _VITAL_TIME_RE.fullmatch(value) is not None
 
 LAB_COLUMNS = {
     "comparator": "TEXT NOT NULL DEFAULT '' CHECK (comparator IN ('','<','<=','>','>=','='))",
@@ -818,4 +826,19 @@ def _observations(connection, origin, prefix=""):
 def list_observations(connection):
     """Read normalized observations from the current v3 model, without writes."""
     require_current(connection)
-    return _observations(connection, "health_observation")
+    observations = _observations(connection, "health_observation")
+    times = {}
+    for row in connection.execute(
+            "SELECT k,v FROM meta WHERE substr(k,1,?)=?",
+            (len(VITAL_TIME_PREFIX), VITAL_TIME_PREFIX)):
+        if valid_vital_time(row[1]):
+            times[row[0][len(VITAL_TIME_PREFIX):]] = row[1]
+    for observation in observations:
+        if observation["originTable"] != "vitals":
+            continue
+        time = times.get(observation["originId"])
+        observed = observation["observedAt"] or ""
+        if time and _VITAL_DATE_RE.fullmatch(observed):
+            observation["observedAt"] = f"{observed}T{time}"
+            observation["timePrecision"] = "minute"
+    return observations

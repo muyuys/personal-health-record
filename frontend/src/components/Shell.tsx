@@ -3,9 +3,17 @@ import { Icon } from './icons';
 import { useHead } from './head';
 import { getActiveProfile } from '../api/profile';
 import { api } from '../api/client';
-import { getCapabilities, getWorkspace } from '../api/runtime';
+import { getCapabilities } from '../api/runtime';
 import { ProfileMenu } from '../features/profile-menu/ProfileMenu';
 import type { Route } from '../store/useRoute';
+import {
+  beginArchiveIdentityLoad,
+  clearMembersReturnRoute,
+  markArchiveIdentityUnavailable,
+  publishArchiveProfiles,
+  rememberMembersReturn,
+  useArchiveIdentity,
+} from './ArchiveIdentity';
 
 // 一级导航（对齐 js/app.views.health.js NAV）
 const NAV = [
@@ -61,10 +69,11 @@ function activeNav(name: string): string {
 export function Shell({ route, go, children }: { route: Route; go: (to: string) => void; children: ReactNode }) {
   const { head } = useHead();
   const [collapsed, setCollapsed] = useState<boolean>(readRailCollapsed);
-  const [memberName, setMemberName] = useState('我的档案');
+  const archiveIdentity = useArchiveIdentity();
   const [menuOpen, setMenuOpen] = useState(false);
   const meBtnRef = useRef<HTMLButtonElement>(null);
   const active = activeNav(route.name);
+  const prevTaskHashRef = useRef('');
 
   useEffect(() => {
     try {
@@ -74,22 +83,36 @@ export function Shell({ route, go, children }: { route: Route; go: (to: string) 
     }
   }, [collapsed]);
 
+  // 当前成员列表只在这里读取一次，结果发布到共享身份状态，其他视图和通用弹窗直接复用。
   useEffect(() => {
     let alive = true;
+    beginArchiveIdentityLoad();
     const pid = getActiveProfile();
     api.ai
       .profiles()
       .then((res) => {
         if (!alive) return;
-        const pidNow = getActiveProfile();
-        const m = (res.profiles as any[]).find((p) => p.id === pidNow) || (res.profiles as any[]).find((p) => p.id === pid);
-        setMemberName(m?.name || (pidNow === 'default' ? '我的档案' : '成员档案'));
+        publishArchiveProfiles(res?.profiles, getActiveProfile() || pid);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (alive) markArchiveIdentityUnavailable();
+      });
     return () => {
       alive = false;
     };
   }, []);
+
+  // 进入成员管理前记住原任务地址（只记路由）；切换成员整页重载后仍可返回，但不保留任何旧草稿。
+  useEffect(() => {
+    const currentHash = typeof location !== 'undefined' && location.hash ? location.hash : '#/home';
+    if (route.name === 'members') {
+      const prev = prevTaskHashRef.current;
+      if (prev && !prev.startsWith('#/members')) rememberMembersReturn(prev);
+      return;
+    }
+    clearMembersReturnRoute();
+    prevTaskHashRef.current = currentHash;
+  }, [route.name, route.raw]);
 
   // 设置页隐藏通用页头（老版做法：body.settings-mode 时 .page-head{display:none}）
   useEffect(() => {
@@ -142,7 +165,7 @@ export function Shell({ route, go, children }: { route: Route; go: (to: string) 
             <BrandMark />
             <span className="brand-t">
               <b>健康档案</b>
-              <span title={getWorkspace()?.name || undefined}>{memberName}</span>
+              <span title={archiveIdentity.name || undefined}>{archiveIdentity.label}</span>
             </span>
           </a>
           <button

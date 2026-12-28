@@ -4,10 +4,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
+import { ArchiveIdentity, useArchiveIdentity } from '../../components/ArchiveIdentity';
+import { useModal } from '../../components/Modal';
 import { useStore } from '../../store/useStore';
 import { showWriteError } from '../../lib/writeFeedback';
 import { api } from '../../api/client';
-import { getCapabilities, getWorkspace } from '../../api/runtime';
+import { getWorkspace, getCapabilities } from '../../api/runtime';
 import { ARCHIVE } from '../../lib/archive';
 import type { Weight, SleepLog } from '../../api/types';
 
@@ -94,6 +96,10 @@ interface MissingItem {
 export function MeView({ go }: { go: (to: string) => void }) {
   const { data, reload } = useStore();
   const { setHead } = useHead();
+  const { confirm, toast } = useModal();
+  const archiveIdentity = useArchiveIdentity();
+  const memberLabel = archiveIdentity.label;
+  const workspaceName = getWorkspace()?.name?.trim() || '未命名工作区';
 
   const ov = (data?.profileOverrides ?? {}) as Record<string, string>;
   const allergies = data?.allergies ?? [];
@@ -136,7 +142,21 @@ export function MeView({ go }: { go: (to: string) => void }) {
     return () => window.clearTimeout(t);
   }, [highlightKey]);
 
-  const doExport = () => { window.location.href = api.exportUrl(); };
+  const doExport = async () => {
+    const ok = await confirm({
+      title: '导出当前档案备份？',
+      message: [
+        `范围：仅当前成员「${memberLabel}」的档案，不含其他成员。`,
+        '格式：单个 JSON 备份文件。',
+        '附件：包含当前成员的报告照片，图片随 JSON 一起导出。',
+      ].join('\n'),
+      archiveText: `当前档案：${memberLabel}`,
+      confirmText: '确认导出',
+      cancelText: '取消',
+    });
+    if (!ok) return;
+    window.location.href = api.exportUrl();
+  };
 
   useEffect(() => {
     setHead({
@@ -147,12 +167,12 @@ export function MeView({ go }: { go: (to: string) => void }) {
         <>
           <button className="btn btn-ghost" type="button" onClick={() => go('members')}><Icon name="user" />成员管理</button>
           <button className="btn btn-ghost" type="button" onClick={() => go('settings')}><Icon name="settings" />设置</button>
-          <button className="btn btn-ghost" type="button" onClick={doExport}><Icon name="download" />导出备份</button>
+          <button className="btn btn-ghost" type="button" onClick={() => void doExport()}><Icon name="download" />导出备份</button>
         </>
       ),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [memberLabel]);
 
   // 腰围记录：最近一条有 waist 的 weights（对齐 waistRecord = reverse().find）
   const waistRec = useMemo(() => {
@@ -298,6 +318,7 @@ export function MeView({ go }: { go: (to: string) => void }) {
       await api.putState({ weights, done: data?.done ?? {}, profileOverrides: next }, data?.snapshotVersion);
       await reload();
       setEditKey(null);
+      toast(`已保存到「${memberLabel}」的档案`);
     } catch (error) {
       showWriteError(error);
     } finally { setSaving(false); }
@@ -315,6 +336,7 @@ export function MeView({ go }: { go: (to: string) => void }) {
       }
       await reload();
       setAddKind(''); setHistDraft({});
+      toast(`已保存到「${memberLabel}」的档案`);
     } catch (error) {
       showWriteError(error);
     } finally { setSaving(false); }
@@ -325,6 +347,7 @@ export function MeView({ go }: { go: (to: string) => void }) {
       else if (kind === 'family') await api.putHistory({ familyHistory: family.filter((f: any) => f.id !== id) }, data?.snapshotVersion);
       else await api.putHistory({ surgeries: surgeries.filter((s: any) => s.id !== id) }, data?.snapshotVersion);
       await reload();
+      toast(`已从「${memberLabel}」的档案删除`);
     } catch (error) {
       showWriteError(error);
     }
@@ -334,16 +357,33 @@ export function MeView({ go }: { go: (to: string) => void }) {
   const doImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f) return;
-    setImportMsg('正在导入…');
+    const input = e.target;
     try {
-      const text = await f.text();
-      const parsed = JSON.parse(text);
+      let parsed: unknown = null;
+      try {
+        parsed = JSON.parse(await f.text());
+      } catch {
+        setImportMsg('导入失败：所选文件不是有效的 JSON 备份。');
+        return;
+      }
+      const ok = await confirm({
+        title: '导入 JSON 备份？',
+        message: `将用所选备份恢复当前成员「${memberLabel}」的档案数据和报告照片。若这份备份属于其他成员，请先切换成员再导入。`,
+        archiveText: `导入目标：${memberLabel}（当前档案）`,
+        confirmText: '确认导入',
+        cancelText: '取消',
+      });
+      if (!ok) {
+        setImportMsg('已取消导入，未写入任何数据。');
+        return;
+      }
+      setImportMsg('正在导入…');
       const r = await api.importBackup(parsed, data?.snapshotVersion);
-      setImportMsg(`导入成功：检验 ${r.labs} 条，报告 ${r.reports} 份。`);
+      setImportMsg(`已导入到「${memberLabel}」的档案：检验 ${r.labs} 条，报告 ${r.reports} 份。`);
       await reload();
     } catch (err: any) {
       setImportMsg('导入失败：' + (err?.message || err));
-    } finally { if (fileRef.current) fileRef.current.value = ''; }
+    } finally { if (fileRef.current) fileRef.current.value = ''; input.value = ''; }
   };
 
   const histEmpty = (text: string) => <p className="hint" style={{ margin: '2px 0 6px' }}>{text}</p>;
@@ -562,14 +602,14 @@ export function MeView({ go }: { go: (to: string) => void }) {
           <div><b>{reports.length} 份</b><span>报告原件</span></div>
           <div className="w"><b>{fmtWhen(data?.savedAt)}</b><span>最后保存</span></div>
         </div>
-        <p className="hint">当前档案：{getWorkspace()?.name || '已连接档案'}。图片识别{ocr ? '可用' : '未启用'}。</p>
+        <p className="hint"><ArchiveIdentity prefix="当前档案" /> · 工作区：{workspaceName}。图片识别{ocr ? '可用' : '未启用'}。</p>
         {backup ? <>
         <p className="hint">自动备份：{backupCount === null ? '暂未获取' : backupCount + ' 份'} · 最近导出：{fmtExportTime(data?.export?.lastExportAt)}</p>
         <div className="form-actions">
-          <button className="btn btn-primary" type="button" onClick={doExport}><Icon name="download" />导出完整备份</button>
+          <button className="btn btn-primary" type="button" onClick={() => void doExport()}><Icon name="download" />导出当前档案备份</button>
           <label className="btn btn-ghost"><Icon name="upload" />导入数据<input ref={(el) => { fileRef.current = el; }} type="file" accept="application/json,.json" hidden onChange={(e) => void doImport(e)} /></label>
         </div>
-        <p className="hint" style={{ marginTop: 10 }}>{importMsg || '导出的 JSON 含报告照片，可用「导入数据」恢复。'}</p>
+        <p className="hint" style={{ marginTop: 10 }}>{importMsg || `导出的 JSON 仅含当前成员「${memberLabel}」的档案和报告照片，不含其他成员；可用「导入数据」恢复到当前档案。`}</p>
         </> : <p className="hint">当前部署未启用备份与恢复。</p>}
       </section>
 

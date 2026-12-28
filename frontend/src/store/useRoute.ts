@@ -1,6 +1,7 @@
 // 极简 hash 路由：对齐旧前端 #/view 与 #/view/sub 的用法。
 // 支持 #/home、#/records、#/visit/:id、#/new-visit、#/daily、#/labs/:id 等。
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { hasUnsavedDraft, leaveWithConfirm } from '../lib/leaveGuard';
 
 export interface Route {
   /** 一级视图名（home/records/metrics/daily/themes/assistant/settings/me ...） */
@@ -33,22 +34,57 @@ function parseHash(): Route {
   return { name, param: parts[1], query, raw: h };
 }
 
+function readHash(): string {
+  return typeof location !== 'undefined' ? (location.hash || '') : '';
+}
+
 export function useRoute() {
   const [route, setRoute] = useState<Route>(parseHash);
+  // 应用当前认可的路由 hash；浏览器前进/后退会先改 location.hash，拦截时据此恢复
+  const activeHashRef = useRef<string>(readHash());
 
   useEffect(() => {
-    const onHash = () => setRoute(parseHash());
+    activeHashRef.current = readHash();
+    if (typeof window === 'undefined') return;
+    const onHash = () => {
+      const next = readHash();
+      if (next === activeHashRef.current) return;
+      if (hasUnsavedDraft()) {
+        // 浏览器前进/后退已经改掉 URL：先恢复原路由与页面，再让守卫确认放弃。
+        // 用 pushState 保留刚才导航到的目标为上一项；replaceState 会覆盖上一项，导致再次后退直接离站。
+        if (window.history && typeof location !== 'undefined') {
+          window.history.pushState(null, '', location.pathname + location.search + activeHashRef.current);
+        }
+        leaveWithConfirm(() => {
+          // 明确放弃后回到刚才的目标：用历史后退而不是再压入新项，避免后退又回到草稿页
+          if (window.history && typeof window.history.back === 'function') {
+            window.history.back();
+          } else if (typeof location !== 'undefined') {
+            location.hash = next;
+          }
+        });
+        return;
+      }
+      activeHashRef.current = next;
+      setRoute(parseHash());
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
   const go = useCallback((to: string) => {
     const target = '#/' + to;
-    if (location.hash === target) {
+    if (readHash() === target) {
+      activeHashRef.current = target;
       setRoute(parseHash());
-    } else {
-      location.hash = target;
+      return;
     }
+    leaveWithConfirm(() => {
+      // 沿用 location.hash 跳转，才能通过 hashchange 通知同页其他 useRoute 实例
+      if (typeof location !== 'undefined') {
+        location.hash = target;
+      }
+    });
   }, []);
 
   return { route, go };

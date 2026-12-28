@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Icon } from '../../components/icons';
 import { api } from '../../api/client';
 import { useStore } from '../../store/useStore';
+import { reportLabelMap, sortReportsForPicker } from '../../lib/reportLabel';
 import type { Report, Visit } from '../../api/types';
 
 interface Props {
@@ -27,6 +28,7 @@ export function visitReportIds(v: Visit): string[] {
 export function ReportPicker({ visit, close }: Props) {
   const { data, reload } = useStore();
   const reports = data?.reports ?? [];
+  const labs = data?.labs ?? [];
   const visits = data?.visits ?? [];
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -38,9 +40,9 @@ export function ReportPicker({ visit, close }: Props) {
   const ownersOf = (rid: string) =>
     visits.filter((x) => x.id !== visit.id && visitReportIds(x).includes(rid));
 
-  const sorted = reports
-    .slice()
-    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || 0) - (a.createdAt || 0));
+  // 同日同名（跨医院/同样本）的报告靠完整标签区分，仍相同再附序号与结果数；value/key 始终是报告 id
+  const sorted = sortReportsForPicker(reports);
+  const entryById = reportLabelMap(sorted, labs);
 
   const toggleLink = async (r: Report) => {
     const isLinked = currentIds.includes(r.id);
@@ -74,29 +76,49 @@ export function ReportPicker({ visit, close }: Props) {
 
       {err && <div className="notice notice--danger" role="alert" style={{ marginBottom: 12 }}>{err}</div>}
 
+      {currentIds.length > 0 && (
+        <div className="notice notice--info" role="status" style={{ marginBottom: 12 }}>
+          <div>
+            <p style={{ margin: 0 }}><b>已关联 {currentIds.length} 份报告，请核对来源：</b></p>
+            <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+              {currentIds.map((rid) => {
+                const entry = entryById.get(rid);
+                return <li key={rid}>{entry ? entry.label : '（这份报告已不在列表里）'}</li>;
+              })}
+            </ul>
+          </div>
+        </div>
+      )}
+
       {!sorted.length ? (
         <p className="hint">还没有可关联的报告，先存一份。</p>
       ) : (
         <div className="table-wrap" style={{ maxHeight: 'min(60vh, 520px)', overflow: 'auto' }}>
           <table className="data">
-            <thead><tr><th className="col-date">日期</th><th>报告</th><th>机构</th><th /></tr></thead>
+            <thead><tr><th className="col-date">日期</th><th>报告</th><th>机构</th><th>样本</th><th /></tr></thead>
             <tbody>
               {sorted.map((r) => {
                 const owners = ownersOf(r.id);
                 const isCur = currentIds.includes(r.id);
+                const entry = entryById.get(r.id);
                 return (
                   <tr key={r.id}>
-                    <td className="date">{r.date || '日期待确认'}</td>
+                    <td className="date">{entry?.date || r.date || '日期待确认'}</td>
                     <td>
-                      {r.title || '未命名报告'}
-                      {isCur && <span className="chip chip-sm green" style={{ marginLeft: 6 }}>已关联</span>}
-                      {owners.length > 0 && (
-                        <small style={{ display: 'block', color: 'var(--ink-4)', fontSize: 10.5 }}>
-                          亦关联于 {owners.map((o) => o.date || '未填日期').join('、')} 的就诊
-                        </small>
+                      {entry?.title || r.title || '未命名报告'}
+                      {entry && entry.duplicateTotal > 1 && (
+                        <span className="chip chip-sm" style={{ marginLeft: 6 }}>第 {entry.duplicateIndex}/{entry.duplicateTotal} 份</span>
                       )}
+                      {isCur && <span className="chip chip-sm green" style={{ marginLeft: 6 }}>已关联</span>}
+                      <small style={{ display: 'block', color: 'var(--ink-4)', fontSize: 10.5 }}>
+                        {entry ? `${entry.resultCount} 项结果` : '0 项结果'}
+                        {owners.length > 0 && (
+                          <> · 亦关联于 {owners.map((o) => o.date || '未填日期').join('、')} 的就诊</>
+                        )}
+                      </small>
                     </td>
-                    <td style={{ color: 'var(--ink-4)', fontSize: 11 }}>{r.hospital || '—'}</td>
+                    <td style={{ color: 'var(--ink-4)', fontSize: 11 }}>{entry?.hospital || r.hospital || '医院未填'}</td>
+                    <td style={{ color: 'var(--ink-4)', fontSize: 11 }}>{entry?.specimen || r.specimen || '样本未填'}</td>
                     <td className="act">
                       <button
                         type="button"

@@ -4,10 +4,19 @@
 import { useEffect, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
+import { publishArchiveProfiles, useArchiveIdentity } from '../../components/ArchiveIdentity';
+import { useModal } from '../../components/Modal';
 import { useStore } from '../../store/useStore';
 import { useRoute } from '../../store/useRoute';
-import { api } from '../../api/client';
+import {
+  api,
+  type MemberProfile,
+  type StandardArchivePreview,
+  type StandardExportFormat,
+  type StandardImportMapping,
+} from '../../api/client';
 import { getCapabilities } from '../../api/runtime';
+import { getActiveProfile } from '../../api/profile';
 
 interface ReleaseItem {
   version: string;
@@ -86,6 +95,9 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
   const { data, reload } = useStore();
   const { setHead } = useHead();
   const { route } = useRoute();
+  const { confirm } = useModal();
+  const archiveIdentity = useArchiveIdentity();
+  const memberLabel = archiveIdentity.label;
   const querySection = normalizeSection(route.query.section);
   const [section, setSection] = useState<SectionId>(querySection || initialSection || 'general');
   const [search, setSearch] = useState('');
@@ -114,17 +126,32 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
   const [release, setRelease] = useState<Release | null>(null);
   // ---- 数据备份 ----
   const [msg, setMsg] = useState('');
-  // ---- 标准格式导出/导入（匿名，按档案码）----
-  type StdArchive = { code: string; counts: Record<string, number> };
-  type StdMapping = { sourceCode: string; targetCode: string; targetName?: string };
-  const [stdFormat, setStdFormat] = useState<'sqlite' | 'csv'>('sqlite');
-  const [stdArchives, setStdArchives] = useState<StdArchive[]>([]);
+  // ---- 标准格式导出/导入（SQLite / CSV 的 ZIP，含全部成员）----
+  const [stdFormat, setStdFormat] = useState<StandardExportFormat>('sqlite');
+  const [stdArchives, setStdArchives] = useState<StandardArchivePreview[]>([]);
   const [stdBase64, setStdBase64] = useState('');
   const [stdMappings, setStdMappings] = useState<Record<string, { targetCode: string; targetName: string }>>({});
   const [stdMode, setStdMode] = useState<'merge' | 'replace'>('merge');
   const [stdMsg, setStdMsg] = useState('');
   const [stdBusy, setStdBusy] = useState(false);
-  const [profiles, setProfiles] = useState<any[]>([]);
+  const [profiles, setProfiles] = useState<MemberProfile[]>([]);
+
+  const memberDisplayName = (p: MemberProfile) => (typeof p.name === 'string' && p.name.trim()) || '未命名成员';
+  const existingMemberNames = Array.from(
+    new Set(profiles.map((p) => (typeof p.name === 'string' ? p.name.trim() : '')).filter(Boolean)),
+  );
+
+  const refreshProfiles = async () => {
+    try {
+      const p = await api.ai.profiles();
+      const list = p.profiles || [];
+      setProfiles(list);
+      publishArchiveProfiles(list, getActiveProfile());
+      return list;
+    } catch {
+      return null;
+    }
+  };
 
   useEffect(() => {
     setHead({ title: '设置', sub: '' });
@@ -137,7 +164,7 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
         setModelVal(c.custom?.model || '');
       } catch { /* ignore */ }
       if (localFileAccess) try { setMcp(await api.ai.mcpConfig()); } catch { /* ignore */ }
-      if (backup) try { const p = await api.ai.profiles(); setProfiles(p.profiles || []); } catch { /* ignore */ }
+      if (backup) await refreshProfiles();
       try {
         const r = await fetch('/assets/release.json', { cache: 'no-store' });
         setRelease(r.ok ? await r.json() : null);
@@ -146,10 +173,42 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const doExport = () => { window.location.href = api.exportUrl(); };
+  const doExport = async () => {
+    const ok = await confirm({
+      title: '导出当前档案备份？',
+      message: [
+        `范围：仅当前成员「${memberLabel}」的档案，不含其他成员。`,
+        '格式：单个 JSON 备份文件。',
+        '附件：包含当前成员的报告照片，图片随 JSON 一起导出。',
+      ].join('\n'),
+      archiveText: `当前档案：${memberLabel}`,
+      confirmText: '确认导出',
+      cancelText: '取消',
+    });
+    if (!ok) return;
+    window.location.href = api.exportUrl();
+  };
 
-  // 标准格式：匿名导出，按档案码导入
-  const doExportStd = () => { window.location.href = api.exportStandardUrl(stdFormat); };
+  // 标准格式：ZIP 含全部成员，正文可能含姓名、身份资料，不含图片；导出前确认范围、格式与附件边界。
+  const doExportStd = async () => {
+    const formatName = stdFormat === 'sqlite'
+      ? 'SQLite 数据库 ZIP（每个成员一份 .db）'
+      : 'CSV ZIP（按成员分组，每张表一个文件）';
+    const ok = await confirm({
+      title: '导出全部成员（标准格式）？',
+      message: [
+        '范围：全部成员的档案，不是仅当前成员。',
+        '正文可能包含姓名、身份资料与健康记录等个人信息，请妥善保管导出文件。',
+        `格式：${formatName}。`,
+        '附件：不包含报告照片等图片原件；需要照片请改用 JSON 当前档案备份。',
+      ].join('\n'),
+      archiveText: `导出范围：全部成员${existingMemberNames.length ? `（${existingMemberNames.join('、')}）` : ''}`,
+      confirmText: '确认导出',
+      cancelText: '取消',
+    });
+    if (!ok) return;
+    window.location.href = api.exportStandardUrl(stdFormat);
+  };
   const fileToBase64 = (f: File): Promise<string> => new Promise((resolve, reject) => {
     const fr = new FileReader();
     fr.onload = () => resolve(String(fr.result));
@@ -168,7 +227,7 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
       const initial: Record<string, { targetCode: string; targetName: string }> = {};
       (r.archives || []).forEach((a) => { initial[a.code] = { targetCode: '', targetName: '' }; });
       setStdMappings(initial);
-      setStdMsg(`读取到 ${(r.archives || []).length} 份匿名档案，请为每份填写目标档案码。`);
+      setStdMsg(`读取到 ${(r.archives || []).length} 份来源档案，请为每份指定目标成员（并入现有成员或新建成员）。`);
     } catch (err: any) {
       setStdArchives([]);
       setStdMsg('读取失败：' + (err?.message || err));
@@ -176,22 +235,47 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
   };
   const doImportStd = async () => {
     if (!stdBase64) { setStdMsg('请先选择并读取导出包'); return; }
-    const mappings: StdMapping[] = [];
-    for (const a of stdArchives) {
+    const mappings: StandardImportMapping[] = [];
+    const targets: { index: number; targetName: string; existing: boolean }[] = [];
+    for (let i = 0; i < stdArchives.length; i++) {
+      const a = stdArchives[i];
       const m = stdMappings[a.code];
       const targetCode = (m?.targetCode || '').trim();
-      if (!targetCode) { setStdMsg('请为每份档案填写目标档案码'); return; }
-      const exists = profiles.some((p) => p.id === targetCode);
-      if (!exists && !(m?.targetName || '').trim()) {
-        setStdMsg(`档案码 ${targetCode} 尚不存在，请填写新档案称呼`); return;
-      }
-      mappings.push({ sourceCode: a.code, targetCode, targetName: m?.targetName || undefined });
+      if (!targetCode) { setStdMsg(`请为来源档案 ${i + 1} 指定目标成员`); return; }
+      const existing = profiles.find((p) => p.id === targetCode);
+      const newName = (m?.targetName || '').trim();
+      if (!existing && !newName) { setStdMsg(`来源档案 ${i + 1} 的目标不是现有成员，请填写新成员称呼`); return; }
+      targets.push({
+        index: i + 1,
+        targetName: existing ? memberDisplayName(existing) : newName,
+        existing: !!existing,
+      });
+      mappings.push({ sourceCode: a.code, targetCode, targetName: existing ? undefined : newName });
     }
+    const targetNames = Array.from(new Set(targets.map((t) => t.targetName)));
+    const modeLabel = stdMode === 'merge' ? '合并（跳过已存在的重复记录）' : '覆盖（整表替换目标成员数据）';
+    const ok = await confirm({
+      title: `确认导入 ${stdArchives.length} 份来源档案？`,
+      message: [
+        `导入方式：${modeLabel}。`,
+        '导入目标：',
+        ...targets.map((t) => `· 来源档案 ${t.index} → ${t.targetName}（${t.existing ? '现有成员' : '新成员'}）`),
+        stdMode === 'replace' ? '覆盖会整表替换目标成员的现有数据，请核对目标后再继续。' : '合并会跳过目标成员已有的重复记录。',
+      ].join('\n'),
+      archiveText: `导入目标：${targetNames.join('、')}`,
+      confirmText: '确认导入',
+      cancelText: '取消',
+      danger: stdMode === 'replace',
+    });
+    if (!ok) { setStdMsg('已取消导入，未写入任何数据。'); return; }
     setStdBusy(true); setStdMsg('正在导入…');
     try {
       const r = await api.importStandard({ fileBase64: stdBase64, format: stdFormat, mappings, mode: stdMode });
-      const summary = (r.results || []).map((x: any) => `${x.targetName}（检验 ${x.counts?.labs ?? 0} 条）`).join('、');
+      const summary = (r.results || [])
+        .map((x) => `${x.targetName || '目标成员'}（检验 ${x.counts?.labs ?? 0} 条）`)
+        .join('、');
       setStdMsg('导入成功：' + summary);
+      await refreshProfiles();
       await reload();
       setStdArchives([]); setStdMappings({}); setStdBase64('');
     } catch (err: any) {
@@ -202,15 +286,30 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
   const doImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f) return;
-    setMsg('正在导入…');
+    const input = e.target;
     try {
-      const parsed = JSON.parse(await f.text());
+      let parsed: unknown = null;
+      try {
+        parsed = JSON.parse(await f.text());
+      } catch {
+        setMsg('导入失败：所选文件不是有效的 JSON 备份。');
+        return;
+      }
+      const ok = await confirm({
+        title: '导入 JSON 备份？',
+        message: `将用所选备份恢复当前成员「${memberLabel}」的档案数据和报告照片。若这份备份属于其他成员，请先切换成员再导入。`,
+        archiveText: `导入目标：${memberLabel}（当前档案）`,
+        confirmText: '确认导入',
+        cancelText: '取消',
+      });
+      if (!ok) { setMsg('已取消导入，未写入任何数据。'); return; }
+      setMsg('正在导入…');
       const r = await api.importBackup(parsed, data?.snapshotVersion);
-      setMsg(`导入成功：检验 ${r.labs} 条，报告 ${r.reports} 份。`);
+      setMsg(`已导入到「${memberLabel}」的档案：检验 ${r.labs} 条，报告 ${r.reports} 份。`);
       await reload();
     } catch (err: any) {
       setMsg('导入失败：' + (err?.message || err));
-    } finally { e.target.value = ''; }
+    } finally { input.value = ''; }
   };
 
   const saveConn = async (e: React.FormEvent) => {
@@ -307,77 +406,92 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
             <h3 className="settings-section-title">数据备份</h3>
             <div className="settings-card">
               <div className="setting-row">
-                <div><b>导出完整备份</b><p>JSON 含报告照片，可换机器用「导入数据」按当前档案恢复。</p></div>
-                <button className="settings-action" type="button" onClick={doExport}><Icon name="download" />导出</button>
+                <div><b>导出当前档案备份（JSON）</b><p>仅含当前成员（{memberLabel}）的档案和报告照片，不含其他成员；可换机器用「导入数据」恢复到当前档案。导出前会确认范围、格式和附件。</p></div>
+                <button className="settings-action" type="button" onClick={() => void doExport()}><Icon name="download" />导出</button>
               </div>
               <div className="setting-row">
-                <div><b>导入数据</b><p>从备份 JSON 恢复到当前档案。</p></div>
+                <div><b>导入数据（JSON）</b><p>把 JSON 备份恢复到当前档案（{memberLabel}）；导入前会确认目标成员。</p></div>
                 <label className="settings-action"><Icon name="upload" />导入<input type="file" accept="application/json,.json" hidden onChange={(e) => void doImport(e)} /></label>
               </div>
             </div>
             {msg ? <p className="settings-help" role="status">{msg}</p> : null}
 
-            <h3 className="settings-section-title">标准格式导出 / 导入</h3>
+            <h3 className="settings-section-title">标准格式导出 / 导入（全部成员）</h3>
             <div className="settings-card">
               <div className="setting-row">
-                <div><b>格式</b><p>ZIP 包，含全部档案；匿名，只有档案码，不含姓名。</p></div>
-                <select value={stdFormat} onChange={(e) => setStdFormat(e.target.value as 'sqlite' | 'csv')}>
-                  <option value="sqlite">SQLite（.db）</option>
-                  <option value="csv">CSV（每张表一个文件）</option>
+                <div><b>格式</b><p>ZIP 包含所有成员的档案数据；正文中可能含姓名、身份资料等个人信息；不包含报告照片等图片原件。</p></div>
+                <select value={stdFormat} onChange={(e) => setStdFormat(e.target.value as StandardExportFormat)}>
+                  <option value="sqlite">SQLite（每个成员一份 .db，打包 ZIP）</option>
+                  <option value="csv">CSV（按成员分组，每张表一个文件，打包 ZIP）</option>
                 </select>
               </div>
               <div className="setting-row">
-                <div><b>导出全部档案</b><p>每个档案一份数据库或按档案码分组的 CSV。报告照片不在包内，需连图请用上面的 JSON 备份。</p></div>
-                <button className="settings-action" type="button" onClick={doExportStd}><Icon name="download" />导出</button>
+                <div>
+                  <b>导出全部成员（标准格式）</b>
+                  <p>
+                    {stdFormat === 'sqlite'
+                      ? '每位成员一份 SQLite 数据库，打包为 ZIP。'
+                      : '按成员分组，每张表一个 CSV 文件，打包为 ZIP。'}
+                    不含报告照片；需要连图请用上面的 JSON 当前档案备份。导出前会确认范围、格式与附件边界。
+                  </p>
+                </div>
+                <button className="settings-action" type="button" onClick={() => void doExportStd()}><Icon name="download" />导出</button>
               </div>
               <div className="setting-row">
-                <div><b>读取导出包</b><p>选包后列出每份档案码与记录数，不写库。</p></div>
+                <div><b>读取导出包</b><p>选包后列出每份来源档案的记录数，不写库；随后为每份来源档案指定目标成员。</p></div>
                 <label className="settings-action"><Icon name="upload" />选包<input type="file" accept=".zip,application/zip" hidden onChange={(e) => void onStdFile(e)} /></label>
               </div>
               {stdArchives.length > 0 && (
                 <div style={{ padding: 'var(--sp-3) 0' }}>
-                  <p className="settings-help" style={{ marginTop: 0 }}>为每份匿名档案指定目标档案码；填现有档案码则并入该档案，填新码须同时写称呼。</p>
-                  {stdArchives.map((a) => (
-                    <div className="setting-row" key={a.code} style={{ alignItems: 'flex-start', flexWrap: 'wrap', gap: 8 }}>
-                      <div>
-                        <b>档案码 {a.code.slice(0, 12)}…</b>
-                        <p>检验 {a.counts?.labs ?? 0} 条 · 报告 {a.counts?.reports ?? 0} 份 · 就诊 {a.counts?.visits ?? 0} 条</p>
+                  <p className="settings-help" style={{ marginTop: 0 }}>为每份来源档案指定目标成员：选现有成员则并入该成员，选新成员须填写新成员标识与称呼。</p>
+                  {stdArchives.map((a, idx) => {
+                    const mapping = stdMappings[a.code];
+                    const targetCode = mapping?.targetCode || '';
+                    const targetExists = profiles.some((p) => p.id === targetCode);
+                    return (
+                      <div className="setting-row" key={a.code} style={{ alignItems: 'flex-start', flexWrap: 'wrap', gap: 8 }}>
+                        <div>
+                          <b>来源档案 {idx + 1}</b>
+                          <p>检验 {a.counts?.labs ?? 0} 条 · 报告 {a.counts?.reports ?? 0} 份 · 就诊 {a.counts?.visits ?? 0} 条</p>
+                        </div>
+                        <div className="field" style={{ display: 'inline-flex', marginRight: 8 }}>
+                          <select
+                            aria-label={`来源档案 ${idx + 1} 的目标成员`}
+                            value={targetExists ? targetCode : '__new__'}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setStdMappings((prev) => ({ ...prev, [a.code]: { targetCode: v === '__new__' ? '' : v, targetName: prev[a.code]?.targetName || '' } }));
+                            }}
+                          >
+                            <option value="__new__">＋ 新成员（填写新成员标识与称呼）</option>
+                            {profiles.map((p) => <option key={p.id} value={p.id}>{memberDisplayName(p)}</option>)}
+                          </select>
+                        </div>
+                        {!targetExists && (
+                          <>
+                            <input
+                              className="field"
+                              aria-label="新成员标识"
+                              placeholder="新成员标识（可自填）"
+                              style={{ width: 150, maxWidth: '100%' }}
+                              value={targetCode}
+                              onChange={(e) => setStdMappings((prev) => ({ ...prev, [a.code]: { ...(prev[a.code] || { targetName: '' }), targetCode: e.target.value } }))}
+                            />
+                            <input
+                              className="field"
+                              aria-label="新成员称呼"
+                              placeholder="新成员称呼"
+                              style={{ width: 120, maxWidth: '100%' }}
+                              value={mapping?.targetName || ''}
+                              onChange={(e) => setStdMappings((prev) => ({ ...prev, [a.code]: { ...(prev[a.code] || { targetCode: '' }), targetName: e.target.value } }))}
+                            />
+                          </>
+                        )}
                       </div>
-                      <div className="field" style={{ display: 'inline-flex', marginRight: 8 }}>
-                        <select
-                          aria-label="目标档案码"
-                          value={profiles.some((p) => p.id === stdMappings[a.code]?.targetCode) ? stdMappings[a.code]?.targetCode : '__new__'}
-                          onChange={(e) => {
-                            const v = e.target.value;
-                            setStdMappings((prev) => ({ ...prev, [a.code]: { targetCode: v === '__new__' ? '' : v, targetName: prev[a.code]?.targetName || '' } }));
-                          }}
-                        >
-                          <option value="__new__">＋ 新档案（填写档案码）</option>
-                          {profiles.map((p) => <option key={p.id} value={p.id}>{p.name}（码 {p.id.slice(0, 8)}…）</option>)}
-                        </select>
-                      </div>
-                      <input
-                        className="field"
-                        aria-label="档案码"
-                        placeholder="档案码（新档案可自填）"
-                        style={{ width: 150 }}
-                        value={stdMappings[a.code]?.targetCode || ''}
-                        onChange={(e) => setStdMappings((prev) => ({ ...prev, [a.code]: { ...(prev[a.code] || { targetName: '' }), targetCode: e.target.value } }))}
-                      />
-                      {!profiles.some((p) => p.id === stdMappings[a.code]?.targetCode) && (
-                        <input
-                          className="field"
-                          aria-label="新档案称呼"
-                          placeholder="新档案称呼"
-                          style={{ width: 120 }}
-                          value={stdMappings[a.code]?.targetName || ''}
-                          onChange={(e) => setStdMappings((prev) => ({ ...prev, [a.code]: { ...(prev[a.code] || { targetCode: '' }), targetName: e.target.value } }))}
-                        />
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                   <div className="setting-row">
-                    <div><b>导入方式</b><p>合并＝跳过已存在的重复记录；覆盖＝整表替换目标档案。</p></div>
+                    <div><b>导入方式</b><p>合并＝跳过已存在的重复记录；覆盖＝整表替换目标成员的数据。</p></div>
                     <select value={stdMode} onChange={(e) => setStdMode(e.target.value as 'merge' | 'replace')}>
                       <option value="merge">合并（跳过重复）</option>
                       <option value="replace">覆盖（整表替换）</option>
@@ -385,7 +499,7 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
                   </div>
                   <div className="form-actions" style={{ marginTop: 8 }}>
                     <button className="btn btn-secondary" type="button" disabled={stdBusy} onClick={() => void doImportStd()}>
-                      <Icon name="upload" />{stdBusy ? '处理中…' : '按档案码导入'}
+                      <Icon name="upload" />{stdBusy ? '处理中…' : '按对应关系导入'}
                     </button>
                   </div>
                 </div>
@@ -393,7 +507,7 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
             </div>
             {stdMsg ? <p className="settings-help" role="status">{stdMsg}</p> : null}
             </> : <p className="settings-help">当前部署未启用备份与恢复。</p>}
-            <p className="settings-help">当前检验 {data?.labs.length ?? 0} 条，报告 {data?.reports.length ?? 0} 份。</p>
+            <p className="settings-help">当前成员「{memberLabel}」：检验 {data?.labs.length ?? 0} 条，报告 {data?.reports.length ?? 0} 份。</p>
           </section>
         )}
 

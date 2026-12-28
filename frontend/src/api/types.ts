@@ -145,6 +145,8 @@ export interface Medication {
 export interface Vital {
   id: string;
   date: string;
+  /** 实际测量时分 HH:mm；缺省或空表示测量时间未知，不代表录入时间（Task 039） */
+  measuredTime?: string;
   systolic: number | null;
   diastolic: number | null;
   pulse: number | null;

@@ -1,5 +1,6 @@
 // 日常健康 · 血压等体征段（复刻旧 renderVitals，js/app.views.body.js:471）。
 // 最近一次统计 tiles + 指标趋势图（可切换指标）+ 记录明细。
+// Task 039：支持实际测量时分 measuredTime；同日多条按实际时分或「最后录入」处理，趋势按天聚合。
 import { useEffect, useState } from 'react';
 import { useHead } from '../../components/head';
 import { Icon } from '../../components/icons';
@@ -7,7 +8,18 @@ import { useStore } from '../../store/useStore';
 import { showWriteError } from '../../lib/writeFeedback';
 import { api } from '../../api/client';
 import type { Vital } from '../../api/types';
-import { TrendChart } from './TrendChart';
+import { VitalsTrendChart } from './VitalsTrendChart';
+import {
+  latestVital,
+  latestVitalForMetric,
+  normalizeMeasuredTime,
+  orderVitals,
+  vitalDayInfo,
+  vitalMeasuredTime,
+  vitalTrend,
+  vitalValue,
+  type VitalMetric,
+} from './vitalsOrder';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const uid = () => 'v' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -45,7 +57,10 @@ export function VitalsSeg() {
   const [metric, setMetric] = useState<string>('systolic');
   const [form, setForm] = useState<null | Vital>(null);
   const [saving, setSaving] = useState(false);
-  const list = (data?.vitals ?? []).slice().sort((a, b) => a.date.localeCompare(b.date));
+  const raw = data?.vitals ?? [];
+  // 日期升序；同日时间完整按实际时分，否则按录入先后（不把录入时间当测量时间）。
+  const list = orderVitals(raw);
+  const dayInfo = vitalDayInfo(raw);
 
   useEffect(() => {
     setHead({
@@ -62,20 +77,32 @@ export function VitalsSeg() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const latestOf = (k: string) => {
-    for (let i = list.length - 1; i >= 0; i--) if (Number.isFinite(list[i][k as keyof Vital] as number)) return list[i];
-    return null;
-  };
-  const points = list.filter((v) => Number.isFinite(v[metric as keyof Vital] as number)).map((v) => ({ date: v.date, value: v[metric as keyof Vital] as number }));
+  const trend = vitalTrend(raw, metric as VitalMetric);
   const m = VITAL_METRICS.find((x) => x.k === metric) || VITAL_METRICS[0];
+
+  const latestMeta = (rec: Vital, info: { dateCount: number; marker: 'time' | 'last-entered' }) => {
+    const parts: string[] = [rec.date];
+    const time = vitalMeasuredTime(rec);
+    parts.push(time || '时间未知');
+    if (info.dateCount > 1) parts.push(`当日 ${info.dateCount} 次`);
+    if (info.marker === 'last-entered') parts.push('最后录入');
+    return parts.join(' · ');
+  };
 
   const save = async () => {
     if (!form) return;
     setSaving(true);
     try {
-      const rec: Vital = { ...form, id: form.id || uid(), createdAt: form.createdAt || Date.now() };
+      const { measuredTime: rawTime, ...rest } = form;
+      const time = normalizeMeasuredTime(rawTime);
+      const rec: Vital = {
+        ...rest,
+        id: form.id || uid(),
+        createdAt: form.createdAt || Date.now(),
+        ...(time ? { measuredTime: time } : {}),
+      };
       const isNew = !form.id;
-      const next = isNew ? [...(data?.vitals ?? []), rec] : (data?.vitals ?? []).map((v) => (v.id === rec.id ? rec : v));
+      const next = isNew ? [...raw, rec] : raw.map((v) => (v.id === rec.id ? rec : v));
       await api.putTable('vitals', next, data?.snapshotVersion);
       await reload();
       setForm(null);
@@ -87,17 +114,18 @@ export function VitalsSeg() {
   };
   const del = async (id: string) => {
     try {
-      await api.putTable('vitals', (data?.vitals ?? []).filter((v) => v.id !== id), data?.snapshotVersion);
+      await api.putTable('vitals', raw.filter((v) => v.id !== id), data?.snapshotVersion);
       await reload();
     } catch (error) {
       showWriteError(error);
     }
   };
 
-  const tile = (k: string) => {
+  const tile = (k: VitalMetric) => {
     const mm = VITAL_METRICS.find((x) => x.k === k)!;
-    const rec = latestOf(k);
-    if (!rec) {
+    const info = latestVitalForMetric(raw, k);
+    const val = info ? vitalValue(info.record, k) : null;
+    if (!info || val === null) {
       return (
         <div style={{ border: '1px dashed var(--line-strong)', borderRadius: 10, padding: '12px 14px' }}>
           <div style={{ fontSize: 10, letterSpacing: '.08em', color: 'var(--ink-4)' }}>{mm.label}</div>
@@ -106,7 +134,7 @@ export function VitalsSeg() {
         </div>
       );
     }
-    const val = rec[k as keyof Vital] as number;
+    const rec = info.record;
     const f = vitalFlag(k, val, rec);
     const bad = f === 'H' || f === 'L';
     return (
@@ -115,24 +143,28 @@ export function VitalsSeg() {
         <div style={{ font: '600 20px/1.25 var(--font-serif)', marginTop: 6, color: bad ? '#B4553F' : 'inherit' }}>
           {val.toFixed(mm.dec)}<span style={{ fontSize: 10, fontWeight: 400, color: 'var(--ink-5)' }}> {mm.unit}</span>
         </div>
-        <div style={{ fontSize: 10, color: bad ? '#B4553F' : 'var(--ink-5)', marginTop: 4 }}>{rec.date}{bad ? ' · ' + (f === 'H' ? '偏高' : '偏低') : ''}</div>
+        <div style={{ fontSize: 10, color: bad ? '#B4553F' : 'var(--ink-5)', marginTop: 4 }}>{latestMeta(rec, info)}{bad ? ' · ' + (f === 'H' ? '偏高' : '偏低') : ''}</div>
       </div>
     );
   };
 
-  const bpRecs = list.filter((v) => Number.isFinite(v.systolic) || Number.isFinite(v.diastolic));
-  const bpRec = bpRecs.length ? bpRecs[bpRecs.length - 1] : null;
-  const bpBad = bpRec && (['H', 'L'].includes(vitalFlag('systolic', bpRec.systolic, bpRec)) || ['H', 'L'].includes(vitalFlag('diastolic', bpRec.diastolic, bpRec)));
-  const bpTile = bpRec ? (
-    <div style={{ border: '1px solid var(--line)', borderRadius: 10, padding: '12px 14px' }}>
-      <div style={{ fontSize: 10, letterSpacing: '.08em', color: 'var(--ink-4)' }}>血压</div>
-      <div style={{ font: '600 20px/1.25 var(--font-serif)', marginTop: 6, color: bpBad ? '#B4553F' : 'inherit' }}>
-        {Number.isFinite(bpRec.systolic) ? bpRec.systolic : '—'}/{Number.isFinite(bpRec.diastolic) ? bpRec.diastolic : '—'}
-        <span style={{ fontSize: 10, fontWeight: 400, color: 'var(--ink-5)' }}> mmHg</span>
+  const bpLatest = latestVital(raw, (v) => vitalValue(v, 'systolic') !== null || vitalValue(v, 'diastolic') !== null);
+  const bpTile = bpLatest ? (() => {
+    const rec = bpLatest.record;
+    const sys = vitalValue(rec, 'systolic');
+    const dia = vitalValue(rec, 'diastolic');
+    const bpBad = ['H', 'L'].includes(vitalFlag('systolic', sys, rec)) || ['H', 'L'].includes(vitalFlag('diastolic', dia, rec));
+    return (
+      <div style={{ border: '1px solid var(--line)', borderRadius: 10, padding: '12px 14px' }}>
+        <div style={{ fontSize: 10, letterSpacing: '.08em', color: 'var(--ink-4)' }}>血压</div>
+        <div style={{ font: '600 20px/1.25 var(--font-serif)', marginTop: 6, color: bpBad ? '#B4553F' : 'inherit' }}>
+          {sys !== null ? sys : '—'}/{dia !== null ? dia : '—'}
+          <span style={{ fontSize: 10, fontWeight: 400, color: 'var(--ink-5)' }}> mmHg</span>
+        </div>
+        <div style={{ fontSize: 10, color: bpBad ? '#B4553F' : 'var(--ink-5)', marginTop: 4 }}>{latestMeta(rec, bpLatest)}{bpBad ? ' · 超出参考' : ''}</div>
       </div>
-      <div style={{ fontSize: 10, color: bpBad ? '#B4553F' : 'var(--ink-5)', marginTop: 4 }}>{bpRec.date}{bpBad ? ' · 超出参考' : ''}</div>
-    </div>
-  ) : (
+    );
+  })() : (
     <div style={{ border: '1px dashed var(--line-strong)', borderRadius: 10, padding: '12px 14px' }}>
       <div style={{ fontSize: 10, letterSpacing: '.08em', color: 'var(--ink-4)' }}>血压</div>
       <div style={{ font: '600 18px/1.25 var(--font-serif)', marginTop: 6, color: 'var(--ink-5)' }}>—</div>
@@ -154,7 +186,7 @@ export function VitalsSeg() {
       ) : (
         <>
           <section className="card">
-            <div className="card-head"><h2>最近一次</h2><span className="link">按最近记录</span></div>
+            <div className="card-head"><h2>最近一次</h2><span className="link">同日缺时间时标「最后录入」</span></div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(140px,1fr))', gap: 12 }}>
               {bpTile}
               {tile('pulse')}
@@ -166,7 +198,7 @@ export function VitalsSeg() {
 
           <section className="card chart-card">
             <div className="chart-head">
-              <div className="chart-title"><h2>{m.label}趋势</h2><p>共 {points.length} 条记录　·　阴影为一般参考区间，越界点标红</p></div>
+              <div className="chart-title"><h2>{m.label}趋势</h2><p>共 {trend.dayCount} 天 · {trend.recordCount} 条记录　·　阴影为一般参考区间，越界点标红</p></div>
               <div className="chart-tools"><label className="select">
                 <select value={metric} onChange={(e) => setMetric(e.target.value)}>
                   {VITAL_METRICS.map((x) => <option key={x.k} value={x.k}>{x.label}</option>)}
@@ -174,7 +206,16 @@ export function VitalsSeg() {
               </label></div>
             </div>
             <div className="chart-box">
-              <TrendChart points={points} low={vitalRange(metric).slice(0, 1)[0]} high={vitalRange(metric)[1]} unit={m.unit} name={m.label} emptyText="这项还没有记录" />
+              <VitalsTrendChart
+                points={trend.points}
+                dayCount={trend.dayCount}
+                recordCount={trend.recordCount}
+                low={vitalRange(metric)[0]}
+                high={vitalRange(metric)[1]}
+                unit={m.unit}
+                name={m.label}
+                emptyText="这项还没有记录"
+              />
             </div>
           </section>
 
@@ -187,27 +228,43 @@ export function VitalsSeg() {
             <div className="df-body">
               <div className="table-wrap">
                 <table className="data">
-                  <thead><tr><th>日期</th><th>血压</th><th>心率</th><th>体温</th><th>血氧</th><th>血糖</th><th>备注</th><th /></tr></thead>
+                  <thead><tr><th>日期</th><th>时间</th><th>血压</th><th>心率</th><th>体温</th><th>血氧</th><th>血糖</th><th>备注</th><th /></tr></thead>
                   <tbody>
                     {list.slice().reverse().map((v) => {
-                      const bp = Number.isFinite(v.systolic) || Number.isFinite(v.diastolic) ? `${Number.isFinite(v.systolic) ? v.systolic : '—'}/${Number.isFinite(v.diastolic) ? v.diastolic : '—'}` : '—';
-                      const bpRowBad = ['H', 'L'].includes(vitalFlag('systolic', v.systolic, v)) || ['H', 'L'].includes(vitalFlag('diastolic', v.diastolic, v));
-                      const cell = (k: string) => {
-                        const val = v[k as keyof Vital] as number;
-                        if (!Number.isFinite(val)) return <td className="num" style={{ color: 'var(--ink-5)' }}>—</td>;
+                      const sys = vitalValue(v, 'systolic');
+                      const dia = vitalValue(v, 'diastolic');
+                      const bp = sys !== null || dia !== null ? `${sys !== null ? sys : '—'}/${dia !== null ? dia : '—'}` : '—';
+                      const bpRowBad = ['H', 'L'].includes(vitalFlag('systolic', sys, v)) || ['H', 'L'].includes(vitalFlag('diastolic', dia, v));
+                      const info = dayInfo.get(v.date);
+                      const time = vitalMeasuredTime(v);
+                      const lastEntered = Boolean(
+                        info && info.count > 1 && info.lastEnteredId === v.id
+                        && (!info.timesComplete || info.tiedLatestTime),
+                      );
+                      const cell = (k: VitalMetric) => {
+                        const val = vitalValue(v, k);
+                        if (val === null) return <td className="num" style={{ color: 'var(--ink-5)' }}>—</td>;
                         const f = vitalFlag(k, val, v);
                         return <td className="num" style={{ color: flagColor(f), fontWeight: f === 'H' || f === 'L' ? 600 : 400 }}>{val}{f === 'H' ? ' ↑' : f === 'L' ? ' ↓' : ''}</td>;
                       };
                       return (
                         <tr key={v.id}>
-                          <td className="date">{v.date}</td>
+                          <td className="date">
+                            <div>{v.date}</div>
+                            {info && info.count > 1 && (
+                              <div style={{ fontSize: 10, color: 'var(--ink-4)', marginTop: 2 }}>
+                                当日 {info.count} 次{lastEntered ? <span style={{ color: '#A9752F', fontWeight: 600 }}> · 最后录入</span> : null}
+                              </div>
+                            )}
+                          </td>
+                          <td className="num" style={{ color: time ? 'inherit' : 'var(--ink-5)' }}>{time || '未知'}</td>
                           <td className="num" style={{ color: bpRowBad ? '#B4553F' : 'inherit', fontWeight: bpRowBad ? 600 : 400 }}>{bp}</td>
                           {cell('pulse')}
                           {cell('temperature')}
                           {cell('spo2')}
                           {cell('glucose')}
                           <td style={{ color: 'var(--ink-4)', fontSize: 10.5 }}>{v.note || '—'}</td>
-                          <td className="act"><button type="button" onClick={() => setForm({ ...v })}>编辑</button><button className="danger" type="button" onClick={() => void del(v.id)}>删除</button></td>
+                          <td className="act"><button type="button" onClick={() => setForm({ ...v, measuredTime: vitalMeasuredTime(v) ?? '' })}>编辑</button><button className="danger" type="button" onClick={() => void del(v.id)}>删除</button></td>
                         </tr>
                       );
                     })}
@@ -227,7 +284,7 @@ export function VitalsSeg() {
 }
 
 function blankVital(): Vital {
-  return { id: '', date: today(), systolic: null, diastolic: null, pulse: null, temperature: null, spo2: null, glucose: null, glucoseTag: 'fasting', note: '', createdAt: 0 };
+  return { id: '', date: today(), measuredTime: '', systolic: null, diastolic: null, pulse: null, temperature: null, spo2: null, glucose: null, glucoseTag: 'fasting', note: '', createdAt: 0 };
 }
 
 function VitalForm({ form, setForm, saving, onSave }: { form: Vital; setForm: (f: Vital | null) => void; saving: boolean; onSave: () => Promise<void> }) {
@@ -237,6 +294,7 @@ function VitalForm({ form, setForm, saving, onSave }: { form: Vital; setForm: (f
       <div className="card-head"><h2>{form.id ? '编辑体征' : '记录体征'}</h2></div>
       <div className="form-grid">
         <label className="field"><span>日期 *</span><input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} /></label>
+        <label className="field"><span>测量时间 HH:mm（可留空）</span><input type="time" step={60} value={form.measuredTime ?? ''} onChange={(e) => setForm({ ...form, measuredTime: e.target.value })} /></label>
         <label className="field"><span>收缩压 mmHg</span><input type="number" value={form.systolic ?? ''} onChange={(e) => setN('systolic', e.target.value)} /></label>
         <label className="field"><span>舒张压 mmHg</span><input type="number" value={form.diastolic ?? ''} onChange={(e) => setN('diastolic', e.target.value)} /></label>
         <label className="field"><span>心率 次/分</span><input type="number" value={form.pulse ?? ''} onChange={(e) => setN('pulse', e.target.value)} /></label>
@@ -250,6 +308,7 @@ function VitalForm({ form, setForm, saving, onSave }: { form: Vital; setForm: (f
         </label>
         <label className="field wide"><span>备注</span><input value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} /></label>
       </div>
+      <p className="hint" style={{ margin: '8px 0 0' }}>测量时间填实际测量的时分；留空表示未知，不会自动用当前时间填充。</p>
       <div className="form-actions">
         <button className="btn btn-primary" type="button" disabled={saving} onClick={() => void onSave()}>{saving ? '保存中…' : '保存'}</button>
         <button className="btn btn-secondary" type="button" onClick={() => setForm(null)}>取消</button>

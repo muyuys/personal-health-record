@@ -13,6 +13,10 @@ export interface WindowMetricsRecord {
   reportId?: string;
   source?: string;
   order?: number;
+  /** 检验采样时刻（ISO 日期/日期时间），仅当其日期匹配且有可靠时分才用于同日排序 */
+  observedAt?: string;
+  /** 体征测量时刻（可选 HH:mm），仅在严格 HH:mm 时用于同日排序 */
+  measuredTime?: string;
   [k: string]: unknown;
 }
 
@@ -32,6 +36,8 @@ export interface HealthMetricsGlobal {
   filter(records: WindowMetricsRecord[], from?: string, to?: string): WindowMetricsRecord[];
   summary(records: WindowMetricsRecord[]): {
     latest: WindowMetricsRecord | null;
+    /** 最近日期无法区分先后时的并列候选（latest 为 null）；唯一最近时为 [] */
+    latestCandidates: WindowMetricsRecord[];
     count: number;
     days: number;
     numeric: WindowMetricsRecord[];

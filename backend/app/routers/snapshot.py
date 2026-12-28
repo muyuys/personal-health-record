@@ -8,7 +8,7 @@ import zipfile
 from collections.abc import Callable
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 
 import health_repository as hs
 from .. import lab_std
@@ -100,7 +100,15 @@ def get_originals(pid: str = Depends(resolve_profile)):
 @router.get("/export")
 def export_backup(pid: str = Depends(resolve_profile)):
     with profile_context(pid), hs._db_lock:
-        return hs.export_payload()
+        payload = hs.export_payload()
+    return JSONResponse(
+        content=payload,
+        media_type="application/json",
+        headers={
+            "Content-Disposition": 'attachment; filename="health-archive.json"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.post("/import")

@@ -6,7 +6,9 @@ import { useStore } from '../../store/useStore';
 import { ARCHIVE } from '../../lib/archive';
 import { useReportModal } from '../reports/ReportModal';
 import { useMedModal } from '../meds/MedModal';
-import { labValueRaw, medStatusLabel } from '../records/recordsEvents';
+import { medStatusLabel } from '../records/recordsEvents';
+import { labComparator } from '../metrics/labImport';
+import { reliableMeasurementTime, sortMeasurements, uncertainSameDayLabIds } from '../../lib/measurementOrder';
 import type { Lab, Medication, Report, Visit } from '../../api/types';
 
 interface AIssue {
@@ -28,6 +30,13 @@ interface Props {
 
 const LIMIT_PER_GROUP = 8;
 
+function searchLabValue(l: Lab): string {
+  if (typeof l.value === 'number' && Number.isFinite(l.value)) {
+    return (labComparator(l) || '') + String(Number(l.value.toPrecision(10)));
+  }
+  return l.qualitative || '—';
+}
+
 export function GlobalSearchModal({ go, close }: Props) {
   const { data, reload } = useStore();
   const openReport = useReportModal();
@@ -40,6 +49,10 @@ export function GlobalSearchModal({ go, close }: Props) {
   }, []);
 
   const q = kw.trim().toLowerCase();
+  const reportById = useMemo(
+    () => new Map((data?.reports ?? []).map((r) => [r.id, r])),
+    [data],
+  );
 
   const results = useMemo(() => {
     if (!q) {
@@ -83,21 +96,21 @@ export function GlobalSearchModal({ go, close }: Props) {
         .includes(q),
     );
 
-    // 检验指标按名称去重（保留最新日期的一条）
-    const labMap = new Map<string, Lab>();
-    for (const l of data?.labs ?? []) {
-      const text = [l.name, l.stdName, l.category, l.stdCategory, l.source, l.note].join(' ').toLowerCase();
-      if (!text.includes(q)) continue;
-      const key = (l.stdName || l.name || l.id).toLowerCase();
-      const prev = labMap.get(key);
-      if (!prev || String(l.date || '').localeCompare(String(prev.date || '')) > 0) {
-        labMap.set(key, l);
-      }
-    }
-    const labs = Array.from(labMap.values()).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+    // 检验指标保留全部匹配记录（不按指标去重）：
+    // 同一指标同日多条会全部列出；同日无可靠时刻的并列保持原顺序，有可靠且不相等时刻时按时刻排序。
+    const labs = sortMeasurements(
+      (data?.labs ?? []).filter((l) => {
+        const text = [l.name, l.stdName, l.category, l.stdCategory, l.source, l.note].join(' ').toLowerCase();
+        return text.includes(q);
+      }),
+      'desc',
+      'labs',
+    );
 
     return { visits, reports, meds, themes, labs };
   }, [data, q]);
+
+  const uncertainLabIds = useMemo(() => uncertainSameDayLabIds(data?.labs ?? []), [data]);
 
   const total =
     results.visits.length +
@@ -304,32 +317,46 @@ export function GlobalSearchModal({ go, close }: Props) {
               <section>
                 <div className="section-head" style={{ marginTop: 0, marginBottom: 'var(--sp-2)' }}>
                   <h3>检验指标</h3>
-                  <span className="hint">{results.labs.length} 项</span>
+                  <span className="hint">{results.labs.length} 条</span>
                 </div>
                 <div className="card" style={{ padding: 'var(--sp-1) var(--sp-3)' }}>
-                  {results.labs.slice(0, LIMIT_PER_GROUP).map((l) => (
-                    <button
-                      key={l.id}
-                      type="button"
-                      className="row"
-                      style={{ width: '100%', textAlign: 'left', background: 'transparent', border: 0, cursor: 'pointer' }}
-                      onClick={openLabItem}
-                    >
-                      <div className="row-main">
-                        <p className="row-title">{l.stdName || l.name}</p>
-                        <p className="row-sub">
-                          {[
-                            l.date || '日期未确认',
-                            `${labValueRaw(l)}${l.unit ? ' ' + l.unit : ''}`,
-                            l.stdCategory || l.category,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </p>
-                      </div>
-                      <span className="chip chip-sm">检验</span>
-                    </button>
-                  ))}
+                  {results.labs.map((l) => {
+                    const time = reliableMeasurementTime(l, 'labs');
+                    const uncertain = uncertainLabIds.has(l.id);
+                    const rep = l.reportId ? reportById.get(l.reportId) : undefined;
+                    const source =
+                      [rep?.title, rep?.hospital || l.source].filter(Boolean).join(' · ') ||
+                      '手动录入 / 未关联报告';
+                    return (
+                      <button
+                        key={l.id}
+                        type="button"
+                        className="row"
+                        style={{ width: '100%', textAlign: 'left', background: 'transparent', border: 0, cursor: 'pointer' }}
+                        onClick={openLabItem}
+                      >
+                        <div className="row-main">
+                          <p className="row-title">{l.stdName || l.name}</p>
+                          <p className="row-sub">
+                            {[
+                              l.date ? `${l.date}${time ? ' ' + time : ''}` : '日期未确认',
+                              `${searchLabValue(l)}${l.unit ? ' ' + l.unit : ''}`,
+                              l.stdCategory || l.category,
+                              source,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                          {uncertain && (
+                            <p className="row-sub" style={{ color: '#B4553F' }}>
+                              当日多条 · 先后未确定
+                            </p>
+                          )}
+                        </div>
+                        <span className="chip chip-sm">检验</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </section>
             )}

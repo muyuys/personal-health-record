@@ -9,6 +9,8 @@ import { labComparator, noteWithComparator, parseImportedValue } from './labImpo
 import { showWriteError } from '../../lib/writeFeedback';
 import { api } from '../../api/client';
 import { useImportModal } from './ImportModal';
+import { useReportModal } from '../reports/ReportModal';
+import { reportLabelMap, sortReportsForPicker } from '../../lib/reportLabel';
 import type { Lab, Report } from '../../api/types';
 
 const CATS = ['血常规', '肝功能', '肾功能', '其他'];
@@ -49,6 +51,7 @@ export function LabsAllView({ go }: { go: (to: string) => void }) {
   const { data, reload } = useStore();
   const { setHead } = useHead();
   const importModal = useImportModal();
+  const reportModal = useReportModal();
   const labs = data?.labs ?? [];
   const reports = data?.reports ?? [];
   const [q, setQ] = useState('');
@@ -87,7 +90,18 @@ export function LabsAllView({ go }: { go: (to: string) => void }) {
     const ia = CATS.indexOf(a), ib = CATS.indexOf(b);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b, 'zh');
   }), [labs]);
-  const repsSorted = useMemo(() => reports.slice().sort((a, b) => b.date.localeCompare(a.date)), [reports]);
+  const repsSorted = useMemo(() => sortReportsForPicker(reports), [reports]);
+  const reportEntryById = useMemo(() => reportLabelMap(repsSorted, labs), [repsSorted, labs]);
+  const reportEntries = useMemo(() => Array.from(reportEntryById.values()), [reportEntryById]);
+  const selectedSource = rep && rep !== '__none__' ? reportEntryById.get(rep) || null : null;
+
+  const openReportView = (rep: Report) =>
+    reportModal({
+      mode: 'view',
+      report: rep,
+      onSaved: () => void reload(),
+      onDeleted: () => void reload(),
+    });
 
   const rows = useMemo(() => {
     const cut = range === '1y' ? cutoff() : '';
@@ -241,13 +255,22 @@ export function LabsAllView({ go }: { go: (to: string) => void }) {
           </select></label>
           <label className="select"><select value={rep} onChange={(e) => setRep(e.target.value)} aria-label="按来源报告筛选">
             <option value="">全部来源</option>
-            {repsSorted.map((r) => <option key={r.id} value={r.id}>{r.date}　{reportShort(r.title)}</option>)}
+            {reportEntries.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
             <option value="__none__">未关联报告</option>
           </select></label>
         </div>
+        {rep === '__none__' && (
+          <p className="hint" role="status" style={{ margin: '4px 0 8px' }}>当前来源：未关联报告</p>
+        )}
+        {selectedSource && (
+          <p className="hint" role="status" style={{ margin: '4px 0 8px' }}>当前来源报告：{selectedSource.label}</p>
+        )}
+        {rep && rep !== '__none__' && !selectedSource && (
+          <p className="hint" role="status" style={{ margin: '4px 0 8px' }}>当前来源：所选报告已不在列表中，可改回「全部来源」。</p>
+        )}
         <div className="laball-sum" style={{ display: 'flex', flexWrap: 'wrap', gap: 14, margin: '4px 0 12px', fontSize: 13, color: 'var(--ink-4)' }}>
           <span><b>{rows.length}</b> / {labs.length} 条</span>
-          <span><b>{days}</b> 次检查</span>
+          <span title="按记录日期去重统计"><b>{days}</b> 个记录日</span>
           <span><b>{repN}</b> 份报告</span>
           {bad ? <span style={{ color: 'var(--st-abnormal, #B4553F)' }}><b>{bad}</b> 条超出参考区间</span> : null}
           {unknown ? <span><b>{unknown}</b> 条未填参考范围，不能当作正常</span> : null}
@@ -285,7 +308,19 @@ export function LabsAllView({ go }: { go: (to: string) => void }) {
                                 <td className={'num' + (isAbnormal(r) ? ' over' : '')} style={isAbnormal(r) ? { color: '#B4553F', fontWeight: 600 } : { textAlign: 'right' }}>{labValueText(r)}<span className="lab-unit"> {r.unit}</span></td>
                                 <td className="ref col-ref" style={{ textAlign: 'right' }}>{rangeText(r)}{r.refSource === 'standard' ? <span className="ref-src" title="未自填参考范围，显示国内成人常用标准参考"> 标准</span> : null}</td>
                                 <td className="flag">{flagCell(r)}</td>
-                                <td className="report-col col-rep">{rp ? <button className="rp-link link-btn" type="button" title={'查看原件：' + rp.title} onClick={() => go('reports')}>{reportShort(rp.title)}</button> : <span className="na">—</span>}</td>
+                                <td className="report-col col-rep">{rp ? (() => {
+                                  const entry = reportEntryById.get(rp.id);
+                                  return (
+                                    <button
+                                      className="rp-link link-btn"
+                                      type="button"
+                                      title={'查看报告详情：' + (entry?.label || rp.title || '未命名报告')}
+                                      onClick={() => openReportView(rp)}
+                                    >
+                                      {entry ? entry.titleWithIndex : reportShort(rp.title)}
+                                    </button>
+                                  );
+                                })() : <span className="na">—</span>}</td>
                                 <td className="act"><button type="button" onClick={() => openEdit(r)} className="edit-btn">编辑</button> <button type="button" onClick={() => void del(r.id)} className="danger">删除</button></td>
                               </tr>
                             );

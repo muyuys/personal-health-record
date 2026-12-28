@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { getArchiveIdentity, useArchiveIdentity } from './ArchiveIdentity';
 
 export interface ConfirmOptions {
   title: string;
@@ -17,6 +18,11 @@ export interface ConfirmOptions {
   confirmText?: string;
   cancelText?: string;
   danger?: boolean;
+  /**
+   * 确认框中的档案说明行：不传时显示当前成员的真实称呼；
+   * 多目标或全部档案的操作可传入明确的说明文字，传 false 可隐藏。
+   */
+  archiveText?: string | false;
 }
 
 export interface ModalCtx {
@@ -64,9 +70,16 @@ function getFocusable(container: HTMLElement): HTMLElement[] {
 let imperativeConfirm: ((opts: ConfirmOptions) => Promise<boolean>) | null = null;
 let imperativeToast: ((msg: string) => void) | null = null;
 
+function confirmArchiveText(opts: ConfirmOptions, currentLabel: string): string {
+  if (opts.archiveText === false) return '';
+  if (typeof opts.archiveText === 'string') return opts.archiveText.trim();
+  return `当前档案：${currentLabel}`;
+}
+
 export function confirm(opts: ConfirmOptions): Promise<boolean> {
   if (imperativeConfirm) return imperativeConfirm(opts);
-  const text = opts.message ? `${opts.title}\n\n${opts.message}` : opts.title;
+  const archive = confirmArchiveText(opts, getArchiveIdentity().label);
+  const text = [opts.title, archive, opts.message].filter(Boolean).join('\n\n');
   return Promise.resolve(window.confirm(text));
 }
 
@@ -80,6 +93,10 @@ export function ModalProvider({ children, renderNotice }: { children: ReactNode;
   const [state, setState] = useState<ModalState | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [toastState, setToastState] = useState<ToastState>({ msg: '', visible: false });
+  const archiveIdentity = useArchiveIdentity();
+  const confirmTargetText = confirmState
+    ? confirmArchiveText(confirmState.opts, archiveIdentity.label)
+    : '';
 
   const modalBoxRef = useRef<HTMLDivElement>(null);
   const confirmBoxRef = useRef<HTMLDivElement>(null);
@@ -258,15 +275,31 @@ export function ModalProvider({ children, renderNotice }: { children: ReactNode;
               role="alertdialog"
               aria-modal="true"
               aria-labelledby="confirm-modal-title"
-              aria-describedby={confirmState.opts.message ? 'confirm-modal-msg' : undefined}
+              aria-describedby={[
+                confirmState.opts.message ? 'confirm-modal-msg' : '',
+                confirmTargetText ? 'confirm-modal-target' : '',
+              ].filter(Boolean).join(' ') || undefined}
               tabIndex={-1}
               onClick={(e) => e.stopPropagation()}
             >
               <div className="modal-head">
                 <div>
                   <h2 id="confirm-modal-title">{confirmState.opts.title}</h2>
+                  {confirmTargetText ? (
+                    <p
+                      id="confirm-modal-target"
+                      className="hint confirm-target"
+                      style={{ margin: '2px 0 0', whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}
+                    >
+                      {confirmTargetText}
+                    </p>
+                  ) : null}
                   {confirmState.opts.message ? (
-                    <p id="confirm-modal-msg" className="confirm-msg">
+                    <p
+                      id="confirm-modal-msg"
+                      className="confirm-msg"
+                      style={{ whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}
+                    >
                       {confirmState.opts.message}
                     </p>
                   ) : null}

@@ -1,5 +1,6 @@
 // 成员选择按已验证的数据空间保存，每次加载固定本页的成员。
 import { getWorkspace } from './runtime';
+import { leaveWithConfirm } from '../lib/leaveGuard';
 
 let activeProfile = 'default';
 
@@ -30,10 +31,12 @@ export function setActiveProfile(pid: string): void {
   }
 }
 
-/** 切换当前档案并整页重载。 */
+/** 切换当前档案并整页重载；有未保存草稿时先确认放弃，取消则不改变活动成员。 */
 export function switchProfile(pid: string): void {
-  setActiveProfile(pid);
-  location.reload();
+  leaveWithConfirm(() => {
+    setActiveProfile(pid);
+    location.reload();
+  });
 }
 
 export function profileHeaders(): Record<string, string> {

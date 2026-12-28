@@ -468,6 +468,13 @@ def get_all(*, database: Path | None = None, profile_links: bool = True, connect
             "SELECT k, v FROM meta WHERE k IN ('savedAt', 'lastExportAt')")}
         saved_at = int(meta_rows["savedAt"]) if meta_rows.get("savedAt") not in (None, "") else None
         last_export_raw = meta_rows.get("lastExportAt")
+        prefix = health_schema.VITAL_TIME_PREFIX
+        vital_times = {}
+        for row in c.execute("SELECT k,v FROM meta WHERE substr(k,1,?)=?",
+                             (len(prefix), prefix)):
+            vital_times[row[0][len(prefix):]] = row[1]
+        for vital in vitals:
+            vital["measuredTime"] = _s(vital_times.get(vital["id"]))
     pid = _profile_scope.get()
     if database is None and profile_links and pid != "default":
         for report in reports:
@@ -883,14 +890,40 @@ def replace_todo_items(rows):
 
 def replace_vitals(rows):
     """Replace the supplied vital-sign snapshot by ID."""
-    with write_transaction() as c:
-        _sync_rows(c, "vitals", "id,date,systolic,diastolic,pulse,temperature,spo2,glucose,glucose_tag,note,created_at",
-            [(_s(r.get("id")) or f"vit-{i}", _s(r.get("date")),
+    rows = rows or []
+    prepared, times = [], {}
+    for i, r in enumerate(rows):
+        rid = _s(r.get("id")) or f"vit-{i}"
+        prepared.append((rid, _s(r.get("date")),
               _num(r.get("systolic")), _num(r.get("diastolic")), _num(r.get("pulse")),
               _num(r.get("temperature")), _num(r.get("spo2")), _num(r.get("glucose")),
               _s(r.get("glucoseTag")), _s(r.get("note")),
-              int(r.get("createdAt") or 0) or int(time.time() * 1000))
-             for i, r in enumerate(rows or [])])
+              int(r.get("createdAt") or 0) or int(time.time() * 1000)))
+        if "measuredTime" in r:
+            value = r["measuredTime"]
+            if value != "" and not health_schema.valid_vital_time(value):
+                raise ValueError("体征测量时间须为 HH:mm")
+            times[rid] = value
+        else:
+            times[rid] = None
+    prefix = health_schema.VITAL_TIME_PREFIX
+    with write_transaction() as c:
+        _sync_rows(c, "vitals",
+                   "id,date,systolic,diastolic,pulse,temperature,spo2,glucose,glucose_tag,note,created_at",
+                   prepared)
+        ids = {row[0] for row in prepared}
+        stored = {row[0][len(prefix):]: row[0] for row in c.execute(
+            "SELECT k FROM meta WHERE substr(k,1,?)=?", (len(prefix), prefix))}
+        remove = [(key,) for vital_id, key in stored.items()
+                  if vital_id not in ids or times.get(vital_id) == ""]
+        upsert = [(prefix + vital_id, times[vital_id])
+                  for vital_id in ids if times.get(vital_id)]
+        if remove:
+            c.executemany("DELETE FROM meta WHERE k=?", remove)
+        if upsert:
+            c.executemany(
+                "INSERT INTO meta (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                upsert)
         c.execute("INSERT OR REPLACE INTO meta (k,v) VALUES ('savedAt',?)", (str(int(time.time() * 1000)),))
 
 

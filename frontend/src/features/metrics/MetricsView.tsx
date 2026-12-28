@@ -11,6 +11,12 @@ import { EChart } from '../../lib/EChart';
 import { useImportModal } from './ImportModal';
 import { collectLabsStd, type StdGroup } from './labsStd';
 import { dailyMeasurements } from '../daily/measurements';
+import {
+  pickLatestMeasurement,
+  reliableMeasurementTime,
+  sortMeasurements,
+  unambiguousDailySeries,
+} from '../../lib/measurementOrder';
 import type { WindowMetricGroup, WindowMetricsRecord } from '../../lib/globals.d';
 
 const PAGE = 20;
@@ -208,7 +214,20 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
   const stats = selected ? HM.summary(records) : null;
   const totalPages = Math.max(1, Math.ceil(records.length / PAGE));
   const curPage = Math.min(Math.max(1, page), totalPages);
-  const pageRows = records.slice().reverse().slice((curPage - 1) * PAGE, curPage * PAGE);
+  // 明细倒序：日期优先，同日仅在双方都有可靠且不相等时刻时按时刻倒序，并列保持原顺序。
+  const orderedRecords = selected ? sortMeasurements(records, 'desc', selected.kind) : [];
+  const pageRows = orderedRecords.slice((curPage - 1) * PAGE, curPage * PAGE);
+  // 趋势点：同日多条且时刻可靠互异时取当天最后一次；先后未确定或时刻重复的日期不画。
+  const chartSeries = selected && stats
+    ? unambiguousDailySeries(stats.numeric, (r) => (typeof r.value === 'number' ? r.value : null), selected.kind)
+    : { points: [] as { date: string; value: number }[], omitted: [] as WindowMetricsRecord[] };
+  const recordDayCount = new Set(records.map((r) => r.date)).size;
+  const omittedDayCount = new Set(chartSeries.omitted.map((r) => r.date)).size;
+  const latestTime = stats?.latest ? reliableMeasurementTime(stats.latest, selected?.kind) : '';
+  const prevTime = stats?.previous ? reliableMeasurementTime(stats.previous, selected?.kind) : '';
+  const latestCandidates = stats?.latestCandidates ?? [];
+  const candidateDate = latestCandidates[0]?.date ?? '';
+  const candidateDayCount = candidateDate ? records.filter((r) => r.date === candidateDate).length : 0;
 
   const applyPeriod = (p: 'all' | '90' | '365') => {
     setPeriod(p);
@@ -285,7 +304,12 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
                 borderBottom: '1px solid var(--line-soft)',
               }}>{sec.title}<span style={{ color: 'var(--ink-4)', fontWeight: 400, marginLeft: 6 }}>{sec.items.length}</span></div>
               {sec.items.map((g) => {
-                const lastRec = g.records[g.records.length - 1];
+                const pick = pickLatestMeasurement(g.records, g.kind);
+                const preview = pick.latest
+                  ? metricResult(pick.latest)
+                  : pick.candidates.length
+                    ? pick.candidates.map((r) => metricResult(r)).join(' / ')
+                    : '—';
                 const on = g.key === selected?.key;
                 return (
                   <button key={g.key} type="button" onClick={() => handleSelectMetric(g.key)} title={g.label}
@@ -302,7 +326,7 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
                       </small>
                     </span>
                     <span className="metric-index-value" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                      {metricResult(lastRec)}
+                      {preview}
                       <small style={{ display: 'block', color: 'var(--ink-4)', fontSize: 11 }}>{g.records.length} 条</small>
                     </span>
                   </button>
@@ -360,14 +384,34 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
         {stats && (
           <div className="metric-statistics">
             <div>
-              <span>最近结果{stats.latest ? `　${stats.latest.date}` : ''}</span>
-              <strong>
-                {stats.latest ? metricResult(stats.latest) : '—'}
-                {stats.latest && stats.latest.value !== null && selected.unit ? <small className="metric-unit">{selected.unit}</small> : null}
-              </strong>
+              <span>
+                {stats.latest
+                  ? `最近结果　${stats.latest.date}${latestTime ? ' ' + latestTime : ''}`
+                  : latestCandidates.length
+                    ? `最近日期　${candidateDate} · 当日 ${candidateDayCount || latestCandidates.length} 条（先后未确定）`
+                    : '最近结果'}
+              </span>
+              {stats.latest ? (
+                <strong>
+                  {metricResult(stats.latest)}
+                  {stats.latest.value !== null && selected.unit ? <small className="metric-unit">{selected.unit}</small> : null}
+                </strong>
+              ) : latestCandidates.length ? (
+                <strong className="metric-extremes" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  {latestCandidates.map((r) => (
+                    <span key={r.id}>
+                      {metricResult(r)}
+                      {r.value !== null && selected.unit ? <small className="metric-unit">{selected.unit}</small> : null}
+                      <small style={{ marginLeft: 6, fontWeight: 400, color: 'var(--ink-4)' }}>{r.source || '来源未记录'}</small>
+                    </span>
+                  ))}
+                </strong>
+              ) : (
+                <strong>—</strong>
+              )}
             </div>
             <div>
-              <span>较上一条{stats.previous ? `　${stats.previous.date}` : ''}</span>
+              <span>较上一条{stats.previous ? `　${stats.previous.date}${prevTime ? ' ' + prevTime : ''}` : ''}</span>
               <strong>
                 {stats.delta === null ? '—' : (stats.delta > 0 ? '+' : '') + metricNumber(stats.delta)}
                 {stats.delta !== null && selected.unit ? <small className="metric-unit">{selected.unit}</small> : null}
@@ -382,15 +426,26 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
             </div>
           </div>
         )}
+        {stats && latestCandidates.length > 0 && (
+          <p className="metric-chart-note hint" style={{ marginTop: 4 }}>
+            最近日期有多条结果且先后未确定：并列展示各条结果与来源，不推断谁先谁后，也不计算「较上一条」差值。
+          </p>
+        )}
 
         <div style={{ margin: '8px 0' }}>
           {records.length === 0 ? (
             <p className="metric-no-results">当前时间范围没有数据。</p>
           ) : !stats?.numeric.length ? (
             <p className="metric-no-results">该指标为定性结果，按日期查看下方明细，不转换为数值曲线。</p>
+          ) : chartSeries.points.length === 0 ? (
+            <p className="metric-no-results">同一天有多条结果，日粒度曲线无法区分日内先后，未绘制曲线；请查看下方逐次记录。</p>
+          ) : chartSeries.points.length === 1 && chartSeries.omitted.length > 0 ? (
+            <p className="metric-no-results">
+              当前筛选范围实际有 {recordDayCount} 个记录日、{records.length} 条记录；其中 {omittedDayCount} 个日期因同日先后未确定或时刻重复未绘制，仅剩 1 个可绘制日期，不足两天，无法连线，暂不展示曲线；请查看下方逐次记录。
+            </p>
           ) : (
             <EChart
-              points={stats.numeric.map((r) => ({ date: r.date, value: r.value as number }))}
+              points={chartSeries.points}
               low={stats.sharedRange?.low ?? null}
               high={stats.sharedRange?.high ?? null}
               unit={selected.unit}
@@ -408,6 +463,11 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
             if (g.mixedUnits) parts.push(`该指标各次原始单位不同，已统一换算到基准单位 ${selected.unit} 后对比。`);
             if (g.methods && g.methods.length > 1) parts.push(`检测方法不同（${g.methods.join('、')}），结果可比性有限。`);
             else if (g.methods && g.methods.length === 1) parts.push(`测定方法：${g.methods[0]}。`);
+            if (chartSeries.omitted.length) {
+              const days = Array.from(new Set(chartSeries.omitted.map((r) => r.date)));
+              parts.push(`同一天有多条结果且先后未确定或时刻重复的日期（${days.join('、')}）未绘制到曲线，避免显示虚假的当日先后；列表按日期与可靠时刻排列，无可靠时刻时并列展示。`);
+            }
+            parts.push('按日曲线每天只取一个点：同一天有多条数值结果且时刻可靠、互不重复时，取当天最后一次；先后未确定或时刻重复的日期不绘制。');
             parts.push('连接线仅辅助观察，未测日期不补值。');
             return parts.join(' ');
           })()}
@@ -426,9 +486,13 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
                 const hi = row.flag === 'H' || (exact && row.value !== null && row.high !== null && row.value > row.high);
                 const lo = row.flag === 'L' || (exact && row.value !== null && row.low !== null && row.value < row.low);
                 const sr = row as unknown as StdGroup['records'][number];
+                const recTime = reliableMeasurementTime(row, selected.kind);
                 return (
                   <tr key={row.id}>
-                    <td className="date">{row.date}</td>
+                    <td className="date">
+                      {row.date}
+                      {recTime ? <small style={{ display: 'block', color: 'var(--ink-4)', fontSize: 11 }}>{recTime}</small> : null}
+                    </td>
                     <td className={'metric-result' + (hi || lo ? ' is-flagged' : '')} style={hi || lo ? { color: '#B4553F', fontWeight: 600 } : undefined}>
                       {metricResult(row)}{hi ? ' ↑' : lo ? ' ↓' : ''}
                       {sr.converted && sr.rawValue !== null && sr.rawValue !== undefined ? (

@@ -5,6 +5,7 @@
 // 输出结构兼容 WindowMetricGroup，方便 LabsView / MetricsView 最小改动接入。
 import type { Lab, Report } from '../../api/types';
 import type { WindowMetricGroup, WindowMetricsRecord } from '../../lib/globals.d';
+import { sortMeasurements } from '../../lib/measurementOrder';
 import { labComparator } from './labImport';
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -101,6 +102,7 @@ export function collectLabsStd(labs: Lab[], reports: Report[] = []): StdGroup[] 
       low: canStd ? (finite(lab.effLowStd) ? lab.effLowStd : null) : finite(lab.low) ? lab.low : null,
       high: canStd ? (finite(lab.effHighStd) ? lab.effHighStd : null) : finite(lab.high) ? lab.high : null,
       note: lab.note || '',
+      observedAt: text(lab.observedAt),
       createdAt: 0,
       qualitative: lab.qualitative || '',
       comparator: labComparator(lab),
@@ -136,7 +138,8 @@ export function collectLabsStd(labs: Lab[], reports: Report[] = []): StdGroup[] 
 
   return [...groups.values()]
     .map((g) => {
-      g.records.sort((a, b) => a.date.localeCompare(b.date) || (a.order ?? 0) - (b.order ?? 0));
+      // 日期优先；同日只有双方 observedAt 均含可靠且不相等的时分才按时刻排；并列保持输入顺序。
+      g.records = sortMeasurements(g.records, 'asc', 'labs');
       return g;
     })
     .sort((a, b) => b.records.length - a.records.length || a.label.localeCompare(b.label, 'zh'));

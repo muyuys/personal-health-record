@@ -5,6 +5,7 @@
 import { useRef, useState } from 'react';
 import { Icon } from '../../components/icons';
 import { useModal } from '../../components/Modal';
+import { useArchiveIdentity } from '../../components/ArchiveIdentity';
 import { useStore } from '../../store/useStore';
 import { api, nextSnapshotVersion } from '../../api/client';
 import { attachmentUrl } from '../../api/profile';
@@ -65,6 +66,9 @@ function ReportModalBody({
 }: OpenReportModalArgs & { close: () => void }) {
   const [curMode, setCurMode] = useState<'view' | 'edit'>(mode === 'edit' || !report ? 'edit' : 'view');
   const { data, reload } = useStore();
+  const { confirm, toast } = useModal();
+  const archiveIdentity = useArchiveIdentity();
+  const memberLabel = archiveIdentity.label;
   const reports = data?.reports ?? [];
   const labs = data?.labs ?? [];
   const visits = data?.visits ?? [];
@@ -220,7 +224,7 @@ function ReportModalBody({
       await linkVisit(primaryId);
       await reload();
       onSaved?.();
-      setImportMsg(`新增 ${merged.added} 条，跳过同报告重复 ${merged.skipped} 条，跳过无效 ${ocr.labs.length - incoming.length} 条。`);
+      setImportMsg(`已入库到「${memberLabel}」的档案：新增 ${merged.added} 条，跳过同报告重复 ${merged.skipped} 条，跳过无效 ${ocr.labs.length - incoming.length} 条。`);
       setOcr(null);
     } catch (e) {
       setImportMsg('入库失败：' + (e instanceof Error ? e.message : String(e)));
@@ -251,7 +255,7 @@ function ReportModalBody({
     try {
       await api.updateVisit({ ...target, reportIds: nextIds, reportId: nextIds[0] || '' });
     } catch (e) {
-      setImportMsg('报告已保存，但关联就诊失败：' + (e instanceof Error ? e.message : String(e)));
+      setImportMsg(`报告已保存到「${memberLabel}」的档案，但关联就诊失败：` + (e instanceof Error ? e.message : String(e)));
     }
   };
 
@@ -264,6 +268,7 @@ function ReportModalBody({
       await linkVisit(primaryId);
       await reload();
       onSaved?.();
+      toast(`报告已保存到「${memberLabel}」的档案`);
       close();
     } catch (e) {
       setImportMsg(e instanceof Error ? e.message : String(e));
@@ -274,11 +279,19 @@ function ReportModalBody({
 
   const del = async () => {
     if (!data || !report) return;
-    if (!window.confirm('删除这份报告？原件图片也会一并移除。')) return;
+    const ok = await confirm({
+      title: '删除这份报告？',
+      message: '原件图片也会一并移除，且无法恢复。',
+      confirmText: '删除',
+      cancelText: '取消',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.putTable('reports', reports.filter((r) => r.id !== report.id), data.snapshotVersion);
       await reload();
       onDeleted?.();
+      toast(`报告已从「${memberLabel}」的档案删除`);
       close();
     } catch (e) {
       setImportMsg(e instanceof Error ? e.message : String(e));
@@ -420,6 +433,9 @@ function ReportModalBody({
         <div>
           <h2>{report ? '编辑报告' : '存一份报告'}</h2>
           <p>拍照或选择图片，支持多选；名称和日期以后可以补</p>
+          <p className="modal-archive" style={{ margin: '4px 0 0', overflowWrap: 'anywhere' }}>
+            将保存到「<b>{memberLabel}</b>」的档案
+          </p>
         </div>
         <button className="modal-close" type="button" aria-label="关闭" onClick={close}><Icon name="close" /></button>
       </div>

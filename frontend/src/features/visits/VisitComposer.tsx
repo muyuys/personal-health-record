@@ -3,10 +3,13 @@ import { api } from '../../api/client';
 import { ConflictError, type Visit, type Report } from '../../api/types';
 import { useHead } from '../../components/head';
 import { useModal } from '../../components/Modal';
+import { useArchiveIdentity } from '../../components/ArchiveIdentity';
 import { useStore } from '../../store/useStore';
 import { Icon } from '../../components/icons';
 import { shrinkImage } from '../../lib/image';
+import { buildReportLabels, sortReportsForPicker } from '../../lib/reportLabel';
 import { todayISO } from '../../lib/todos';
+import { registerLeaveGuard } from '../../lib/leaveGuard';
 import { visitReportIds } from '../reports/ReportPicker';
 
 interface Props {
@@ -63,6 +66,7 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
   const [files, setFiles] = useState<File1[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const memberName = useArchiveIdentity().label;
   const { setHead } = useHead();
   const { openModal, closeModal } = useModal();
   const camRef = useRef<HTMLInputElement>(null);
@@ -70,27 +74,43 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
   // 页头按钮需要拿到最新的 onSave（否则会闭包住首次渲染的空 draft）
   const saveRef = useRef<() => void>(() => {});
   const cancelRef = useRef<() => void>(() => {});
+  const pendingLeaveRef = useRef<(() => void) | null>(null);
+  const askDiscardRef = useRef<(proceed: () => void) => void>(() => {});
 
-  const isDirty =
-    !savedRef.current &&
-    (files.length > 0 ||
-      (Object.keys(initialDraftRef.current) as (keyof Draft)[]).some(
-        (k) => String(draft[k] ?? '') !== String(initialDraftRef.current[k] ?? ''),
-      ));
+  const changed =
+    files.length > 0 ||
+    (Object.keys(initialDraftRef.current) as (keyof Draft)[]).some(
+      (k) => String(draft[k] ?? '') !== String(initialDraftRef.current[k] ?? ''),
+    );
+  const isDirty = !savedRef.current && changed;
+  const changedRef = useRef(changed);
+  changedRef.current = changed;
+
+  // 草稿守卫：站内导航、浏览器返回与成员切换都会先询问；只有明确放弃才继续
+  useEffect(
+    () =>
+      registerLeaveGuard({
+        isDirty: () => !savedRef.current && changedRef.current,
+        requestLeave: (proceed) => askDiscardRef.current(proceed),
+      }),
+    [],
+  );
 
   useEffect(() => {
-    if (!isDirty || saving) return;
+    if (!isDirty) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      // 用户已明确放弃（取消/切成员等即将卸载）时不再弹出原生确认
+      if (savedRef.current) return;
       e.preventDefault();
       e.returnValue = '';
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [isDirty, saving]);
+  }, [isDirty]);
 
   useEffect(() => {
     setHead({
-      eyebrow: '',
+      eyebrow: `当前档案 · ${memberName}`,
       title: edit ? '编辑就诊记录' : '记一次就诊',
       sub: '记得多少写多少，以后随时可以补充',
       actions: (
@@ -103,7 +123,7 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
       ),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [saving]);
+  }, [saving, memberName]);
 
   const set = (k: keyof Draft, v: string) => setDraft((d) => ({ ...d, [k]: v }));
 
@@ -192,6 +212,7 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
     if (!confirm('确定删除这条就诊记录？')) return;
     try {
       await api.deleteVisit(edit.id, edit.revision ?? 0);
+      savedRef.current = true;
       store.reload();
       onCancel();
     } catch (e) {
@@ -202,14 +223,9 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
   const reportOpts = (
     <>
       <option value="">（不关联）</option>
-      {reports
-        .slice()
-        .sort((a, b) => String(b.date).localeCompare(String(a.date)))
-        .map((r) => (
-          <option key={r.id} value={r.id}>
-            {`${r.date || '日期未确认'}　${r.title || '未命名报告'}`}
-          </option>
-        ))}
+      {buildReportLabels(sortReportsForPicker(reports)).map((o) => (
+        <option key={o.id} value={o.id}>{o.label}</option>
+      ))}
     </>
   );
 
@@ -222,11 +238,13 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
     ? '已填 诊断'
     : [['chief', '就诊原因'], ['note', '医嘱']].filter(([k]) => has(k as keyof Draft)).map(([, l]) => l).join('、') || '未记录';
 
-  const handleCancel = () => {
-    if (!isDirty) {
-      onCancel();
-      return;
-    }
+  // 统一的放弃确认弹窗：取消按钮、站内导航、浏览器返回与成员切换共用，避免重复弹窗
+  const askDiscard = (proceed: () => void) => {
+    pendingLeaveRef.current = proceed;
+    const stay = () => {
+      pendingLeaveRef.current = null;
+      closeModal();
+    };
     openModal(
       <>
         <div className="modal-head">
@@ -234,7 +252,7 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
             <h2>放弃未保存的就诊记录？</h2>
             <p>已填写的内容尚未保存，现在离开将丢失本次修改。</p>
           </div>
-          <button className="modal-close" type="button" aria-label="关闭" onClick={closeModal}>
+          <button className="modal-close" type="button" aria-label="关闭" onClick={stay}>
             <Icon name="close" />
           </button>
         </div>
@@ -243,19 +261,31 @@ export function VisitComposer({ edit, presetDate, onCancel, onSaved }: Props) {
             className="btn btn-danger-ghost"
             type="button"
             onClick={() => {
+              const next = pendingLeaveRef.current;
+              pendingLeaveRef.current = null;
+              // 先标记为已放弃，再继续导航/切换成员，避免守卫再次拦截
               savedRef.current = true;
               closeModal();
-              onCancel();
+              next?.();
             }}
           >
             放弃本次内容
           </button>
-          <button className="btn btn-primary" type="button" onClick={closeModal}>
+          <button className="btn btn-primary" type="button" onClick={stay}>
             继续填写
           </button>
         </div>
       </>,
     );
+  };
+  askDiscardRef.current = askDiscard;
+
+  const handleCancel = () => {
+    if (savedRef.current || !changedRef.current) {
+      onCancel();
+      return;
+    }
+    askDiscard(onCancel);
   };
 
   // 每次渲染都把最新的回调挂到 ref，页头按钮经 ref 调用，避免闭包住旧 draft
