@@ -9,6 +9,13 @@ export interface AnnualCompareColumn {
   hospital: string;
 }
 
+export interface AnnualCompareRetest {
+  value: number | null;
+  qualitative: string;
+  flag: string;
+  observedAt?: string;
+}
+
 export interface AnnualCompareCell {
   value: number | null;
   qualitative: string;
@@ -16,6 +23,7 @@ export interface AnnualCompareCell {
   low: number | null;
   high: number | null;
   abnormal: boolean;
+  retests?: AnnualCompareRetest[];
 }
 
 export interface AnnualCompareRow {
@@ -67,6 +75,17 @@ function buildCell(lab: Lab): AnnualCompareCell {
   };
 }
 
+function buildRetest(lab: Lab): AnnualCompareRetest {
+  const observedAt = stringOf(lab.observedAt).trim();
+  const retest: AnnualCompareRetest = {
+    value: finiteOrNull(lab.value),
+    qualitative: stringOf(lab.qualitative).trim(),
+    flag: stringOf(lab.flag).trim(),
+  };
+  if (observedAt) retest.observedAt = observedAt;
+  return retest;
+}
+
 function trendOf(values: number[]): AnnualCompareRow['trend'] {
   if (values.length < 2) return 'none';
   const earliest = values[0];
@@ -84,6 +103,7 @@ interface RowBucket {
   unit: string;
   specimen: string;
   cells: Record<string, AnnualCompareCell | null>;
+  retests: Record<string, AnnualCompareRetest[]>;
 }
 
 export function buildAnnualCompareMatrix(
@@ -138,12 +158,16 @@ export function buildAnnualCompareMatrix(
     if (!bucket) {
       const emptyCells: Record<string, AnnualCompareCell | null> = {};
       for (const column of columns) emptyCells[column.reportId] = null;
-      bucket = { key, name, unit, specimen, cells: emptyCells };
+      bucket = { key, name, unit, specimen, cells: emptyCells, retests: {} };
       rowBuckets.set(key, bucket);
     }
 
     const cell = buildCell(lab);
+    const retest = buildRetest(lab);
     const existing = bucket.cells[reportId] ?? null;
+    const retestList = bucket.retests[reportId] ?? [];
+    retestList.push(retest);
+    bucket.retests[reportId] = retestList;
     if (!existing || (existing.value === null && cell.value !== null)) {
       bucket.cells[reportId] = cell;
     }
@@ -151,6 +175,13 @@ export function buildAnnualCompareMatrix(
 
   const rows: AnnualCompareRow[] = [];
   for (const bucket of rowBuckets.values()) {
+    for (const column of columns) {
+      const retestList = bucket.retests[column.reportId];
+      const cell = bucket.cells[column.reportId];
+      if (cell && retestList && retestList.length >= 2) {
+        bucket.cells[column.reportId] = { ...cell, retests: retestList };
+      }
+    }
     const numericValues: number[] = [];
     for (const column of columns) {
       const cell = bucket.cells[column.reportId];

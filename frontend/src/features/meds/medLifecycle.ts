@@ -1,6 +1,7 @@
 // 用药生命周期辅助：库存元信息、打卡清单、方案分类与复诊用药文本。
 import type { Medication } from '../../api/types';
 import { normalizeMedStatus } from './medEvents';
+import type { MedEvent, MedEventKind } from './medEvents';
 
 export interface MedMeta {
   spec?: string;
@@ -163,31 +164,67 @@ export function toggleMedCheckin(
   return { ...base, [id]: next };
 }
 
-export function compareMedPlans(meds: Medication[]): {
+const LIFECYCLE_EVENT_KINDS: readonly MedEventKind[] = ['start', 'pause', 'resume', 'stop'];
+
+function lastLifecycleEvent(
+  medId: string,
+  medEvents: MedEvent[] | undefined,
+): MedEvent | null {
+  const id = clean(medId);
+  if (!id || !Array.isArray(medEvents)) return null;
+  let last: MedEvent | null = null;
+  let lastDate = '';
+  for (const event of medEvents) {
+    if (!event || clean(event.medId) !== id) continue;
+    if (!LIFECYCLE_EVENT_KINDS.includes(event.kind)) continue;
+    const date = clean(event.date);
+    if (!last || date >= lastDate) {
+      last = event;
+      lastDate = date;
+    }
+  }
+  return last;
+}
+
+function isPausedMedication(med: Medication, medEvents?: MedEvent[]): boolean {
+  if (!med || normalizeMedStatus(med.status) !== 'active') return false;
+  const last = lastLifecycleEvent(med.id, medEvents);
+  return !!last && last.kind === 'pause';
+}
+
+export function compareMedPlans(meds: Medication[], medEvents?: MedEvent[]): {
   current: Medication[];
   history: Medication[];
   unknown: Medication[];
+  paused: Medication[];
 } {
   const current: Medication[] = [];
   const history: Medication[] = [];
   const unknown: Medication[] = [];
+  const paused: Medication[] = [];
   const list = Array.isArray(meds) ? meds : [];
   for (const med of list) {
     const status = normalizeMedStatus(med?.status);
-    if (status === 'active') current.push(med);
-    else if (status === 'historical' || status === 'stopped') history.push(med);
+    if (status === 'active') {
+      if (isPausedMedication(med, medEvents)) paused.push(med);
+      else current.push(med);
+    } else if (status === 'historical' || status === 'stopped') history.push(med);
     else unknown.push(med);
   }
-  return { current, history, unknown };
+  return { current, history, unknown, paused };
 }
 
 export function formatVisitMedList(
   meds: Medication[],
   metaMap?: Record<string, MedMeta>,
+  medEvents?: MedEvent[],
 ): string {
   const list = Array.isArray(meds) ? meds : [];
   const lines = list
-    .filter((med) => normalizeMedStatus(med?.status) === 'active')
+    .filter(
+      (med) =>
+        normalizeMedStatus(med?.status) === 'active' && !isPausedMedication(med, medEvents),
+    )
     .map((med) => {
       const meta = metaMap ? metaMap[med.id] : undefined;
       return [

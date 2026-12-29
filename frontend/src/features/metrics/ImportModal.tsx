@@ -178,7 +178,8 @@ function ImportModalBody({
     report: Report | null;
     reportLabel: string;
     message: string;
-    recoveryId?: string;
+    batchId?: string;
+    addedReportIds?: string[];
     snapshotVersion?: string;
   } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -471,10 +472,10 @@ function ImportModalBody({
   };
 
   const undoLastImport = async () => {
-    if (!saved?.recoveryId || undoing) return;
+    if ((!saved?.batchId && !saved?.addedReportIds?.length) || undoing) return;
     const ok = await confirm({
       title: '撤销本次导入？',
-      message: '将把当前成员的报告与检验结果整体恢复到本次导入前的快照状态。',
+      message: '将仅移除本次导入新增的检验结果与新建报告，不会影响本次导入后对其他记录的修改。',
       confirmText: '确认撤销',
       cancelText: '取消',
       danger: true,
@@ -483,9 +484,12 @@ function ImportModalBody({
     setUndoing(true);
     try {
       const version = data?.snapshotVersion || saved.snapshotVersion;
-      await api.restoreRecovery(saved.recoveryId, version);
+      const res = await api.undoImportBatch(
+        { batchId: saved.batchId, reportIds: saved.addedReportIds },
+        version,
+      );
       await reload();
-      toast('已撤销本次导入并恢复至导入前状态');
+      toast(`已精准撤销本次导入（移除检验 ${res.removedLabs} 条、新建报告 ${res.removedReports} 份）`);
       setSaved(null);
       onDone?.();
     } catch (e) {
@@ -577,7 +581,8 @@ function ImportModalBody({
         report: savedReport,
         reportLabel,
         message: countsMessage,
-        recoveryId: bundleRes?.recoveryId,
+        batchId: merged.added > 0 ? batch : undefined,
+        addedReportIds: addedReports.map((r) => r.id),
         snapshotVersion: bundleRes?.snapshotVersion,
       });
       setRestoredNotice(false);
@@ -627,7 +632,7 @@ function ImportModalBody({
             {saved.report && (
               <button className="btn btn-primary" type="button" onClick={viewSavedReport}>查看报告详情</button>
             )}
-            {saved.recoveryId && (
+            {(saved.batchId || (saved.addedReportIds && saved.addedReportIds.length > 0)) && (
               <button
                 className="btn btn-secondary"
                 type="button"

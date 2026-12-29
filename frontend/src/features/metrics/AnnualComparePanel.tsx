@@ -115,8 +115,23 @@ export function AnnualComparePanel({
                       : '';
                     return (
                       <td key={c.reportId} style={cell.abnormal ? { color: '#B4553F', fontWeight: 600 } : undefined}>
-                        {cell.value !== null ? cell.value : cell.qualitative || '—'}
-                        {cell.flag ? ` ${cell.flag === 'H' ? '↑' : cell.flag === 'L' ? '↓' : cell.flag}` : ''}
+                        {cell.retests && cell.retests.length >= 2 ? (
+                          <div>
+                            {cell.retests.map((rt, idx) => (
+                              <span key={idx}>
+                                {idx > 0 ? ' / ' : ''}
+                                {rt.value !== null ? rt.value : rt.qualitative || '—'}
+                                {rt.flag ? ` ${rt.flag === 'H' ? '↑' : rt.flag === 'L' ? '↓' : rt.flag}` : ''}
+                              </span>
+                            ))}
+                            <span className="chip chip-sm" style={{ marginLeft: 4 }}>复测×{cell.retests.length}</span>
+                          </div>
+                        ) : (
+                          <>
+                            {cell.value !== null ? cell.value : cell.qualitative || '—'}
+                            {cell.flag ? ` ${cell.flag === 'H' ? '↑' : cell.flag === 'L' ? '↓' : cell.flag}` : ''}
+                          </>
+                        )}
                         {ref && <div className="hint" style={{ margin: 0, fontWeight: 400 }}>参考 {ref}</div>}
                       </td>
                     );

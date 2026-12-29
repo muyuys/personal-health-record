@@ -51,16 +51,42 @@ function normPart(value: unknown): string {
   return String(value ?? '').trim();
 }
 
+function normNumberPart(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  return String(value).trim();
+}
+
+function normContextPart(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value.trim();
+  try {
+    const text = JSON.stringify(value);
+    return text ?? '';
+  } catch {
+    return String(value);
+  }
+}
+
 export function findDuplicateLabGroups(labs: Lab[]): DuplicateMergePreview[] {
   const groups = new Map<string, Lab[]>();
   for (const lab of labs) {
+    const reportId = normPart(lab.reportId);
+    if (!reportId) continue;
     const key = [
-      normPart(lab.reportId),
+      reportId,
       normPart(lab.date),
+      normPart(lab.observedAt),
+      normPart(lab.specimen),
       normPart(lab.name),
       normPart(lab.unit),
-      lab.value === null || lab.value === undefined ? '' : String(lab.value),
+      normNumberPart(lab.value),
       normPart(lab.qualitative),
+      normPart(lab.comparator),
+      normNumberPart(lab.low),
+      normNumberPart(lab.high),
+      normPart(lab.method),
+      normPart(lab.source),
+      normContextPart(lab.context),
     ].join('\u0001');
     const existing = groups.get(key);
     if (existing) existing.push(lab);
@@ -81,15 +107,40 @@ export function findDuplicateLabGroups(labs: Lab[]): DuplicateMergePreview[] {
   return previews;
 }
 
+/** 仅归一化等价单位拼写（大小写、希腊字母 μ/µ、乘号 ×/*、全角 ％），不改变量纲与倍率。 */
+export function normalizeUnitSpelling(unit: string): string {
+  return String(unit ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[μµ]/g, 'u')
+    .replace(/％/g, '%')
+    .replace(/[×*]/g, '')
+    .replace(/\s+/g, '');
+}
+
+const UNIT_FIX_BLOCKED_REASON =
+  '不同量纲或倍率的单位不能仅替换单位文本，请使用指标换算或人工核对原报告';
+
 export function buildUnitFixPlan(
   labs: Lab[],
   fromUnit: string,
   toUnit: string,
-): { next: Lab[]; changes: FieldDiff[] } {
+): { next: Lab[]; changes: FieldDiff[]; blockedReason?: string } {
+  const normalizedFrom = normalizeUnitSpelling(fromUnit);
+  const normalizedTo = normalizeUnitSpelling(toUnit);
+  if (normalizedFrom !== normalizedTo) {
+    return { next: labs, changes: [], blockedReason: UNIT_FIX_BLOCKED_REASON };
+  }
   const next: Lab[] = [];
   const changes: FieldDiff[] = [];
   for (const lab of labs) {
-    if (lab.unit !== fromUnit) {
+    if (lab.unit === toUnit) {
+      next.push(lab);
+      continue;
+    }
+    const unitMatchesFrom =
+      normPart(lab.unit) === fromUnit || normalizeUnitSpelling(lab.unit) === normalizedFrom;
+    if (!unitMatchesFrom) {
       next.push(lab);
       continue;
     }

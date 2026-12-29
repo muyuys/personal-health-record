@@ -216,20 +216,23 @@ def put_reports(request: Request, rows: list[dict] = Body(...), pid: str = Depen
 
 @router.put("/reports/bundle")
 def put_reports_bundle(request: Request, payload: dict = Body(...), pid: str = Depends(resolve_profile)):
-    """报告、检验结果与就诊关联单一事务原子写入，避免部分保存并生成单个回退点。"""
+    """报告、检验结果、就诊关联与 organizer（如资料箱归档状态）单一事务原子写入，避免部分保存并生成单个回退点。"""
     if not isinstance(payload, dict):
         raise HTTPException(400, "请求体格式无效")
     reports = payload.get("reports")
     labs = payload.get("labs")
     visit_link = payload.get("visitLink")
-    if reports is None and labs is None and visit_link is None:
-        raise HTTPException(400, "至少需要提供 reports、labs 或 visitLink 之一")
+    organizer_patch = payload.get("organizerPatch")
+    if reports is None and labs is None and visit_link is None and organizer_patch is None:
+        raise HTTPException(400, "至少需要提供 reports、labs、visitLink 或 organizerPatch 之一")
     if reports is not None and not isinstance(reports, list):
         raise HTTPException(400, "reports 须为列表")
     if labs is not None and not isinstance(labs, list):
         raise HTTPException(400, "labs 须为列表")
     if visit_link is not None and not isinstance(visit_link, dict):
         raise HTTPException(400, "visitLink 格式无效")
+    if organizer_patch is not None and not isinstance(organizer_patch, dict):
+        raise HTTPException(400, "organizerPatch 须为对象")
 
     def write():
         out: dict = {"ok": True}
@@ -239,6 +242,8 @@ def put_reports_bundle(request: Request, payload: dict = Body(...), pid: str = D
         if labs is not None:
             hs.replace_labs(labs)
             out["labs"] = len(labs)
+        if organizer_patch is not None:
+            out["organizer"] = hs.patch_organizer(organizer_patch)
         if visit_link:
             vid = str(visit_link.get("visitId") or "").strip()
             rids_raw = visit_link.get("reportIds") or []
@@ -275,6 +280,39 @@ def put_reports_bundle(request: Request, payload: dict = Body(...), pid: str = D
         return out
 
     return _write_snapshot(request, pid, write, action="report.bundle")
+
+
+@router.post("/reports/undo-batch")
+def undo_import_batch(request: Request, payload: dict = Body(...), pid: str = Depends(resolve_profile)):
+    """精准撤销最近一次导入：仅删除该批次写入的检验（batchId）与新建报告（reportIds），不影响之后的其他档案修改。"""
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "请求体格式无效")
+    batch_id = str(payload.get("batchId") or "").strip()
+    report_ids = [str(r or "").strip() for r in (payload.get("reportIds") or []) if str(r or "").strip()]
+    if not batch_id and not report_ids:
+        raise HTTPException(400, "缺少要撤销的 batchId 或 reportIds")
+
+    def write():
+        with hs.write_transaction() as c:
+            snap = hs.get_all(connection=c)
+            removed_labs = 0
+            if batch_id:
+                kept_labs = [l for l in (snap.get("labs") or []) if str(l.get("batchId") or "") != batch_id]
+                removed_labs = len(snap.get("labs") or []) - len(kept_labs)
+                if removed_labs:
+                    hs.replace_labs(kept_labs)
+            removed_reports = 0
+            if report_ids:
+                rid_set = set(report_ids)
+                kept_reports = [r for r in (snap.get("reports") or []) if str(r.get("id") or "") not in rid_set]
+                removed_reports = len(snap.get("reports") or []) - len(kept_reports)
+                if removed_reports:
+                    sio.replace_reports(kept_reports)
+                    for rid in rid_set:
+                        c.execute("DELETE FROM visit_reports WHERE report_id=?", (rid,))
+            return {"ok": True, "removedLabs": removed_labs, "removedReports": removed_reports}
+
+    return _write_snapshot(request, pid, write, action="report.undo_batch")
 
 
 @router.put("/state")
