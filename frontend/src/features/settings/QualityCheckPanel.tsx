@@ -14,6 +14,7 @@ import {
   type QualityCheckResult,
   type QualityFinding,
 } from './QualityCheck';
+import { DataGovernancePanel } from './DataGovernancePanel';
 
 interface Props {
   data: Snapshot | null;
@@ -273,6 +274,7 @@ export function QualityCheckPanel({ data, memberLabel }: Props) {
           </p>
         </>
       ) : null}
+      <DataGovernancePanel data={data} />
     </section>
   );
 }
