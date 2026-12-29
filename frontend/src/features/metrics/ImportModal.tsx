@@ -154,6 +154,7 @@ function ImportModalBody({
     return savedDraft && importDraftDirty(savedDraft) ? savedDraft : null;
   });
   const [restoredNotice, setRestoredNotice] = useState(() => restoredDraft !== null);
+  const [draftStorageWarning, setDraftStorageWarning] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>(() => restoredDraft?.mode ?? initMode);
   const [raw, setRaw] = useState(() => restoredDraft?.raw ?? '');
   const [date, setDate] = useState(() => restoredDraft?.date ?? todayISO());
@@ -201,8 +202,13 @@ function ImportModalBody({
   const draftRef = useRef<ImportDraft | null>(null);
   draftRef.current = saved || !importDraftDirty(draftSnapshot) ? null : draftSnapshot;
   useEffect(() => {
-    if (draftRef.current) writeMemoryDraft(IMPORT_DRAFT_KEY, draftRef.current, true);
-    else clearMemoryDraft(IMPORT_DRAFT_KEY, true);
+    if (draftRef.current) {
+      const res = writeMemoryDraft(IMPORT_DRAFT_KEY, draftRef.current, true);
+      setDraftStorageWarning(res.ok ? null : (res.warning || '会话草稿写入失败，刷新页面后可能无法自动恢复，请及时保存。'));
+    } else {
+      clearMemoryDraft(IMPORT_DRAFT_KEY, true);
+      setDraftStorageWarning(null);
+    }
   }, [mode, raw, date, source, rows, skipped, meta, imgs, reportId, newRep, saved]);
   useEffect(() => () => {
     // 弹层被 Esc/遮罩关闭时直接卸载：把最新输入留在内存与会话草稿中，重开或刷新可恢复
@@ -663,6 +669,11 @@ function ImportModalBody({
         </>
       ) : (
         <>
+      {draftStorageWarning && (
+        <div className="notice notice--warn" role="alert" style={{ margin: '12px 0' }}>
+          <p style={{ margin: 0 }}><b>草稿未能写入浏览器会话存储</b>：{draftStorageWarning}</p>
+        </div>
+      )}
       {restoredNotice && (
         <div className="notice notice--info" role="status" style={{ margin: '12px 0' }}>
           <div>

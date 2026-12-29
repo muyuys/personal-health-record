@@ -186,6 +186,8 @@ function lastLifecycleEvent(
   return last;
 }
 
+export type EffectiveMedStatus = 'active' | 'paused' | 'stopped' | 'unknown';
+
 export function isPausedMedication(
   med: Pick<Medication, 'id' | 'status'> | null | undefined,
   medEvents?: readonly { medId?: string; kind?: string; date?: string }[],
@@ -193,6 +195,39 @@ export function isPausedMedication(
   if (!med || normalizeMedStatus(med.status) !== 'active') return false;
   const last = lastLifecycleEvent(med.id, medEvents);
   return !!last && last.kind === 'pause';
+}
+
+/** 统一用药有效状态：结合药品基础状态与最近一次暂停/恢复事件，供全站各模块共用。 */
+export function effectiveMedStatus(
+  med: Pick<Medication, 'id' | 'status'> | null | undefined,
+  medEvents?: readonly { medId?: string; kind?: string; date?: string }[],
+): EffectiveMedStatus {
+  const status = normalizeMedStatus(med?.status);
+  if (status === 'active') {
+    return isPausedMedication(med, medEvents) ? 'paused' : 'active';
+  }
+  if (status === 'historical' || status === 'stopped') return 'stopped';
+  return 'unknown';
+}
+
+export function effectiveMedStatusLabel(
+  med: Pick<Medication, 'id' | 'status'> | null | undefined,
+  medEvents?: readonly { medId?: string; kind?: string; date?: string }[],
+): string {
+  const eff = effectiveMedStatus(med, medEvents);
+  if (eff === 'active') return '在服';
+  if (eff === 'paused') return '已暂停';
+  if (eff === 'stopped') return '已停';
+  return '待确认';
+}
+
+/** 统一获取当前实际在服药品（排除已停、待确认以及已暂停的药品）。 */
+export function getActiveMedications<T extends Pick<Medication, 'id' | 'status'>>(
+  meds: readonly T[] | null | undefined,
+  medEvents?: readonly { medId?: string; kind?: string; date?: string }[],
+): T[] {
+  if (!Array.isArray(meds)) return [];
+  return meds.filter((med) => effectiveMedStatus(med, medEvents) === 'active');
 }
 
 export function compareMedPlans(meds: Medication[], medEvents?: MedEvent[]): {
