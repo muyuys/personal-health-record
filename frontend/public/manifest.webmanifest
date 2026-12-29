@@ -1,0 +1,18 @@
+{
+  "name": "个人健康档案",
+  "short_name": "健康档案",
+  "description": "个人与家庭日常健康管理、就诊记录、检验趋势与随访复查档案",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F7F4EE",
+  "theme_color": "#173F33",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='44' fill='%23173F33'/%3E%3Cpath d='M42 108h24l16-39 18 69 16-30h34' fill='none' stroke='%23EDE7DA' stroke-width='12' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
