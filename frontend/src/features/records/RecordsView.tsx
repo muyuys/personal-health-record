@@ -9,6 +9,8 @@ import { useStore } from '../../store/useStore';
 import { getActiveProfile } from '../../api/profile';
 import { api } from '../../api/client';
 import { RecCard } from './RecCard';
+import { UnifiedTimelinePanel } from './UnifiedTimelinePanel';
+import { MedManagementPanel } from '../meds/MedManagementPanel';
 import { useReportModal } from '../reports/ReportModal';
 import { useMedModal } from '../meds/MedModal';
 import { useGlobalSearchModal } from '../common/GlobalSearchModal';
@@ -102,6 +104,7 @@ export function RecordsView({
   onNewVisitRef.current = onNewVisit;
 
   const [q, setQ] = useState<RecordsQuery>(() => parseRecordsQuery(routeQuery, initialType));
+  const [viewMode, setViewMode] = useState<'list' | 'timeline' | 'meds'>('list');
   const [searchInput, setSearchInput] = useState<string>(() => routeQuery?.q || '');
   const [panelOpen, setPanelOpen] = useState(false);
   const [memberName, setMemberName] = useState('我的档案');
@@ -276,6 +279,33 @@ export function RecordsView({
 
   return (
     <div className="stack">
+      <div className="chip-tabs" role="tablist" aria-label="记录视图模式">
+        <button type="button" role="tab" aria-selected={viewMode === 'list'} className={'chip-tab' + (viewMode === 'list' ? ' is-on' : '')} onClick={() => setViewMode('list')}>
+          就医记录列表
+        </button>
+        <button type="button" role="tab" aria-selected={viewMode === 'timeline'} className={'chip-tab' + (viewMode === 'timeline' ? ' is-on' : '')} onClick={() => setViewMode('timeline')}>
+          统一健康时间轴
+        </button>
+        <button type="button" role="tab" aria-selected={viewMode === 'meds'} className={'chip-tab' + (viewMode === 'meds' ? ' is-on' : '')} onClick={() => setViewMode('meds')}>
+          用药管理与打卡
+        </button>
+      </div>
+
+      {viewMode === 'timeline' && (
+        <UnifiedTimelinePanel
+          onOpenVisit={(id) => onOpenVisit(id, buildRecordsPath(q))}
+          onOpenReport={openReportView}
+          onOpenMed={openMedView}
+          go={go}
+        />
+      )}
+
+      {viewMode === 'meds' && (
+        <MedManagementPanel onOpenMed={openMedView} onNewMed={openMedNew} />
+      )}
+
+      {viewMode === 'list' && (
+        <>
       <div className="seg-row">
         <div
           className="seg seg--fill"
@@ -420,6 +450,8 @@ export function RecordsView({
       <p className="hint">
         检验指标趋势在 <a href="#/themes">健康主题 → 检验指标</a>；这里只看「什么时候发生了什么」。
       </p>
+        </>
+      )}
     </div>
   );
 }
