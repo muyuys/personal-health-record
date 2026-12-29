@@ -269,6 +269,8 @@ const MED_EVENT_TITLES: Record<MedEvent['kind'], string> = {
   stop: '停用',
   dose: '剂量调整',
   reaction: '不良反应',
+  pause: '暂停',
+  resume: '恢复',
 };
 
 function joinDetail(...parts: string[]): string {
