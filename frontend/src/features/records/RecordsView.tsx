@@ -9,6 +9,7 @@ import { useStore } from '../../store/useStore';
 import { getActiveProfile } from '../../api/profile';
 import { api } from '../../api/client';
 import { RecCard } from './RecCard';
+import { InboxPanel } from '../reports/InboxPanel';
 import { useReportModal } from '../reports/ReportModal';
 import { useMedModal } from '../meds/MedModal';
 import { useGlobalSearchModal } from '../common/GlobalSearchModal';
@@ -104,6 +105,7 @@ export function RecordsView({
   const [q, setQ] = useState<RecordsQuery>(() => parseRecordsQuery(routeQuery, initialType));
   const [searchInput, setSearchInput] = useState<string>(() => routeQuery?.q || '');
   const [panelOpen, setPanelOpen] = useState(false);
+  const [inboxOpen, setInboxOpen] = useState(false);
   const [memberName, setMemberName] = useState('我的档案');
 
   // 搜索框 300ms 防抖：打字瞬时响应，减少高频过滤与 history.replaceState
@@ -299,6 +301,13 @@ export function RecordsView({
         </div>
         <div className="seg-tools">
           <button
+            className={'btn ' + (inboxOpen ? 'btn-primary' : 'btn-secondary')}
+            type="button"
+            onClick={() => setInboxOpen((v) => !v)}
+          >
+            资料箱
+          </button>
+          <button
             className={'btn ' + (filtered ? 'btn-primary' : 'btn-secondary')}
             type="button"
             aria-label="按关键词与日期筛选"
@@ -311,6 +320,8 @@ export function RecordsView({
           </button>
         </div>
       </div>
+
+      {inboxOpen && <InboxPanel />}
 
       <div id="recFilterPanel" hidden={!panelShown}>
         <div className="card" style={{ padding: 'var(--sp-4)' }}>
