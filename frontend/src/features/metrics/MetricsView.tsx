@@ -21,6 +21,8 @@ import type { WindowMetricGroup, WindowMetricsRecord } from '../../lib/globals.d
 import { CompareMedEvents } from './CompareMedEvents';
 import { CompareOutlierPanel, CompareRangePanel } from './CompareRange';
 import { ComparePanel } from './ComparePanel';
+import { LabDepthPanel } from './LabDepthPanel';
+import { AnnualComparePanel } from './AnnualComparePanel';
 
 const PAGE = 20;
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -548,9 +550,26 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
           to={to}
           label={selected.label}
         />
+        {selected.kind === 'labs' && data && (
+          <LabDepthPanel
+            metricName={selected.label}
+            labs={data.labs}
+            reports={data.reports}
+            visits={data.visits}
+            medications={data.medications}
+            organizer={(data as { organizer?: Record<string, unknown> }).organizer}
+          />
+        )}
         <div ref={compareRef} style={{ scrollMarginTop: 72 }}>
           <ComparePanel groups={groups} activeKey={selected.key} from={from} to={to} />
         </div>
+        {data && (
+          <AnnualComparePanel
+            reports={data.reports}
+            labs={data.labs}
+            onOpenUnmapped={() => go('labs-unmapped')}
+          />
+        )}
       </section>
     </div>
   );
