@@ -6,6 +6,7 @@ import { getActiveProfile } from '../api/profile';
 import { api } from '../api/client';
 import { getCapabilities } from '../api/runtime';
 import { ProfileMenu } from '../features/profile-menu/ProfileMenu';
+import { useQuickEntryModal } from '../features/common/QuickEntryModal';
 import type { Route } from '../store/useRoute';
 import {
   beginArchiveIdentityLoad,
@@ -72,6 +73,7 @@ function activeNav(name: string): string {
 
 export function Shell({ route, go, children }: { route: Route; go: (to: string) => void; children: ReactNode }) {
   const { head } = useHead();
+  const openQuickEntry = useQuickEntryModal(go);
   const [collapsed, setCollapsed] = useState<boolean>(readRailCollapsed);
   const archiveIdentity = useArchiveIdentity();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -79,6 +81,18 @@ export function Shell({ route, go, children }: { route: Route; go: (to: string) 
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const active = activeNav(route.name);
   const prevTaskHashRef = useRef('');
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && (e.key === 'n' || e.key === 'N')) {
+        e.preventDefault();
+        setMenuOpen(false);
+        openQuickEntry();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [openQuickEntry]);
 
   // 路由变化后收起档案菜单，避免停留在旧页面位置
   useEffect(() => {
@@ -180,6 +194,14 @@ export function Shell({ route, go, children }: { route: Route; go: (to: string) 
           </span>
         </a>
         <nav className="mbar-links" aria-label="快捷入口">
+          <button
+            type="button"
+            className="mbar-link"
+            style={{ fontWeight: 600 }}
+            onClick={() => { setMenuOpen(false); openQuickEntry(); }}
+          >
+            ＋新增
+          </button>
           {quickNav.map((n) => {
             const isOn = active === n.id;
             return (
@@ -229,6 +251,17 @@ export function Shell({ route, go, children }: { route: Route; go: (to: string) 
         </div>
 
         <nav className="nav" aria-label="主导航">
+          <button
+            className="nav-item"
+            type="button"
+            title={collapsed ? '新增记录 (Alt+N)' : '快速新增各类健康记录 (Alt+N)'}
+            aria-label="新增记录"
+            style={{ fontWeight: 600 }}
+            onClick={() => { setMenuOpen(false); openQuickEntry(); }}
+          >
+            <Icon name="plus" />
+            <span>新增记录</span>
+          </button>
           {mainNav.map(navBtn)}
           <div className="nav-spacer" />
           <div className="nav-divider" />
