@@ -321,4 +321,9 @@ export const api = {
       request<any>('/api/backup/restore', { method: 'POST', body: JSON.stringify(payload) }),
     downloadUrl: (filename: string) => `/api/backup/download/${encodeURIComponent(filename)}`,
   },
+  maintenance: {
+    summary: () => request<any>('/api/maintenance/summary'),
+    cleanOrphans: (filenames: string[]) =>
+      request<any>('/api/maintenance/clean-orphans', { method: 'POST', body: JSON.stringify({ filenames }) }),
+  },
 };

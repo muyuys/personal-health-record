@@ -22,6 +22,7 @@ import { QualityCheckPanel } from './QualityCheckPanel';
 import { RecoveryHistory } from './RecoveryHistory';
 import { BackupCenterPanel } from './BackupCenterPanel';
 import { PrivacyCenterPanel } from '../common/PrivacyCenterPanel';
+import { MaintenanceCenterPanel } from './MaintenanceCenterPanel';
 
 interface ReleaseItem {
   version: string;
@@ -509,6 +510,9 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
 
             <h3 className="settings-section-title">全量备份中心（所有成员 + 资料箱 + 原始附件）</h3>
             <BackupCenterPanel />
+
+            <h3 className="settings-section-title">数据维护中心</h3>
+            <MaintenanceCenterPanel />
 
             <h3 className="settings-section-title">写前历史</h3>
             <RecoveryHistory memberLabel={memberLabel} snapshotVersion={data?.snapshotVersion} />
