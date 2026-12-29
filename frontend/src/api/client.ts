@@ -307,4 +307,18 @@ export const api = {
     saveProfile: (data: { id?: string; name: string; relation?: string }) =>
       request<any>('/api/profiles', { method: 'POST', body: JSON.stringify(data) }),
   },
+  backup: {
+    status: () => request<any>('/api/backup/status'),
+    saveSettings: (payload: { autoEnabled?: boolean; retentionDays?: number; maxBackups?: number; targetDir?: string }) =>
+      request<any>('/api/backup/settings', { method: 'PUT', body: JSON.stringify(payload) }),
+    create: (payload?: { password?: string; note?: string; targetDir?: string }) =>
+      request<any>('/api/backup/create', { method: 'POST', body: JSON.stringify(payload || {}) }),
+    verify: (payload: { filename?: string; fileBase64?: string; password?: string }) =>
+      request<any>('/api/backup/verify', { method: 'POST', body: JSON.stringify(payload) }),
+    previewRestore: (payload: { filename?: string; fileBase64?: string; password?: string }) =>
+      request<any>('/api/backup/preview-restore', { method: 'POST', body: JSON.stringify(payload) }),
+    restore: (payload: { filename?: string; fileBase64?: string; password?: string }) =>
+      request<any>('/api/backup/restore', { method: 'POST', body: JSON.stringify(payload) }),
+    downloadUrl: (filename: string) => `/api/backup/download/${encodeURIComponent(filename)}`,
+  },
 };
