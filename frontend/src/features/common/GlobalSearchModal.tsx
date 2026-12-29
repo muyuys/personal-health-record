@@ -10,8 +10,21 @@ import { useReportModal } from '../reports/ReportModal';
 import { useMedModal } from '../meds/MedModal';
 import { medStatusLabel } from '../records/recordsEvents';
 import { labComparator } from '../metrics/labImport';
-import { reliableMeasurementTime, sortMeasurements, uncertainSameDayLabIds } from '../../lib/measurementOrder';
+import { reliableMeasurementTime, uncertainSameDayLabIds } from '../../lib/measurementOrder';
 import type { Lab, Medication, Report, Visit } from '../../api/types';
+import {
+  buildPresetFilters,
+  clearSearchHistory,
+  DEFAULT_SEARCH_FILTER,
+  extractHospitals,
+  getSearchHistory,
+  hasActiveSearchCondition,
+  highlightParts,
+  pushSearchHistory,
+  runGlobalSearch,
+  type SearchFilter,
+  type SearchModule,
+} from './globalSearchEngine';
 
 interface AIssue {
   id: string;
@@ -85,12 +98,41 @@ export function GlobalSearchModal({ go, close, initialKw }: Props) {
   const openReport = useReportModal();
   const openMed = useMedModal();
   const [kw, setKw] = useState(initialKw || '');
+  const [filter, setFilter] = useState<SearchFilter>(() => ({ ...DEFAULT_SEARCH_FILTER, keyword: initialKw || '' }));
+  const [history, setHistory] = useState<string[]>(() => getSearchHistory(getActiveProfile()));
   const inputRef = useRef<HTMLInputElement>(null);
   const tokenRef = useRef('');
   if (!tokenRef.current) tokenRef.current = newSearchToken();
   const kwRef = useRef(kw);
   kwRef.current = kw;
   const keepEntryRef = useRef(false);
+
+  const hospitals = useMemo(() => extractHospitals(data), [data]);
+  const presets = useMemo(() => buildPresetFilters(), []);
+
+  const updateFilter = (patch: Partial<SearchFilter>) => {
+    setFilter((prev) => {
+      const next = { ...prev, ...patch };
+      if (patch.keyword !== undefined) {
+        setKw(patch.keyword);
+        kwRef.current = patch.keyword;
+        searchMemory.set(tokenRef.current, { kw: patch.keyword, profile: getActiveProfile() });
+        markSearchEntry(tokenRef.current);
+      }
+      return next;
+    });
+  };
+
+  const recordHistory = (text: string) => {
+    if (text.trim()) setHistory(pushSearchHistory(getActiveProfile(), text));
+  };
+
+  const renderHighlight = (text: string) => {
+    if (!filter.keyword.trim()) return text;
+    return highlightParts(text, filter.keyword).map((part, idx) =>
+      part.hit ? <mark key={idx} style={{ background: '#fef08a', padding: '0 2px', borderRadius: 2 }}>{part.text}</mark> : <span key={idx}>{part.text}</span>,
+    );
+  };
 
   useEffect(() => {
     const token = tokenRef.current;
@@ -109,76 +151,18 @@ export function GlobalSearchModal({ go, close, initialKw }: Props) {
     inputRef.current?.focus();
   }, []);
 
-  const q = kw.trim().toLowerCase();
   const reportById = useMemo(
     () => new Map((data?.reports ?? []).map((r) => [r.id, r])),
     [data],
   );
 
-  const results = useMemo(() => {
-    if (!q) {
-      return {
-        visits: [] as Visit[],
-        reports: [] as Report[],
-        meds: [] as Medication[],
-        themes: [] as AIssue[],
-        labs: [] as Lab[],
-      };
-    }
-
-    const visits = (data?.visits ?? []).filter((v) =>
-      [v.date, v.hospital, v.department, v.doctor, v.visitType, v.chief, v.diagnosis, v.summary, v.note]
-        .join(' ')
-        .toLowerCase()
-        .includes(q),
-    );
-
-    const reports = (data?.reports ?? []).filter((r) =>
-      [r.date, r.title, r.hospital, r.panel, r.specimen, r.note].join(' ').toLowerCase().includes(q),
-    );
-
-    const meds = (data?.medications ?? []).filter((m) =>
-      [m.name, m.dose, m.frequency, m.route, m.purpose, m.note, medStatusLabel(m.status)]
-        .join(' ')
-        .toLowerCase()
-        .includes(q),
-    );
-
-    const themes = ISSUES.filter((issue) =>
-      [
-        issue.name,
-        issue.head,
-        issue.need,
-        issue.userNote,
-        ...(issue.evidence ?? []).map((e) => e.text),
-      ]
-        .join(' ')
-        .toLowerCase()
-        .includes(q),
-    );
-
-    // 检验指标保留全部匹配记录（不按指标去重）：
-    // 同一指标同日多条会全部列出；同日无可靠时刻的并列保持原顺序，有可靠且不相等时刻时按时刻排序。
-    const labs = sortMeasurements(
-      (data?.labs ?? []).filter((l) => {
-        const text = [l.name, l.stdName, l.category, l.stdCategory, l.source, l.note].join(' ').toLowerCase();
-        return text.includes(q);
-      }),
-      'desc',
-      'labs',
-    );
-
-    return { visits, reports, meds, themes, labs };
-  }, [data, q]);
+  const activeFilter = useMemo(() => ({ ...filter, keyword: kw }), [filter, kw]);
+  const hasCondition = hasActiveSearchCondition(activeFilter);
+  const results = useMemo(() => runGlobalSearch(data, ISSUES, activeFilter), [data, activeFilter]);
 
   const uncertainLabIds = useMemo(() => uncertainSameDayLabIds(data?.labs ?? []), [data]);
 
-  const total =
-    results.visits.length +
-    results.reports.length +
-    results.meds.length +
-    results.themes.length +
-    results.labs.length;
+  const total = results.total;
 
   const leavesPage = (target: string) =>
     typeof location === 'undefined' || (location.hash || '') !== '#/' + target;
@@ -244,13 +228,16 @@ export function GlobalSearchModal({ go, close, initialKw }: Props) {
         </button>
       </div>
 
-      <div className="field" style={{ marginBottom: 'var(--sp-4)' }}>
+      <div className="field" style={{ marginBottom: 'var(--sp-3)' }}>
         <input
           ref={inputRef}
           type="search"
           value={kw}
           placeholder="输入医院、诊断、药名、报告名、主题或检验指标…"
           autoComplete="off"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && kw.trim()) recordHistory(kw);
+          }}
           onChange={(e) => {
             const v = e.target.value;
             setKw(v);
@@ -261,11 +248,116 @@ export function GlobalSearchModal({ go, close, initialKw }: Props) {
         />
       </div>
 
-      <div style={{ maxHeight: 'min(56vh, 460px)', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 'var(--sp-4)' }}>
-        {!q ? (
+      {/* 组合筛选栏 */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 'var(--sp-3)', alignItems: 'center', fontSize: 12 }}>
+        <select
+          aria-label="筛选模块"
+          value={filter.module}
+          onChange={(e) => updateFilter({ module: e.target.value as SearchModule })}
+          style={{ padding: '4px 8px' }}
+        >
+          <option value="all">全部模块</option>
+          <option value="visits">就诊</option>
+          <option value="reports">报告</option>
+          <option value="labs">检验指标</option>
+          <option value="meds">用药</option>
+          <option value="themes">健康主题</option>
+        </select>
+        {hospitals.length > 0 ? (
+          <select
+            aria-label="筛选医院"
+            value={filter.hospital}
+            onChange={(e) => updateFilter({ hospital: e.target.value })}
+            style={{ padding: '4px 8px', maxWidth: 160 }}
+          >
+            <option value="">全部医院</option>
+            {hospitals.map((h) => <option key={h} value={h}>{h}</option>)}
+          </select>
+        ) : null}
+        <input type="date" aria-label="开始日期" value={filter.dateFrom} onChange={(e) => updateFilter({ dateFrom: e.target.value })} style={{ padding: '3px 6px' }} />
+        <span>至</span>
+        <input type="date" aria-label="结束日期" value={filter.dateTo} onChange={(e) => updateFilter({ dateTo: e.target.value })} style={{ padding: '3px 6px' }} />
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+          <input type="checkbox" checked={filter.abnormalOnly} onChange={(e) => updateFilter({ abnormalOnly: e.target.checked })} />
+          仅异常检验
+        </label>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+          <input type="checkbox" checked={filter.unlinkedReportsOnly} onChange={(e) => updateFilter({ unlinkedReportsOnly: e.target.checked })} />
+          未关联就诊报告
+        </label>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+          <input type="checkbox" checked={filter.activeMedsOnly} onChange={(e) => updateFilter({ activeMedsOnly: e.target.checked })} />
+          仅当前在服
+        </label>
+        <select
+          aria-label="排序方式"
+          value={filter.sort}
+          onChange={(e) => updateFilter({ sort: e.target.value as 'date_desc' | 'date_asc' })}
+          style={{ padding: '4px 8px' }}
+        >
+          <option value="date_desc">最新优先</option>
+          <option value="date_asc">最早优先</option>
+        </select>
+        {hasCondition ? (
+          <button
+            type="button"
+            className="btn btn-secondary btn-mini"
+            onClick={() => {
+              setFilter({ ...DEFAULT_SEARCH_FILTER });
+              setKw('');
+              kwRef.current = '';
+            }}
+          >
+            重置
+          </button>
+        ) : null}
+      </div>
+
+      {/* 常用组合快捷查询 */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 'var(--sp-3)', alignItems: 'center' }}>
+        <span className="hint" style={{ fontSize: 12 }}>快捷检索：</span>
+        {presets.map((p) => (
+          <button
+            key={p.label}
+            type="button"
+            className="chip chip-sm"
+            style={{ cursor: 'pointer', border: '1px solid var(--border)' }}
+            onClick={() => updateFilter({ ...DEFAULT_SEARCH_FILTER, ...p.patch })}
+          >
+            {p.label}
+          </button>
+        ))}
+        {history.length > 0 ? (
+          <>
+            <span className="hint" style={{ fontSize: 12, marginLeft: 6 }}>最近搜索：</span>
+            {history.slice(0, 4).map((h) => (
+              <button
+                key={h}
+                type="button"
+                className="chip chip-sm"
+                style={{ cursor: 'pointer' }}
+                onClick={() => updateFilter({ keyword: h })}
+              >
+                {h}
+              </button>
+            ))}
+            <button
+              type="button"
+              className="btn btn-secondary btn-mini"
+              style={{ fontSize: 11, padding: '2px 6px' }}
+              onClick={() => { clearSearchHistory(getActiveProfile()); setHistory([]); }}
+            >
+              清空
+            </button>
+          </>
+        ) : null}
+      </div>
+
+      <div style={{ maxHeight: 'min(52vh, 430px)', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 'var(--sp-4)' }}>
+        {!hasCondition ? (
           <div style={{ padding: 'var(--sp-4) 0' }}>
             <p className="hint" style={{ textAlign: 'center' }}>
-              输入关键词即可实时检索全部本机档案
+              输入关键词或选择上方条件即可跨模块组合检索本机档案
             </p>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--sp-2)', justifyContent: 'center', marginTop: 'var(--sp-3)' }}>
               <span className="chip chip-sm">就诊 {data?.visits.length ?? 0}</span>
@@ -278,11 +370,20 @@ export function GlobalSearchModal({ go, close, initialKw }: Props) {
         ) : total === 0 ? (
           <div className="empty-state" style={{ padding: 'var(--sp-5) var(--sp-3)' }}>
             <div className="es-icon"><Icon name="search" /></div>
-            <p className="es-title">没有找到与「{kw.trim()}」相关的档案</p>
-            <p className="es-desc">试试更短的关键词，或换医院、药名、指标名检索。</p>
+            <p className="es-title">没有找到符合当前条件的档案记录</p>
+            <p className="es-desc">试试放宽日期或医院筛选，或换用更短的关键词。</p>
           </div>
         ) : (
           <>
+            {kw.trim() ? (
+              <p className="hint" style={{ margin: 0, fontSize: 12 }}>
+                共找到 <b>{total}</b> 条匹配「{renderHighlight(kw.trim())}」的记录（按{filter.sort === 'date_asc' ? '最早优先' : '最新优先'}排序）
+              </p>
+            ) : (
+              <p className="hint" style={{ margin: 0, fontSize: 12 }}>
+                共筛选出 <b>{total}</b> 条记录
+              </p>
+            )}
             {results.visits.length > 0 && (
               <section>
                 <div className="section-head" style={{ marginTop: 0, marginBottom: 'var(--sp-2)' }}>
