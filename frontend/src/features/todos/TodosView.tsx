@@ -12,6 +12,7 @@ import { ARCHIVE } from '../../lib/archive';
 import { followTypeLabel, daysFromToday, openTodos, allTodos } from '../../lib/todos';
 import type { TodoItem } from '../../api/types';
 import { FOLLOW_TYPES, collectTodoGroups, isTodoFlagged } from './TodoModal';
+import { FollowUpSection } from './FollowUpSection';
 
 const uid = () => 'todo' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
@@ -41,9 +42,20 @@ function readPresetGroupFromHash(): string {
   }
 }
 
-export function TodosView(_props: { go: (to: string) => void }) {
+export function TodosView({ go }: { go: (to: string) => void }) {
   const { data, reload } = useStore();
   const { setHead } = useHead();
+  const [tab, setTab] = useState<'plans' | 'calendar' | 'todos'>(() => {
+    try {
+      const hash = window.location.hash || '';
+      const qi = hash.indexOf('?');
+      const t = qi >= 0 ? new URLSearchParams(hash.slice(qi + 1)).get('tab') : '';
+      if (t === 'calendar' || t === 'todos' || t === 'plans') return t;
+    } catch {
+      // ignore
+    }
+    return 'plans';
+  });
   const done = (data?.done ?? {}) as Record<string, boolean>;
   const todoItems = data?.todoItems ?? [];
   const total = data ? allTodos(data).length : 0;
@@ -190,7 +202,24 @@ export function TodosView(_props: { go: (to: string) => void }) {
 
   return (
     <div className="stack">
-      <p className="hint">共 {total} 项，未完成 {open} 项　·　勾选只保存在本机，不会写入就医记录</p>
+      <div className="chip-tabs" role="tablist" aria-label="随访与待办视图">
+        <button type="button" role="tab" aria-selected={tab === 'plans'} className={'chip-tab' + (tab === 'plans' ? ' is-on' : '')} onClick={() => setTab('plans')}>
+          复查与随访计划
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'calendar'} className={'chip-tab' + (tab === 'calendar' ? ' is-on' : '')} onClick={() => setTab('calendar')}>
+          未来 30 天日历
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'todos'} className={'chip-tab' + (tab === 'todos' ? ' is-on' : '')} onClick={() => setTab('todos')}>
+          待办清单（未完成 {open}）
+        </button>
+      </div>
+
+      {tab === 'plans' && <FollowUpSection mode="plans" go={go} />}
+      {tab === 'calendar' && <FollowUpSection mode="calendar" go={go} />}
+
+      {tab === 'todos' && (
+        <>
+          <p className="hint">共 {total} 项，未完成 {open} 项　·　勾选只保存在本机，不会写入就医记录</p>
 
       <div className="todo-grid">
         {ARCHIVE.todos.map((g) => (
@@ -307,7 +336,9 @@ export function TodosView(_props: { go: (to: string) => void }) {
         )}
       </section>
 
-      <p className="hint">勾选表示“这件事已经处理”，不会写入就医记录；实际就诊后请把结果补到对应主题与时间线。</p>
+          <p className="hint">勾选表示“这件事已经处理”，不会写入就医记录；实际就诊后请把结果补到对应主题与时间线。</p>
+        </>
+      )}
     </div>
   );
 }
