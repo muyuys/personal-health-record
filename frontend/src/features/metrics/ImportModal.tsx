@@ -179,6 +179,8 @@ function ImportModalBody({
     reportLabel: string;
     message: string;
     batchId?: string;
+    addedLabIds?: string[];
+    restoreLabs?: unknown[];
     addedReportIds?: string[];
     snapshotVersion?: string;
   } | null>(null);
@@ -472,10 +474,16 @@ function ImportModalBody({
   };
 
   const undoLastImport = async () => {
-    if ((!saved?.batchId && !saved?.addedReportIds?.length) || undoing) return;
+    const hasUndo = Boolean(
+      saved?.addedLabIds?.length
+      || saved?.restoreLabs?.length
+      || saved?.addedReportIds?.length
+      || saved?.batchId,
+    );
+    if (!hasUndo || !saved || undoing) return;
     const ok = await confirm({
       title: '撤销本次导入？',
-      message: '将仅移除本次导入新增的检验结果与新建报告，不会影响本次导入后对其他记录的修改。',
+      message: '将移除本次导入新增的检验与新建报告，并把本次覆盖更新的原有检验恢复为导入前原值，不影响之后的其他修改。',
       confirmText: '确认撤销',
       cancelText: '取消',
       danger: true,
@@ -485,11 +493,16 @@ function ImportModalBody({
     try {
       const version = data?.snapshotVersion || saved.snapshotVersion;
       const res = await api.undoImportBatch(
-        { batchId: saved.batchId, reportIds: saved.addedReportIds },
+        {
+          batchId: saved.batchId,
+          addedLabIds: saved.addedLabIds,
+          restoreLabs: saved.restoreLabs,
+          reportIds: saved.addedReportIds,
+        },
         version,
       );
       await reload();
-      toast(`已精准撤销本次导入（移除检验 ${res.removedLabs} 条、新建报告 ${res.removedReports} 份）`);
+      toast(`已精准撤销本次导入（移除新增检验 ${res.removedLabs} 条、恢复原有检验 ${res.restoredLabs} 条、移除新建报告 ${res.removedReports} 份）`);
       setSaved(null);
       onDone?.();
     } catch (e) {
@@ -582,6 +595,8 @@ function ImportModalBody({
         reportLabel,
         message: countsMessage,
         batchId: merged.added > 0 ? batch : undefined,
+        addedLabIds: merged.addedIds,
+        restoreLabs: merged.updatedOriginals,
         addedReportIds: addedReports.map((r) => r.id),
         snapshotVersion: bundleRes?.snapshotVersion,
       });
@@ -632,7 +647,7 @@ function ImportModalBody({
             {saved.report && (
               <button className="btn btn-primary" type="button" onClick={viewSavedReport}>查看报告详情</button>
             )}
-            {(saved.batchId || (saved.addedReportIds && saved.addedReportIds.length > 0)) && (
+            {(saved.addedLabIds?.length || saved.restoreLabs?.length || saved.addedReportIds?.length || saved.batchId) ? (
               <button
                 className="btn btn-secondary"
                 type="button"
@@ -642,7 +657,7 @@ function ImportModalBody({
               >
                 {undoing ? '撤销中…' : '撤销本次导入'}
               </button>
-            )}
+            ) : null}
             <button className="btn btn-secondary" type="button" onClick={close}>{saved.report ? '关闭' : '完成'}</button>
           </div>
         </>

@@ -244,10 +244,10 @@ export const api = {
   ) =>
     putSnapshotRows<SnapshotWriteResult & { reports?: number; labs?: number; visitLinked?: string }>('/api/reports/bundle', payload, version),
   undoImportBatch: (
-    payload: { batchId?: string; reportIds?: string[] },
+    payload: { batchId?: string; addedLabIds?: string[]; restoreLabs?: unknown[]; reportIds?: string[] },
     version: string | undefined,
   ) =>
-    putSnapshotRows<SnapshotWriteResult & { removedLabs: number; removedReports: number }>('/api/reports/undo-batch', payload, version, 'POST'),
+    putSnapshotRows<SnapshotWriteResult & { removedLabs: number; restoredLabs: number; removedReports: number }>('/api/reports/undo-batch', payload, version, 'POST'),
   putState: (data: { weights?: unknown[]; done?: Record<string, unknown>; body?: unknown; profileOverrides?: Record<string, unknown> }, version: string | undefined) =>
     putSnapshotRows<SnapshotWriteResult>('/api/state', data, version),
   putHistory: (data: Record<string, unknown[]>, version: string | undefined) =>

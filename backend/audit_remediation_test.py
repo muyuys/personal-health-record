@@ -175,6 +175,51 @@ class AuditRemediationTests(unittest.TestCase):
         self.assertEqual(org["medMeta"]["m2"]["spec"], "20mg")
         self.assertEqual(org["medCheckins"]["m1"], ["2026-12-28", "2026-12-29"])
 
+    def test_p0_undo_batch_restores_overwritten_lab_and_deletes_only_added_lab(self):
+        # 复现场景：导入前 检验A=1，导入覆盖 检验A=2 并新增 检验B=1；撤销后预期 检验A恢复为1、检验B被删除
+        ver0 = self._cur_version()
+        orig_a = {
+            "id": "lab-A", "batchId": "", "date": "2026-12-20",
+            "category": "血常规", "name": "检验A", "value": 1, "unit": "mmol/L", "reportId": "rep-1",
+        }
+        res0 = snapshot.put_reports_bundle(
+            _fake_request(self.workspace, ver0),
+            payload={
+                "reports": [{"id": "rep-1", "date": "2026-12-20", "title": "复查", "file": ""}],
+                "labs": [orig_a],
+            },
+            pid="default",
+        )
+        # 导入并覆盖 检验A=2，同时新增 检验B=1（两者均带本次 batch-2）
+        updated_a = {**orig_a, "value": 2, "batchId": "batch-2"}
+        added_b = {
+            "id": "lab-B", "batchId": "batch-2", "date": "2026-12-20",
+            "category": "血常规", "name": "检验B", "value": 1, "unit": "mmol/L", "reportId": "rep-1",
+        }
+        res1 = snapshot.put_reports_bundle(
+            _fake_request(self.workspace, res0["snapshotVersion"]),
+            payload={"labs": [updated_a, added_b]},
+            pid="default",
+        )
+        # 精准撤销：新增 lab-B 删除，覆盖的 lab-A 恢复原值 1
+        res2 = snapshot.undo_import_batch(
+            _fake_request(self.workspace, res1["snapshotVersion"], "/api/reports/undo-batch", "POST"),
+            payload={
+                "batchId": "batch-2",
+                "addedLabIds": ["lab-B"],
+                "restoreLabs": [orig_a],
+                "reportIds": [],
+            },
+            pid="default",
+        )
+        self.assertEqual(res2["removedLabs"], 1)
+        self.assertEqual(res2["restoredLabs"], 1)
+        with profile_context("default"):
+            labs = hs.get_all()["labs"]
+            self.assertEqual(len(labs), 1)
+            self.assertEqual(labs[0]["id"], "lab-A")
+            self.assertEqual(labs[0]["value"], 1)
+
     def test_p2_manifest_route_registered(self):
         app = create_app()
         paths = [r.path for r in app.routes]

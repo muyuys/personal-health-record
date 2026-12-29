@@ -156,17 +156,22 @@ export function mergeReportLabsWithStrategy(
   let rows: Lab[];
   let added = diff.added.length;
   let updated = 0;
+  let addedIds: string[] = diff.added.map((row) => row.id);
+  const updatedOriginals: Lab[] = [];
   if (strategy === 'update_conflicts' && diff.conflicts.length > 0) {
     const replacements = new Map<Lab, Lab>();
     for (const { existing: target, incoming: row } of diff.conflicts) {
+      if (!replacements.has(target)) updatedOriginals.push({ ...target });
       replacements.set(target, { ...row, id: target.id });
     }
     rows = existing.map((row) => replacements.get(row) ?? row);
     rows.push(...diff.added);
     updated = replacements.size;
   } else if (strategy === 'keep_both' && diff.conflicts.length > 0) {
-    rows = [...existing, ...diff.added, ...diff.conflicts.map((item) => item.incoming)];
-    added += diff.conflicts.length;
+    const extra = diff.conflicts.map((item) => item.incoming);
+    rows = [...existing, ...diff.added, ...extra];
+    added += extra.length;
+    addedIds = [...addedIds, ...extra.map((row) => row.id)];
   } else {
     rows = [...existing, ...diff.added];
   }
@@ -176,6 +181,8 @@ export function mergeReportLabsWithStrategy(
     updated,
     duplicates: diff.duplicates.length,
     conflicts: diff.conflicts.length,
+    addedIds,
+    updatedOriginals,
     diff,
   };
 }

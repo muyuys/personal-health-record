@@ -284,23 +284,50 @@ def put_reports_bundle(request: Request, payload: dict = Body(...), pid: str = D
 
 @router.post("/reports/undo-batch")
 def undo_import_batch(request: Request, payload: dict = Body(...), pid: str = Depends(resolve_profile)):
-    """精准撤销最近一次导入：仅删除该批次写入的检验（batchId）与新建报告（reportIds），不影响之后的其他档案修改。"""
+    """精准撤销最近一次导入：新增检验执行删除，覆盖更新的检验恢复导入前原值，新建报告执行删除，不影响之后的其他档案修改。"""
     if not isinstance(payload, dict):
         raise HTTPException(400, "请求体格式无效")
     batch_id = str(payload.get("batchId") or "").strip()
+    added_lab_ids_raw = payload.get("addedLabIds")
+    added_lab_ids = (
+        {str(x or "").strip() for x in added_lab_ids_raw if str(x or "").strip()}
+        if isinstance(added_lab_ids_raw, list)
+        else None
+    )
+    restore_labs_raw = payload.get("restoreLabs") or []
+    restore_map: dict[str, dict] = {}
+    if isinstance(restore_labs_raw, list):
+        for item in restore_labs_raw:
+            if isinstance(item, dict) and str(item.get("id") or "").strip():
+                restore_map[str(item["id"]).strip()] = item
     report_ids = [str(r or "").strip() for r in (payload.get("reportIds") or []) if str(r or "").strip()]
-    if not batch_id and not report_ids:
-        raise HTTPException(400, "缺少要撤销的 batchId 或 reportIds")
+    if not batch_id and not added_lab_ids and not restore_map and not report_ids:
+        raise HTTPException(400, "缺少要撤销的导入差异参数")
 
     def write():
         with hs.write_transaction() as c:
             snap = hs.get_all(connection=c)
             removed_labs = 0
-            if batch_id:
-                kept_labs = [l for l in (snap.get("labs") or []) if str(l.get("batchId") or "") != batch_id]
-                removed_labs = len(snap.get("labs") or []) - len(kept_labs)
-                if removed_labs:
-                    hs.replace_labs(kept_labs)
+            restored_labs = 0
+            cur_labs = snap.get("labs") or []
+            if added_lab_ids is not None or restore_map or batch_id:
+                next_labs: list[dict] = []
+                for lab in cur_labs:
+                    lid = str(lab.get("id") or "").strip()
+                    if lid and lid in restore_map:
+                        next_labs.append(restore_map[lid])
+                        restored_labs += 1
+                    elif added_lab_ids is not None:
+                        if lid in added_lab_ids:
+                            removed_labs += 1
+                        else:
+                            next_labs.append(lab)
+                    elif batch_id and str(lab.get("batchId") or "") == batch_id:
+                        removed_labs += 1
+                    else:
+                        next_labs.append(lab)
+                if removed_labs or restored_labs:
+                    hs.replace_labs(next_labs)
             removed_reports = 0
             if report_ids:
                 rid_set = set(report_ids)
@@ -310,7 +337,12 @@ def undo_import_batch(request: Request, payload: dict = Body(...), pid: str = De
                     sio.replace_reports(kept_reports)
                     for rid in rid_set:
                         c.execute("DELETE FROM visit_reports WHERE report_id=?", (rid,))
-            return {"ok": True, "removedLabs": removed_labs, "removedReports": removed_reports}
+            return {
+                "ok": True,
+                "removedLabs": removed_labs,
+                "restoredLabs": restored_labs,
+                "removedReports": removed_reports,
+            }
 
     return _write_snapshot(request, pid, write, action="report.undo_batch")
 

@@ -3,6 +3,7 @@
 import type { Allergy, Lab, Medication, Report, Symptom, TodoItem, Visit } from '../../api/types';
 import { reportLabelMap, sortReportsForPicker } from '../../lib/reportLabel';
 import { medStatusConflict, normalizeMedStatus } from '../meds/medEvents';
+import { isPausedMedication } from '../meds/medLifecycle';
 
 export const DEFAULT_RECENT_DAYS = 90;
 
@@ -342,12 +343,17 @@ export function buildPrep(
     });
   }
 
-  // —— 当前用药与历史用药分开；状态在服但起止日期矛盾的存量记录标记待核实 ——
+  // —— 当前用药与历史用药分开；状态在服但已暂停（pause 事件）或起止日期矛盾的不计入当前在服 ——
   const currentMeds: Medication[] = [];
+  const pausedIds = new Set<string>();
   const conflictedMeds: Medication[] = [];
   const medConflicts: Record<string, string> = {};
   for (const m of medsAll) {
     if (normalizeMedStatus(m.status) !== 'active') continue;
+    if (isPausedMedication(m, medEvents)) {
+      pausedIds.add(m.id);
+      continue;
+    }
     const conflict = medStatusConflict(m, todayISO);
     if (conflict) {
       conflictedMeds.push(m);
@@ -358,7 +364,7 @@ export function buildPrep(
   }
   const conflictIds = new Set(conflictedMeds.map((m) => m.id));
   const historyMeds = medsAll.filter((m) => {
-    if (conflictIds.has(m.id)) return true;
+    if (conflictIds.has(m.id) || pausedIds.has(m.id)) return true;
     if (normalizeMedStatus(m.status) === 'active') return false;
     return isVisit
       ? m.visitId === visit!.id || medOverlapsRange(m, windowFrom, windowTo)

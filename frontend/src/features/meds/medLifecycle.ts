@@ -168,15 +168,15 @@ const LIFECYCLE_EVENT_KINDS: readonly MedEventKind[] = ['start', 'pause', 'resum
 
 function lastLifecycleEvent(
   medId: string,
-  medEvents: MedEvent[] | undefined,
-): MedEvent | null {
+  medEvents: readonly { medId?: string; kind?: string; date?: string }[] | undefined,
+): { medId?: string; kind?: string; date?: string } | null {
   const id = clean(medId);
   if (!id || !Array.isArray(medEvents)) return null;
-  let last: MedEvent | null = null;
+  let last: { medId?: string; kind?: string; date?: string } | null = null;
   let lastDate = '';
   for (const event of medEvents) {
     if (!event || clean(event.medId) !== id) continue;
-    if (!LIFECYCLE_EVENT_KINDS.includes(event.kind)) continue;
+    if (!LIFECYCLE_EVENT_KINDS.includes(event.kind as MedEventKind)) continue;
     const date = clean(event.date);
     if (!last || date >= lastDate) {
       last = event;
@@ -186,7 +186,10 @@ function lastLifecycleEvent(
   return last;
 }
 
-function isPausedMedication(med: Medication, medEvents?: MedEvent[]): boolean {
+export function isPausedMedication(
+  med: Pick<Medication, 'id' | 'status'> | null | undefined,
+  medEvents?: readonly { medId?: string; kind?: string; date?: string }[],
+): boolean {
   if (!med || normalizeMedStatus(med.status) !== 'active') return false;
   const last = lastLifecycleEvent(med.id, medEvents);
   return !!last && last.kind === 'pause';

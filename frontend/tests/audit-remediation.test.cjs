@@ -14,6 +14,8 @@ require.extensions['.ts'] = (module, filename) => {
 const { findDuplicateLabGroups, buildUnitFixPlan } = require('../src/features/settings/qualityFixer.ts');
 const { buildAnnualCompareMatrix } = require('../src/features/metrics/annualCompare.ts');
 const { compareMedPlans, formatVisitMedList } = require('../src/features/meds/medLifecycle.ts');
+const { importedLab, mergeReportLabsWithStrategy } = require('../src/features/metrics/labImport.ts');
+const { buildPrep } = require('../src/features/summary/prep.ts');
 
 test('P0: buildUnitFixPlan blocks non-equivalent unit rename (mg/L -> g/L) and allows equivalent spelling (umol/L -> μmol/L)', () => {
   const labs = [
@@ -93,4 +95,54 @@ test('P1: compareMedPlans and formatVisitMedList reflect pause and resume lifecy
   const p2 = compareMedPlans(meds, eventsResumed);
   assert.equal(p2.current.length, 2);
   assert.equal(p2.paused.length, 0);
+});
+
+test('P0: mergeReportLabsWithStrategy records addedIds and updatedOriginals for lossless undo', () => {
+  const existing = [
+    importedLab({ date: '2026-12-20', category: '血常规', name: '检验A', value: 1, qualitative: '', unit: 'mmol/L', low: null, high: null, flag: '' }, 'lab-A', 'rep-1', ''),
+  ];
+  const incoming = [
+    importedLab({ date: '2026-12-20', category: '血常规', name: '检验A', value: 2, qualitative: '', unit: 'mmol/L', low: null, high: null, flag: '', batchId: 'batch-2' }, 'tmp-A', 'rep-1', ''),
+    importedLab({ date: '2026-12-20', category: '血常规', name: '检验B', value: 1, qualitative: '', unit: 'mmol/L', low: null, high: null, flag: '', batchId: 'batch-2' }, 'lab-B', 'rep-1', ''),
+  ];
+  const res = mergeReportLabsWithStrategy(existing, incoming, 'update_conflicts');
+  assert.deepEqual(res.addedIds, ['lab-B']);
+  assert.equal(res.updatedOriginals.length, 1);
+  assert.equal(res.updatedOriginals[0].id, 'lab-A');
+  assert.equal(res.updatedOriginals[0].value, 1);
+});
+
+test('P1: buildVisitPrep excludes paused active medications consistently with MedManagementPanel', () => {
+  const baseData = {
+    visits: [{ id: 'v1', date: '2026-12-29', hospital: '协和', department: '心内科', diagnosis: '复查' }],
+    reports: [],
+    labs: [],
+    symptoms: [],
+    allergies: [],
+    todoItems: [],
+    done: {},
+    medications: [
+      { id: 'm1', name: '氨氯地平', dose: '5mg', frequency: '每日一次', route: '口服', status: 'active', startDate: '2026-01-01', endDate: '' },
+    ],
+    organizer: {
+      medEvents: [
+        { id: 'e1', medId: 'm1', date: '2026-12-20', kind: 'pause', dose: '', note: '暂停' },
+      ],
+    },
+  };
+  const prepPaused = buildPrep(baseData, { kind: 'visit', visitId: 'v1', todayISO: '2026-12-29' });
+  assert.equal(prepPaused.currentMeds.length, 0);
+  assert.equal(prepPaused.historyMeds.some((m) => m.id === 'm1'), true);
+
+  const prepResumed = buildPrep({
+    ...baseData,
+    organizer: {
+      medEvents: [
+        ...baseData.organizer.medEvents,
+        { id: 'e2', medId: 'm1', date: '2026-12-28', kind: 'resume', dose: '5mg', note: '恢复' },
+      ],
+    },
+  }, { kind: 'visit', visitId: 'v1', todayISO: '2026-12-29' });
+  assert.equal(prepResumed.currentMeds.length, 1);
+  assert.equal(prepResumed.currentMeds[0].id, 'm1');
 });
