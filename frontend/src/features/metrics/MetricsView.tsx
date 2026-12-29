@@ -23,6 +23,8 @@ import { CompareOutlierPanel, CompareRangePanel } from './CompareRange';
 import { ComparePanel } from './ComparePanel';
 import { LabDepthPanel } from './LabDepthPanel';
 import { AnnualComparePanel } from './AnnualComparePanel';
+import { EventCorrelationPanel } from './EventCorrelationPanel';
+import { useReportModal } from '../reports/ReportModal';
 
 const PAGE = 20;
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -85,7 +87,11 @@ function findGroupByKey(groups: WindowMetricGroup[], rawTarget: string): WindowM
 }
 
 export function MetricsView({ go, initialKey }: { go: (to: string) => void; initialKey?: string }) {
-  const { data } = useStore();
+  const { data, reload } = useStore();
+  const openReport = useReportModal();
+  const [annDate, setAnnDate] = useState(todayISO);
+  const [annLabel, setAnnLabel] = useState('');
+  const [annBusy, setAnnBusy] = useState(false);
   const { setHead } = useHead();
   const importModal = useImportModal();
   const HM = window.HealthMetrics;
@@ -476,6 +482,22 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
               unit={selected.unit}
               name={selected.label}
               height={window.innerWidth < 700 ? 220 : 270}
+              allowExport
+              linkGroup="health-metrics"
+              annotations={
+                Array.isArray((data?.organizer as { chartAnnotations?: unknown } | undefined)?.chartAnnotations)
+                  ? ((data?.organizer as { chartAnnotations?: { date: string; label: string }[] }).chartAnnotations || [])
+                  : []
+              }
+              onPointClick={(clickedDate) => {
+                if (selected.kind !== 'labs' || !data) return;
+                const hit = records.find((r) => r.date === clickedDate && (r as { reportId?: string }).reportId);
+                const rid = (hit as { reportId?: string } | undefined)?.reportId;
+                const rep = rid ? data.reports.find((rp) => rp.id === rid) : data.reports.find((rp) => rp.date === clickedDate);
+                if (rep) {
+                  openReport({ mode: 'view', report: rep, onSaved: () => void reload(), onDeleted: () => void reload() });
+                }
+              }}
             />
           )}
         </div>
@@ -497,6 +519,34 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
             return parts.join(' ');
           })()}
         </p>
+
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 6, fontSize: 12 }}>
+          <span className="hint">自定义事件标注：</span>
+          <input type="date" aria-label="标注日期" value={annDate} onChange={(e) => setAnnDate(e.target.value)} style={{ padding: '2px 6px' }} />
+          <input type="text" aria-label="标注说明" placeholder="如：开始控糖 / 调整降压药" value={annLabel} onChange={(e) => setAnnLabel(e.target.value)} style={{ padding: '2px 8px', minWidth: 160 }} />
+          <button
+            type="button"
+            className="btn btn-secondary btn-mini"
+            disabled={annBusy || !annLabel.trim() || !data}
+            onClick={async () => {
+              if (!data || !annLabel.trim()) return;
+              setAnnBusy(true);
+              try {
+                const prev = Array.isArray((data.organizer as { chartAnnotations?: unknown } | undefined)?.chartAnnotations)
+                  ? ((data.organizer as { chartAnnotations?: { date: string; label: string }[] }).chartAnnotations || [])
+                  : [];
+                await api.putOrganizer({ chartAnnotations: [...prev, { date: annDate, label: annLabel.trim() }] }, data.snapshotVersion);
+                setAnnLabel('');
+                await reload();
+              } finally {
+                setAnnBusy(false);
+              }
+            }}
+          >
+            ＋ 添加标注
+          </button>
+          <span className="hint">（点击趋势图数据点可直接查看对应报告原件）</span>
+        </div>
 
         <CompareMedEvents data={data} from={from} to={to} records={records} />
         <CompareOutlierPanel records={records} kind={selected.kind} unit={selected.unit} label={selected.label} />
@@ -558,6 +608,13 @@ export function MetricsView({ go, initialKey }: { go: (to: string) => void; init
             visits={data.visits}
             medications={data.medications}
             organizer={(data as { organizer?: Record<string, unknown> }).organizer}
+          />
+        )}
+        {data && (
+          <EventCorrelationPanel
+            data={data}
+            metricName={selected.label}
+            unit={selected.unit}
           />
         )}
         <div ref={compareRef} style={{ scrollMarginTop: 72 }}>

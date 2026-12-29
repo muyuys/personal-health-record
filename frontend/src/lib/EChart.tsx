@@ -7,7 +7,7 @@
 // 两种用法：
 //   单序列 —— 传 points（可带 low/high/target 参考带与目标线）
 //   多序列 —— 传 series（身体围度胸/腰/臀三线共用一条 y 轴对比；参考带/目标线不适用）
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 const THEME = {
   pine: '#2F6B57',
@@ -73,6 +73,12 @@ export interface EChartSeries {
   color?: string;
 }
 
+export interface EChartAnnotation {
+  date: string;
+  label: string;
+  color?: string;
+}
+
 export interface EChartProps {
   /** 单序列数据（与 series 二选一；两者都传时以 series 为准） */
   points?: EChartPoint[];
@@ -93,6 +99,14 @@ export interface EChartProps {
   gapDays?: number;
   /** 同一天有多条记录时是否只保留最后一条，默认 false */
   onePerDay?: boolean;
+  /** 自定义重要事件竖线标注 */
+  annotations?: EChartAnnotation[];
+  /** 点击数据点回调（如直达报告原件） */
+  onPointClick?: (date: string, value: number) => void;
+  /** 多指标联动游标分组名 */
+  linkGroup?: string;
+  /** 显示导出 PNG 与全屏/横屏切换工具条 */
+  allowExport?: boolean;
 }
 
 interface CleanPoint { ts: number; value: number }
@@ -158,9 +172,14 @@ export function EChart({
   aggregate = true,
   gapDays = 14,
   onePerDay = false,
+  annotations,
+  onPointClick,
+  linkGroup,
+  allowExport = false,
 }: EChartProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const instRef = useRef<any>(null);
+  const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -407,13 +426,47 @@ export function EChart({
       series: initial.builtSeries,
     };
 
+    // 自定义重要事件竖线标注
+    if (annotations && annotations.length > 0 && initial.builtSeries.length > 0) {
+      const firstSeries = initial.builtSeries[0] as any;
+      const existingData = Array.isArray(firstSeries.markLine?.data) ? firstSeries.markLine.data : [];
+      const annLines = annotations
+        .map((a) => ({ ts: dayTs(a.date), label: a.label, color: a.color || '#A9752F' }))
+        .filter((a) => Number.isFinite(a.ts))
+        .map((a) => ({
+          xAxis: a.ts,
+          name: a.label,
+          lineStyle: { color: a.color, type: 'dashed', width: 1.2 },
+          label: { formatter: a.label, color: a.color, fontSize: 10, position: 'insideEndTop' },
+        }));
+      if (annLines.length) {
+        firstSeries.markLine = {
+          ...(firstSeries.markLine || { symbol: ['none', 'none'], silent: true }),
+          data: [...existingData, ...annLines],
+        };
+      }
+    }
+
     const existing = echarts.getInstanceByDom?.(host);
     if (existing) { try { existing.dispose(); } catch { /* ignore */ } }
     const inst = echarts.init(host, null, { renderer: 'canvas' });
     instRef.current = inst;
+    if (linkGroup) {
+      inst.group = linkGroup;
+      try { echarts.connect?.(linkGroup); } catch { /* ignore */ }
+    }
     inst.setOption(option, true);
-    host.style.height = H + 'px';
+    host.style.height = (expanded ? Math.max(420, window.innerHeight - 130) : H) + 'px';
     inst.resize();
+
+    if (onPointClick) {
+      inst.on?.('click', (params: any) => {
+        const val = Array.isArray(params?.value) ? params.value : null;
+        if (val && typeof val[0] === 'number' && typeof val[1] === 'number') {
+          onPointClick(fmtYMD(val[0]), val[1]);
+        }
+      });
+    }
 
     // 缩放后跨度变化：同步更新 x 轴标签粒度，并在需要时自动切换周/月/日聚合粒度
     let zoomTimer: ReturnType<typeof setTimeout> | null = null;
@@ -445,9 +498,46 @@ export function EChart({
       if (zoomTimer) clearTimeout(zoomTimer);
       ro.disconnect();
     };
-  }, [points, series, low, high, target, unit, name, height, emptyText, zoom, aggregate, gapDays, onePerDay]);
+  }, [points, series, low, high, target, unit, name, height, emptyText, zoom, aggregate, gapDays, onePerDay, annotations, onPointClick, linkGroup, expanded]);
 
   useEffect(() => () => { try { instRef.current?.dispose?.(); } catch { /* ignore */ } instRef.current = null; }, []);
 
-  return <div ref={hostRef} className="metric-chart" />;
+  const exportPng = () => {
+    const inst = instRef.current;
+    if (!inst || typeof inst.getDataURL !== 'function') return;
+    const url = inst.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: '#ffffff' });
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(name || 'health-trend').replace(/[\\/:*?"<>|]/g, '_')}.png`;
+    a.click();
+  };
+
+  const wrapperStyle = expanded
+    ? {
+        position: 'fixed' as const,
+        inset: 0,
+        zIndex: 1200,
+        background: 'var(--bg, #ffffff)',
+        padding: 16,
+        display: 'flex',
+        flexDirection: 'column' as const,
+        gap: 8,
+      }
+    : undefined;
+
+  return (
+    <div style={wrapperStyle}>
+      {allowExport ? (
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginBottom: 4 }}>
+          <button type="button" className="btn btn-secondary btn-mini" onClick={exportPng}>
+            导出图片
+          </button>
+          <button type="button" className="btn btn-secondary btn-mini" onClick={() => setExpanded((v) => !v)}>
+            {expanded ? '退出全屏' : '横屏 / 全屏查看'}
+          </button>
+        </div>
+      ) : null}
+      <div ref={hostRef} className="metric-chart" />
+    </div>
+  );
 }
