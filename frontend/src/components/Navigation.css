@@ -229,3 +229,16 @@
     font-size: 12px;
   }
 }
+
+/* 隐私保护模式：一键模糊遮罩正文卡片与表格敏感信息 */
+body.privacy-masked .view .card,
+body.privacy-masked .view table,
+body.privacy-masked .view .metric-chart,
+body.privacy-masked .view .row-title,
+body.privacy-masked .view .row-sub {
+  filter: blur(6px);
+  transition: filter 0.18s ease;
+}
+body.privacy-masked .view .card:hover {
+  filter: blur(2px);
+}

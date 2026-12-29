@@ -21,6 +21,7 @@ import { getActiveProfile } from '../../api/profile';
 import { QualityCheckPanel } from './QualityCheckPanel';
 import { RecoveryHistory } from './RecoveryHistory';
 import { BackupCenterPanel } from './BackupCenterPanel';
+import { PrivacyCenterPanel } from '../common/PrivacyCenterPanel';
 
 interface ReleaseItem {
   version: string;
@@ -502,6 +503,9 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
               </div>
             </div>
             {msg ? <p className="settings-help" role="status">{msg}</p> : null}
+
+            <h3 className="settings-section-title">隐私保护模式</h3>
+            <PrivacyCenterPanel />
 
             <h3 className="settings-section-title">全量备份中心（所有成员 + 资料箱 + 原始附件）</h3>
             <BackupCenterPanel />

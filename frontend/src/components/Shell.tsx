@@ -7,6 +7,13 @@ import { api } from '../api/client';
 import { getCapabilities } from '../api/runtime';
 import { ProfileMenu } from '../features/profile-menu/ProfileMenu';
 import { useQuickEntryModal } from '../features/common/QuickEntryModal';
+import {
+  getPrivacyState,
+  lockSession,
+  setPrivacyMask,
+  subscribePrivacy,
+  unlockSession,
+} from '../features/common/privacyMode';
 import type { Route } from '../store/useRoute';
 import {
   beginArchiveIdentityLoad,
@@ -74,6 +81,9 @@ function activeNav(name: string): string {
 export function Shell({ route, go, children }: { route: Route; go: (to: string) => void; children: ReactNode }) {
   const { head } = useHead();
   const openQuickEntry = useQuickEntryModal(go);
+  const [privacy, setPrivacy] = useState(getPrivacyState);
+  const [unlockPin, setUnlockPin] = useState('');
+  const [unlockErr, setUnlockErr] = useState('');
   const [collapsed, setCollapsed] = useState<boolean>(readRailCollapsed);
   const archiveIdentity = useArchiveIdentity();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -81,6 +91,24 @@ export function Shell({ route, go, children }: { route: Route; go: (to: string) 
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const active = activeNav(route.name);
   const prevTaskHashRef = useRef('');
+
+  useEffect(() => subscribePrivacy(() => setPrivacy(getPrivacyState())), []);
+
+  useEffect(() => {
+    if (!privacy.autoLockMinutes || privacy.locked) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const reset = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => lockSession(), privacy.autoLockMinutes * 60 * 1000);
+    };
+    const events = ['mousemove', 'keydown', 'click', 'touchstart'] as const;
+    events.forEach((ev) => window.addEventListener(ev, reset, { passive: true }));
+    reset();
+    return () => {
+      if (timer) clearTimeout(timer);
+      events.forEach((ev) => window.removeEventListener(ev, reset));
+    };
+  }, [privacy.autoLockMinutes, privacy.locked]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -265,6 +293,16 @@ export function Shell({ route, go, children }: { route: Route; go: (to: string) 
           {mainNav.map(navBtn)}
           <div className="nav-spacer" />
           <div className="nav-divider" />
+          <button
+            className={'nav-item' + (privacy.masked ? ' active' : '')}
+            type="button"
+            title={collapsed ? (privacy.masked ? '恢复显示' : '隐私遮罩') : undefined}
+            aria-label="隐私遮罩"
+            onClick={() => setPrivacyMask(!privacy.masked)}
+          >
+            <Icon name="eye" />
+            <span>{privacy.masked ? '取消遮罩' : '隐私遮罩'}</span>
+          </button>
           {bottomNav.map(navBtn)}
         </nav>
       </aside>
@@ -322,6 +360,59 @@ export function Shell({ route, go, children }: { route: Route; go: (to: string) 
         onClose={() => setMenuOpen(false)}
         go={go}
       />
+
+      {privacy.locked ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="隐私锁定"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 2000,
+            background: 'rgba(15, 23, 42, 0.92)',
+            backdropFilter: 'blur(12px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+          }}
+        >
+          <div className="card" style={{ maxWidth: 360, width: '100%', padding: 24, textAlign: 'center' }}>
+            <h2 style={{ margin: '0 0 8px' }}>健康档案已锁定</h2>
+            <p className="hint" style={{ margin: '0 0 16px' }}>
+              {privacy.pinHash ? '请输入解锁口令继续查看档案' : '点击下方按钮恢复访问'}
+            </p>
+            {privacy.pinHash ? (
+              <input
+                type="password"
+                placeholder="输入解锁口令"
+                value={unlockPin}
+                onChange={(e) => { setUnlockPin(e.target.value); setUnlockErr(''); }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    if (unlockSession(unlockPin)) { setUnlockPin(''); setUnlockErr(''); }
+                    else setUnlockErr('口令不正确');
+                  }
+                }}
+                style={{ width: '100%', marginBottom: 10 }}
+              />
+            ) : null}
+            {unlockErr ? <p style={{ color: '#b4553f', fontSize: 12, margin: '0 0 8px' }}>{unlockErr}</p> : null}
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ width: '100%' }}
+              onClick={() => {
+                if (unlockSession(unlockPin)) { setUnlockPin(''); setUnlockErr(''); }
+                else setUnlockErr('口令不正确');
+              }}
+            >
+              解锁档案
+            </button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
