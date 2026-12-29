@@ -7,6 +7,8 @@ import { api } from '../../api/client';
 import { getActiveProfile, switchProfile } from '../../api/profile';
 import { getWorkspace } from '../../api/runtime';
 import { DigestPanel } from './DigestPanel';
+import { ProactiveTasksPanel } from './ProactiveTasksPanel';
+import type { QuickTaskPayload } from './aiQuickTasks';
 import {
   AI_SOURCE_KINDS,
   AnswerWithSources,
@@ -324,6 +326,17 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
     inputRef.current?.focus();
   };
 
+  const onSelectQuickTask = (payload: QuickTaskPayload) => {
+    setQuestion(payload.question);
+    if (pendingSend) setPendingSend(null);
+    setShowSlash(false);
+    if (payload.refs.length) {
+      setPicked(payload.refs.slice(0, 8).map((r) => ({ kind: r.kind, id: r.id, label: r.id, date: '' })));
+    }
+    setNotice(payload.note || '已填入任务提问与关联档案引用，确认后可点击发送。');
+    inputRef.current?.focus();
+  };
+
   const disclosureModel = pendingSend ? pendingSend.model : model;
   const disclosureRefs = pendingSend ? pendingSend.refs : picked;
   const endpointLabel = status?.endpoint ? String(status.endpoint) : '';
@@ -339,6 +352,7 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
     <div className="ai-page">
       <div className="ai-layout" style={{ display: 'block' }}>
         <div style={{ maxWidth: 760, marginLeft: 'auto', marginRight: 'auto' }}>
+          <ProactiveTasksPanel onSelectTask={onSelectQuickTask} />
           <DigestPanel />
         </div>
         <section className="ai-conversation" aria-label="健康问答" style={{ maxWidth: 760, marginLeft: 'auto', marginRight: 'auto' }}>
