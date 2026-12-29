@@ -65,6 +65,121 @@ function fingerprint(row: Lab) {
   ]);
 }
 
+export type ConflictStrategy = 'skip_conflicts' | 'update_conflicts' | 'keep_both';
+
+export interface ImportConflictItem {
+  incoming: Lab;
+  existing: Lab;
+  reason: string;
+}
+
+export interface ImportDiffSummary {
+  added: Lab[];
+  duplicates: Lab[];
+  conflicts: ImportConflictItem[];
+  unchangedCount: number;
+}
+
+function observationDate(row: Lab): string {
+  return clean(row.observedAt) || row.date;
+}
+
+function projectName(row: Lab): string {
+  return clean(row.name).toLowerCase();
+}
+
+function displayValue(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '空';
+  return typeof value === 'string' ? value : JSON.stringify(value);
+}
+
+function conflictReason(existing: Lab, incoming: Lab): string {
+  const reasons: string[] = [];
+  const compare = (label: string, a: unknown, b: unknown) => {
+    if (a !== b) reasons.push(`${label}: ${displayValue(a)} → ${displayValue(b)}`);
+  };
+  compare('observedAt', observationDate(existing), observationDate(incoming));
+  compare('category', clean(existing.category), clean(incoming.category));
+  compare('name', clean(existing.name), clean(incoming.name));
+  compare('value', existing.value ?? null, incoming.value ?? null);
+  compare('qualitative', clean(existing.qualitative), clean(incoming.qualitative));
+  compare('unit', clean(existing.unit), clean(incoming.unit));
+  compare('comparator', labComparator(existing), labComparator(incoming));
+  compare('low', existing.low ?? null, incoming.low ?? null);
+  compare('high', existing.high ?? null, incoming.high ?? null);
+  compare('method', clean(existing.method), clean(incoming.method));
+  compare('context', JSON.stringify(contextKey(existing.context)), JSON.stringify(contextKey(incoming.context)));
+  return reasons.length ? reasons.join('；') : '其他字段不同';
+}
+
+/** Classify incoming report labs into added / exact duplicates / same-item conflicts. */
+export function analyzeImportDiff(existing: Lab[], incoming: Lab[]): ImportDiffSummary {
+  const counts = new Map<string, number>();
+  for (const row of existing) {
+    if (!row.reportId) continue;
+    const key = fingerprint(row);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const added: Lab[] = [];
+  const duplicates: Lab[] = [];
+  const conflicts: ImportConflictItem[] = [];
+  for (const row of incoming) {
+    if (!row.reportId) {
+      added.push(row);
+      continue;
+    }
+    const key = fingerprint(row);
+    const count = counts.get(key) ?? 0;
+    if (count > 0) {
+      counts.set(key, count - 1);
+      duplicates.push(row);
+      continue;
+    }
+    const conflict = existing.find((item) => item.reportId === row.reportId
+      && observationDate(item) === observationDate(row)
+      && projectName(item) === projectName(row));
+    if (conflict) {
+      conflicts.push({ incoming: row, existing: conflict, reason: conflictReason(conflict, row) });
+    } else {
+      added.push(row);
+    }
+  }
+  return { added, duplicates, conflicts, unchangedCount: duplicates.length };
+}
+
+export function mergeReportLabsWithStrategy(
+  existing: Lab[],
+  incoming: Lab[],
+  strategy: ConflictStrategy = 'skip_conflicts',
+) {
+  const diff = analyzeImportDiff(existing, incoming);
+  let rows: Lab[];
+  let added = diff.added.length;
+  let updated = 0;
+  if (strategy === 'update_conflicts' && diff.conflicts.length > 0) {
+    const replacements = new Map<Lab, Lab>();
+    for (const { existing: target, incoming: row } of diff.conflicts) {
+      replacements.set(target, { ...row, id: target.id });
+    }
+    rows = existing.map((row) => replacements.get(row) ?? row);
+    rows.push(...diff.added);
+    updated = replacements.size;
+  } else if (strategy === 'keep_both' && diff.conflicts.length > 0) {
+    rows = [...existing, ...diff.added, ...diff.conflicts.map((item) => item.incoming)];
+    added += diff.conflicts.length;
+  } else {
+    rows = [...existing, ...diff.added];
+  }
+  return {
+    rows,
+    added,
+    updated,
+    duplicates: diff.duplicates.length,
+    conflicts: diff.conflicts.length,
+    diff,
+  };
+}
+
 /** Match each imported occurrence against at most one existing occurrence in its report. */
 export function mergeReportLabs(existing: Lab[], incoming: Lab[]) {
   const counts = new Map<string, number>();

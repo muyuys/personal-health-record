@@ -117,7 +117,7 @@ export interface MemberProfile {
   relation?: string;
 }
 
-export interface SnapshotWriteResult { ok: boolean; snapshotVersion?: string }
+export interface SnapshotWriteResult { ok: boolean; snapshotVersion?: string; recoveryId?: string }
 
 export interface VisitExtractMedication {
   name: string;
@@ -233,6 +233,11 @@ export const api = {
   // 整表替换：键名与后端路由一一对应
   putTable: <T = unknown>(table: string, rows: T[], version: string | undefined) =>
     putSnapshotRows<SnapshotWriteResult & { n: number }>(`/api/${table}`, rows, version),
+  putReportBundle: (
+    payload: { reports?: unknown[]; labs?: unknown[]; visitLink?: { visitId: string; reportIds: string[] } },
+    version: string | undefined,
+  ) =>
+    putSnapshotRows<SnapshotWriteResult & { reports?: number; labs?: number; visitLinked?: string }>('/api/reports/bundle', payload, version),
   putState: (data: { weights?: unknown[]; done?: Record<string, unknown>; body?: unknown; profileOverrides?: Record<string, unknown> }, version: string | undefined) =>
     putSnapshotRows<SnapshotWriteResult>('/api/state', data, version),
   putHistory: (data: Record<string, unknown[]>, version: string | undefined) =>

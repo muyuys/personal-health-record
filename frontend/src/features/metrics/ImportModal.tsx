@@ -13,12 +13,12 @@ import { Icon } from '../../components/icons';
 import { useModal } from '../../components/Modal';
 import { useArchiveIdentity } from '../../components/ArchiveIdentity';
 import { useStore } from '../../store/useStore';
-import { api, nextSnapshotVersion } from '../../api/client';
+import { api } from '../../api/client';
 import { getCapabilities } from '../../api/runtime';
 import { shrinkImage, IMAGE_PRESETS } from '../../lib/image';
 import { reportLabelMap, sortReportsForPicker } from '../../lib/reportLabel';
 import type { Report } from '../../api/types';
-import { importedLab, mergeReportLabs } from './labImport';
+import { analyzeImportDiff, importedLab, mergeReportLabsWithStrategy, type ConflictStrategy } from './labImport';
 import { useReportModal } from '../reports/ReportModal';
 import { clearMemoryDraft, readMemoryDraft, writeMemoryDraft } from '../daily/useMemoryDraft';
 
@@ -124,20 +124,33 @@ const importDraftDirty = (d: ImportDraft): boolean =>
 
 export function useImportModal() {
   const { openModal, closeModal } = useModal();
-  return (args: { mode?: Mode; onDone?: () => void } = {}) => {
-    openModal(<ImportModalBody mode={args.mode || 'text'} onDone={args.onDone} close={closeModal} />, 'wide import-modal');
+  return (args: { mode?: Mode; presetReportId?: string; onDone?: () => void } = {}) => {
+    openModal(
+      <ImportModalBody mode={args.mode || 'text'} presetReportId={args.presetReportId} onDone={args.onDone} close={closeModal} />,
+      'wide import-modal',
+    );
   };
 }
 
-function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone?: () => void; close: () => void }) {
+function ImportModalBody({
+  mode: initMode,
+  presetReportId,
+  onDone,
+  close,
+}: {
+  mode: Mode;
+  presetReportId?: string;
+  onDone?: () => void;
+  close: () => void;
+}) {
   const { data, reload } = useStore();
-  const { toast } = useModal();
+  const { confirm, toast } = useModal();
   const reportModal = useReportModal();
   const reports = data?.reports ?? [];
   const labs = data?.labs ?? [];
 
   const [restoredDraft] = useState<ImportDraft | null>(() => {
-    const savedDraft = readMemoryDraft<ImportDraft>(IMPORT_DRAFT_KEY);
+    const savedDraft = readMemoryDraft<ImportDraft>(IMPORT_DRAFT_KEY, true);
     return savedDraft && importDraftDirty(savedDraft) ? savedDraft : null;
   });
   const [restoredNotice, setRestoredNotice] = useState(() => restoredDraft !== null);
@@ -151,18 +164,22 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
   const [meta, setMeta] = useState<{ specimen?: string; apply?: string }>(() => restoredDraft?.meta ?? {});
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [undoing, setUndoing] = useState(false);
   const [ocrBusy, setOcrBusy] = useState(false);
+  const [conflictStrategy, setConflictStrategy] = useState<ConflictStrategy>('skip_conflicts');
   const [imgs, setImgs] = useState<BatchImage[]>(() => (restoredDraft?.imgs ?? []).map((it) => (
     it.status === 'running' ? { ...it, status: 'pending' as ImageStatus, err: undefined } : it
   ))); // 图片批次：每张图的压缩原件、识别状态、原文与来源信息
   // 归到：''=不关联；'__new'=新建一份报告；其它=已有报告 id
-  const [reportId, setReportId] = useState(() => restoredDraft?.reportId ?? '');
+  const [reportId, setReportId] = useState(() => presetReportId || restoredDraft?.reportId || '');
   const [newRep, setNewRep] = useState(() => restoredDraft?.newRep ?? { date: todayISO(), title: '', panel: '', specimen: '', hospital: '' });
   const [saved, setSaved] = useState<{
     memberName: string;
     report: Report | null;
     reportLabel: string;
     message: string;
+    recoveryId?: string;
+    snapshotVersion?: string;
   } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const newReportId = useRef('');
@@ -176,17 +193,17 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
     runSeq.current += 1;
   }, []);
 
-  // 内存草稿：任何输入变化都同步保存，保存成功/明确放弃/回到空白后清除；不写入 localStorage。
+  // 内存 + 会话草稿：任何输入变化都同步保存，支持跨刷新恢复；保存成功/明确放弃/回到空白后清除；不写入 localStorage。
   const draftSnapshot: ImportDraft = { mode, raw, date, source, rows, skipped, meta, imgs, reportId, newRep };
   const draftRef = useRef<ImportDraft | null>(null);
   draftRef.current = saved || !importDraftDirty(draftSnapshot) ? null : draftSnapshot;
   useEffect(() => {
-    if (draftRef.current) writeMemoryDraft(IMPORT_DRAFT_KEY, draftRef.current);
-    else clearMemoryDraft(IMPORT_DRAFT_KEY);
+    if (draftRef.current) writeMemoryDraft(IMPORT_DRAFT_KEY, draftRef.current, true);
+    else clearMemoryDraft(IMPORT_DRAFT_KEY, true);
   }, [mode, raw, date, source, rows, skipped, meta, imgs, reportId, newRep, saved]);
   useEffect(() => () => {
-    // 弹层被 Esc/遮罩关闭时直接卸载：把最新输入留在内存草稿中，重开可恢复
-    if (draftRef.current) writeMemoryDraft(IMPORT_DRAFT_KEY, draftRef.current);
+    // 弹层被 Esc/遮罩关闭时直接卸载：把最新输入留在内存与会话草稿中，重开或刷新可恢复
+    if (draftRef.current) writeMemoryDraft(IMPORT_DRAFT_KEY, draftRef.current, true);
   }, []);
 
   const discardDraft = () => {
@@ -435,10 +452,47 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
   const setRow = (i: number, patch: Partial<Row>) =>
     setRows((prev) => (prev ? prev.map((r, j) => (j === i ? { ...r, ...patch, observedAt: patch.date ?? r.observedAt } : r)) : prev));
 
+  // 导入前预检：计算针对目标报告的新增 / 重复 / 冲突明细
+  const previewDiff = useMemo(() => {
+    if (!rows || !picked.length) return null;
+    const targetRid = reportId && reportId !== '__new' ? reportId : '';
+    const candidateLabs = picked.flatMap((r, idx) => {
+      const { include: _include, conf: _conf, problems: _problems, raw: _raw, no: _no, imgId: _imgId, ...row } = r;
+      const lab = importedLab({ ...row }, `preview-${idx}`, targetRid, rowSource(r));
+      return lab ? [lab] : [];
+    });
+    return analyzeImportDiff(labs, candidateLabs);
+  }, [rows, picked, reportId, labs, source, imgs]);
+
   const closeSafely = () => {
     cancelRef.current = true;
     runSeq.current += 1;
     close();
+  };
+
+  const undoLastImport = async () => {
+    if (!saved?.recoveryId || undoing) return;
+    const ok = await confirm({
+      title: '撤销本次导入？',
+      message: '将把当前成员的报告与检验结果整体恢复到本次导入前的快照状态。',
+      confirmText: '确认撤销',
+      cancelText: '取消',
+      danger: true,
+    });
+    if (!ok) return;
+    setUndoing(true);
+    try {
+      const version = data?.snapshotVersion || saved.snapshotVersion;
+      await api.restoreRecovery(saved.recoveryId, version);
+      await reload();
+      toast('已撤销本次导入并恢复至导入前状态');
+      setSaved(null);
+      onDone?.();
+    } catch (e) {
+      setErr('撤销失败：' + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setUndoing(false);
+    }
   };
 
   const commit = async () => {
@@ -469,12 +523,12 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
       return lab ? [lab] : [];
     });
     if (!incoming.length) { setErr('没有可写入的记录，请检查日期和结果。'); return; }
-    const merged = mergeReportLabs(labs, incoming);
+    const merged = mergeReportLabsWithStrategy(labs, incoming, conflictStrategy);
     setBusy(true);
     setErr(null);
     const addedReports: Report[] = [];
     try {
-      let version = data.snapshotVersion;
+      const version = data.snapshotVersion;
       let savedReport: Report | null = reportId && reportId !== '__new'
         ? reports.find((report) => report.id === reportId) || null
         : null;
@@ -495,11 +549,15 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
         savedReport = reports.find((report) => report.id === wanted[0].id)
           || addedReports.find((report) => report.id === wanted[0].id)
           || { ...base, id: wanted[0].id, file: wanted[0].file, createdAt: now };
-        if (addedReports.length) {
-          version = nextSnapshotVersion(version, await api.putTable('reports', [...reports, ...addedReports], version));
-        }
       }
-      if (merged.added) await api.putTable('labs', merged.rows, version);
+      const needWriteLabs = merged.added > 0 || merged.updated > 0;
+      let bundleRes: { recoveryId?: string; snapshotVersion?: string } | null = null;
+      if (addedReports.length || needWriteLabs) {
+        bundleRes = await api.putReportBundle({
+          reports: addedReports.length ? [...reports, ...addedReports] : undefined,
+          labs: needWriteLabs ? merged.rows : undefined,
+        }, version);
+      }
       await reload();
 
       const nextReports: Report[] = addedReports.length ? [...reports, ...addedReports] : reports;
@@ -507,14 +565,23 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
       const labelMap = reportLabelMap(sortReportsForPicker(nextReports), nextLabs);
       const reportLabel = savedReport ? (labelMap.get(savedReport.id)?.label || '') : '';
       const originalsNote = reportId === '__new' && originalImgs.length ? `；原件 ${originalImgs.length} 张已保存` : '';
-      const countsMessage = `新增 ${merged.added} 条，跳过同报告重复 ${merged.skipped} 条，跳过无效 ${picked.length - incoming.length} 条${originalsNote}`;
+      const updateNote = merged.updated ? `，更新 ${merged.updated} 条` : '';
+      const conflictNote = merged.conflicts && conflictStrategy === 'skip_conflicts' ? `，跳过冲突 ${merged.conflicts} 条` : '';
+      const countsMessage = `新增 ${merged.added} 条${updateNote}，跳过同报告重复 ${merged.duplicates} 条${conflictNote}，跳过无效 ${picked.length - incoming.length} 条${originalsNote}`;
       const feedback = `已写入成员「${currentMemberName}」：${countsMessage}；${
         savedReport ? `关联报告：${reportLabel}` : '未关联报告（结果单独保存）'
       }`;
       toast(feedback);
-      setSaved({ memberName: currentMemberName, report: savedReport, reportLabel, message: countsMessage });
+      setSaved({
+        memberName: currentMemberName,
+        report: savedReport,
+        reportLabel,
+        message: countsMessage,
+        recoveryId: bundleRes?.recoveryId,
+        snapshotVersion: bundleRes?.snapshotVersion,
+      });
       setRestoredNotice(false);
-      clearMemoryDraft(IMPORT_DRAFT_KEY);
+      clearMemoryDraft(IMPORT_DRAFT_KEY, true);
       onDone?.();
     } catch (e) {
       setErr('写入失败：' + (e instanceof Error ? e.message : String(e)));
@@ -559,6 +626,17 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
           <div className="form-actions">
             {saved.report && (
               <button className="btn btn-primary" type="button" onClick={viewSavedReport}>查看报告详情</button>
+            )}
+            {saved.recoveryId && (
+              <button
+                className="btn btn-secondary"
+                type="button"
+                disabled={undoing}
+                style={{ color: '#B4553F' }}
+                onClick={() => void undoLastImport()}
+              >
+                {undoing ? '撤销中…' : '撤销本次导入'}
+              </button>
             )}
             <button className="btn btn-secondary" type="button" onClick={close}>{saved.report ? '关闭' : '完成'}</button>
           </div>
@@ -876,7 +954,40 @@ function ImportModalBody({ mode: initMode, onDone, close }: { mode: Mode; onDone
             </details>
           )}
 
-          <p className="hint" style={{ marginTop: 10 }}>只有点击下方「写入」按钮才会保存到档案；识别不会自动入库。写入前会校验档案版本，避免覆盖他人的修改。</p>
+          {previewDiff && (previewDiff.duplicates.length > 0 || previewDiff.conflicts.length > 0 || reportId) && (
+            <div className="notice notice--info" role="status" style={{ marginTop: 10 }}>
+              <div style={{ width: '100%' }}>
+                <p style={{ margin: 0 }}>
+                  <b>导入前预检：</b>
+                  新增 {previewDiff.added.length} 条 · 重复 {previewDiff.duplicates.length} 条 · 冲突 {previewDiff.conflicts.length} 条
+                  {previewDiff.conflicts.length > 0 && conflictStrategy === 'update_conflicts' ? `（将更新 ${previewDiff.conflicts.length} 条）` : ''}
+                </p>
+                {previewDiff.conflicts.length > 0 && (
+                  <div style={{ marginTop: 6 }}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                      冲突处理方式：
+                      <select
+                        value={conflictStrategy}
+                        onChange={(e) => setConflictStrategy(e.target.value as ConflictStrategy)}
+                      >
+                        <option value="skip_conflicts">跳过冲突项（保留原记录）</option>
+                        <option value="update_conflicts">更新覆盖原记录</option>
+                        <option value="keep_both">均保留（追加新记录）</option>
+                      </select>
+                    </label>
+                    <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12 }}>
+                      {previewDiff.conflicts.slice(0, 8).map((c, idx) => (
+                        <li key={idx}><b>{c.incoming.name}</b>（{c.incoming.date}）：{c.reason}</li>
+                      ))}
+                      {previewDiff.conflicts.length > 8 && <li>……其余 {previewDiff.conflicts.length - 8} 项冲突</li>}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          <p className="hint" style={{ marginTop: 10 }}>只有点击下方「写入」按钮才会通过单一事务保存到档案；写入后支持一键撤销本次导入。</p>
           <div className="form-actions">
             <button className="btn btn-primary" type="button" disabled={busy} onClick={() => void commit()}>
               {busy ? '写入中…' : `写入 ${picked.length} 条`}
