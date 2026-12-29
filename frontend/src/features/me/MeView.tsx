@@ -14,6 +14,7 @@ import { ARCHIVE } from '../../lib/archive';
 import type { Weight, SleepLog, Report } from '../../api/types';
 import { isPdfFile } from '../reports/reportFiles';
 import { PreferencesPanel } from './PreferencesPanel';
+import { HealthSummaryCardPanel } from './HealthSummaryCardPanel';
 import { medEventsFromOrganizer } from '../meds/medEvents';
 import { getActiveMedications } from '../meds/medLifecycle';
 
@@ -615,6 +616,8 @@ export function MeView({ go }: { go: (to: string) => void }) {
           </div>
         </div>
       </section>
+
+      {data ? <HealthSummaryCardPanel data={data} memberLabel={memberLabel} /> : null}
 
       <section className="card" id="storage" tabIndex={-1}>
         <div className="card-head">

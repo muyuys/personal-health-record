@@ -8,6 +8,7 @@ import { getActiveProfile, switchProfile } from '../../api/profile';
 import { getWorkspace } from '../../api/runtime';
 import { DigestPanel } from './DigestPanel';
 import { ProactiveTasksPanel } from './ProactiveTasksPanel';
+import { getPrivacyState } from '../common/privacyMode';
 import type { QuickTaskPayload } from './aiQuickTasks';
 import {
   AI_SOURCE_KINDS,
@@ -150,8 +151,18 @@ export function AssistantView({ go }: { go: (to: string) => void }) {
       setQuestion(q);
       return;
     }
-    setBusy(true); setNotice('');
     const refsPayload = refs.map((r) => ({ kind: r.kind, id: r.id }));
+    if (getPrivacyState().aiPreviewBeforeSend) {
+      const refSummary = refsPayload.length
+        ? refsPayload.map((r) => `${r.kind}:${r.id}`).join(', ')
+        : '无附加引用记录';
+      const previewText = `即将发送给模型（${sendModel}）的内容：\n\n【提问】\n${q}\n\n【引用记录】\n${refSummary}\n\n确认发送吗？`;
+      if (typeof window !== 'undefined' && !window.confirm(previewText)) {
+        setNotice('已取消发送');
+        return;
+      }
+    }
+    setBusy(true); setNotice('');
     setQuestion(''); setShowSlash(false);
     try {
       const result = await api.ai.chat({ question: q, model: sendModel, refs: refsPayload });
