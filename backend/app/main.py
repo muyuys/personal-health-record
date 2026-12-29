@@ -18,7 +18,7 @@ import health_repository as hs
 import health_schema
 import health_services as hf
 from .deps import profile_context, resolve_profile
-from .routers import backup, features, snapshot, visits
+from .routers import backup, features, maintenance, snapshot, visits
 
 from health_workspace import Workspace, WorkspaceError, load_workspace, public_runtime
 
@@ -159,6 +159,7 @@ def create_app(*, authorize: Callable[[Request], None] | None = None) -> FastAPI
     private.include_router(visits.router)
     private.include_router(snapshot.router)
     private.include_router(backup.router)
+    private.include_router(maintenance.router)
     private.include_router(features.router)
 
     @private.get("/api/health")
