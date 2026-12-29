@@ -70,7 +70,7 @@ export function medStatusConflict(
   return '';
 }
 
-export type MedEventKind = 'dose' | 'reaction' | 'stop' | 'start';
+export type MedEventKind = 'dose' | 'reaction' | 'stop' | 'start' | 'pause' | 'resume';
 
 export interface MedEvent {
   id: string;
@@ -84,12 +84,14 @@ export interface MedEvent {
 export const MED_EVENT_KINDS: [MedEventKind, string][] = [
   ['dose', '剂量调整'],
   ['reaction', '不良反应'],
+  ['pause', '暂停'],
+  ['resume', '恢复'],
   ['stop', '停药'],
   ['start', '开始服用'],
 ];
 
 export function isMedEventKind(value: unknown): value is MedEventKind {
-  return value === 'dose' || value === 'reaction' || value === 'stop' || value === 'start';
+  return value === 'dose' || value === 'reaction' || value === 'stop' || value === 'start' || value === 'pause' || value === 'resume';
 }
 
 export function medEventLabel(kind: unknown): string {
