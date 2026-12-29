@@ -20,6 +20,7 @@ import { getCapabilities } from '../../api/runtime';
 import { getActiveProfile } from '../../api/profile';
 import { QualityCheckPanel } from './QualityCheckPanel';
 import { RecoveryHistory } from './RecoveryHistory';
+import { BackupCenterPanel } from './BackupCenterPanel';
 
 interface ReleaseItem {
   version: string;
@@ -501,6 +502,9 @@ export function SettingsView({ go, initialSection }: { go: (to: string) => void;
               </div>
             </div>
             {msg ? <p className="settings-help" role="status">{msg}</p> : null}
+
+            <h3 className="settings-section-title">全量备份中心（所有成员 + 资料箱 + 原始附件）</h3>
+            <BackupCenterPanel />
 
             <h3 className="settings-section-title">写前历史</h3>
             <RecoveryHistory memberLabel={memberLabel} snapshotVersion={data?.snapshotVersion} />
