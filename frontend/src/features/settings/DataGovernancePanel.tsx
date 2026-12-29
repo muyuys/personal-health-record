@@ -150,15 +150,20 @@ export function DataGovernancePanel({ data }: { data: Snapshot | null }) {
         </div>
 
         <div style={{ padding: 10, borderRadius: 8, background: 'var(--bg-sunken)' }}>
-          <b>3. 异常单位集中修正</b>
+          <b>3. 异常单位集中修正（仅限等价拼写归一化）</b>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6, alignItems: 'center' }}>
             <input placeholder="原单位（如 umol/L）" value={fromUnit} onChange={(e) => setFromUnit(e.target.value)} />
             <span>→</span>
             <input placeholder="目标单位（如 μmol/L）" value={toUnit} onChange={(e) => setToUnit(e.target.value)} />
-            <button type="button" className="btn btn-primary btn-mini" disabled={busy || !unitPlan?.changes.length} onClick={() => void applyUnitFix()}>
+            <button type="button" className="btn btn-primary btn-mini" disabled={busy || !unitPlan?.changes.length || Boolean(unitPlan?.blockedReason)} onClick={() => void applyUnitFix()}>
               修正 {unitPlan?.changes.length ?? 0} 条
             </button>
           </div>
+          {unitPlan?.blockedReason && (
+            <p className="hint" role="alert" style={{ margin: '6px 0 0', color: '#B4553F' }}>
+              已阻止：{unitPlan.blockedReason}
+            </p>
+          )}
           {unitPlan && unitPlan.changes.length > 0 && (
             <p className="hint" style={{ margin: '6px 0 0' }}>
               预览：{unitPlan.changes.slice(0, 4).map((c) => `${c.label}: ${c.before} → ${c.after}`).join('；')}

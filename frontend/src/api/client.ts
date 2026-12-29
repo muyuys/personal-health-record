@@ -234,10 +234,20 @@ export const api = {
   putTable: <T = unknown>(table: string, rows: T[], version: string | undefined) =>
     putSnapshotRows<SnapshotWriteResult & { n: number }>(`/api/${table}`, rows, version),
   putReportBundle: (
-    payload: { reports?: unknown[]; labs?: unknown[]; visitLink?: { visitId: string; reportIds: string[] } },
+    payload: {
+      reports?: unknown[];
+      labs?: unknown[];
+      visitLink?: { visitId: string; reportIds: string[] };
+      organizerPatch?: Record<string, unknown>;
+    },
     version: string | undefined,
   ) =>
     putSnapshotRows<SnapshotWriteResult & { reports?: number; labs?: number; visitLinked?: string }>('/api/reports/bundle', payload, version),
+  undoImportBatch: (
+    payload: { batchId?: string; reportIds?: string[] },
+    version: string | undefined,
+  ) =>
+    putSnapshotRows<SnapshotWriteResult & { removedLabs: number; removedReports: number }>('/api/reports/undo-batch', payload, version, 'POST'),
   putState: (data: { weights?: unknown[]; done?: Record<string, unknown>; body?: unknown; profileOverrides?: Record<string, unknown> }, version: string | undefined) =>
     putSnapshotRows<SnapshotWriteResult>('/api/state', data, version),
   putHistory: (data: Record<string, unknown[]>, version: string | undefined) =>

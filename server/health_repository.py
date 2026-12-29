@@ -949,10 +949,35 @@ def _organizer_from_meta(raw):
     return value if isinstance(value, dict) else {}
 
 
+def _offload_organizer_files(data):
+    """将 organizer.inbox 中的内联 dataURL（图片/PDF）落盘为成员 /files/ 附件，避免撑爆 organizer 容量并防止原件随元数据泄漏。"""
+    if not isinstance(data, dict) or not isinstance(data.get("inbox"), list):
+        return data
+    changed = False
+    out_inbox = []
+    for item in data["inbox"]:
+        if isinstance(item, dict) and isinstance(item.get("fileData"), str) and item["fileData"].startswith("data:"):
+            url = _store_file(item["fileData"], allow_pdf=True)
+            if not url:
+                raise ValueError("资料箱附件格式不支持或无效")
+            new_item = dict(item)
+            new_item["fileData"] = url
+            out_inbox.append(new_item)
+            changed = True
+        else:
+            out_inbox.append(item)
+    if not changed:
+        return data
+    out = dict(data)
+    out["inbox"] = out_inbox
+    return out
+
+
 def replace_organizer(data):
     """整对象替换当前成员的 organizer（事务内），独立保存在 meta JSON。"""
-    text = _organizer_json(data)
     with write_transaction() as c:
+        cleaned = _offload_organizer_files(data)
+        text = _organizer_json(cleaned)
         c.execute("INSERT INTO meta (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
                   (ORGANIZER_META_KEY, text))
         c.execute("INSERT OR REPLACE INTO meta (k,v) VALUES ('savedAt',?)", (str(int(time.time() * 1000)),))
@@ -961,11 +986,12 @@ def replace_organizer(data):
 
 def patch_organizer(patch):
     """顶层键部分更新：非 null 替换整个顶层值，null 删除该键。"""
-    _organizer_json(patch)
     with write_transaction() as c:
+        cleaned_patch = _offload_organizer_files(patch)
+        _organizer_json(cleaned_patch)
         row = c.execute("SELECT v FROM meta WHERE k=?", (ORGANIZER_META_KEY,)).fetchone()
         current = _organizer_from_meta(row["v"] if row else None)
-        for key, value in patch.items():
+        for key, value in cleaned_patch.items():
             if value is None:
                 current.pop(key, None)
             else:

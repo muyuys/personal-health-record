@@ -201,6 +201,17 @@ def create_app(*, authorize: Callable[[Request], None] | None = None) -> FastAPI
             raise HTTPException(404, "文件不存在")
         return {"text": text}
 
+    @app.get("/manifest.webmanifest")
+    def serve_manifest():
+        root = Path(__file__).resolve().parents[2]
+        for candidate in (
+            root / "frontend" / "dist" / "manifest.webmanifest",
+            root / "frontend" / "public" / "manifest.webmanifest",
+        ):
+            if candidate.is_file():
+                return FileResponse(candidate, media_type="application/manifest+json")
+        raise HTTPException(404, "manifest 不存在")
+
     app.include_router(private)
     return app
 

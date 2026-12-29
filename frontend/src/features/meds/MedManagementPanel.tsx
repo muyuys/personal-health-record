@@ -5,7 +5,7 @@ import { useModal } from '../../components/Modal';
 import { api } from '../../api/client';
 import { showWriteError } from '../../lib/writeFeedback';
 import { todayISO } from '../../lib/todos';
-import { medStatusLabel } from './medEvents';
+import { medStatusLabel, readMedEvents } from './medEvents';
 import {
   compareMedPlans,
   estimateRunOutDate,
@@ -33,7 +33,8 @@ export function MedManagementPanel({
   const organizer = (data as { organizer?: Record<string, unknown> } | null)?.organizer;
   const metaMap = useMemo(() => parseMedMeta(organizer?.medMeta), [organizer]);
   const checkins = useMemo(() => parseMedCheckins(organizer?.medCheckins), [organizer]);
-  const plans = useMemo(() => compareMedPlans(data?.medications ?? []), [data?.medications]);
+  const medEvents = useMemo(() => readMedEvents(data), [data]);
+  const plans = useMemo(() => compareMedPlans(data?.medications ?? [], medEvents), [data?.medications, medEvents]);
 
   if (!data) return null;
 
@@ -83,7 +84,7 @@ export function MedManagementPanel({
   };
 
   const copyVisitList = async () => {
-    const text = formatVisitMedList(data.medications, metaMap);
+    const text = formatVisitMedList(data.medications, metaMap, medEvents);
     try {
       await navigator.clipboard.writeText(text);
       toast('已复制复诊用药清单');
@@ -166,6 +167,23 @@ export function MedManagementPanel({
           </div>
         )}
       </section>
+
+      {plans.paused.length > 0 && (
+        <section className="card" style={{ padding: 'var(--sp-3)' }}>
+          <h3 style={{ margin: '0 0 8px', fontSize: 15 }}>已暂停用药（{plans.paused.length}）</h3>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {plans.paused.map((m) => (
+              <div key={m.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 8px', borderRadius: 6, background: 'var(--bg-sunken)', fontSize: 13 }}>
+                <span>
+                  <b>{m.name}</b> <span className="chip chip-sm" style={{ color: '#B47A1F' }}>已暂停</span>
+                  <span className="hint" style={{ marginLeft: 8 }}>{[m.dose, m.frequency].filter(Boolean).join(' · ')}</span>
+                </span>
+                <button type="button" className="btn-plain" onClick={() => onOpenMed(m.id)}>记录恢复 / 查看</button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       <section className="card" style={{ padding: 'var(--sp-3)' }}>
         <h3 style={{ margin: '0 0 8px', fontSize: 15 }}>历史方案对比（已停用 / 历史处方 {plans.history.length}）</h3>

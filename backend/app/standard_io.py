@@ -108,6 +108,22 @@ def _write_csv(z: zipfile.ZipFile, name: str, rows: list[dict], columns: list[st
 
 # ---------------------------------------------------------------- 导出 SQLite
 
+def _sanitize_organizer_for_export(org: Any) -> Any:
+    """标准导出包承诺不含原件：剥离 organizer.inbox 中的 fileData（无论是 dataURL 还是 /files/ 路径）。"""
+    if not isinstance(org, dict) or not isinstance(org.get('inbox'), list):
+        return org
+    cleaned_inbox = []
+    for item in org['inbox']:
+        if isinstance(item, dict):
+            row = {k: v for k, v in item.items() if k != 'fileData'}
+            cleaned_inbox.append(row)
+        else:
+            cleaned_inbox.append(item)
+    out = dict(org)
+    out['inbox'] = cleaned_inbox
+    return out
+
+
 def build_sqlite(exports: Path) -> bytes:
     """每个档案一份 SQLite 备份库，打成 ZIP；只写档案码。"""
     buf = io.BytesIO()
@@ -133,6 +149,18 @@ def build_sqlite(exports: Path) -> bytes:
                 for name in ('profile_override', 'health_change'):
                     if name in tables:
                         dst.execute(f'DELETE FROM {name}')
+                if 'meta' in tables:
+                    org_row = dst.execute("SELECT v FROM meta WHERE k='organizer'").fetchone()
+                    if org_row and org_row[0]:
+                        try:
+                            org_obj = json.loads(org_row[0])
+                            cleaned = _sanitize_organizer_for_export(org_obj)
+                            dst.execute(
+                                "UPDATE meta SET v=? WHERE k='organizer'",
+                                (json.dumps(cleaned, ensure_ascii=False, separators=(',', ':')),),
+                            )
+                        except (TypeError, ValueError):
+                            pass
                 dst.execute(f'DROP TABLE IF EXISTS {META_TABLE}')
                 dst.execute(f'CREATE TABLE {META_TABLE} (code TEXT PRIMARY KEY, exported_at TEXT)')
                 dst.execute(f'INSERT INTO {META_TABLE} VALUES (?,?)', (pid, man['exportedAt']))
@@ -159,6 +187,8 @@ def build_csv() -> bytes:
             snap = hs.get_all()
         snap.pop('export', None)
         snap.pop('profileOverrides', None)
+        if 'organizer' in snap:
+            snap['organizer'] = _sanitize_organizer_for_export(snap['organizer'])
         snapshots[pid] = snap
         man['archives'].append({'code': pid, 'counts': _counts(snap)})
 
@@ -529,10 +559,33 @@ def _merge(current: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
             merged = dict(cur or {})
             for k, v in (inc or {}).items():
                 if (
-                    key == 'organizer' and k in ('themes', 'medEvents')
+                    key == 'organizer' and k in ('themes', 'medEvents', 'followUps', 'inbox')
                     and isinstance(merged.get(k), list) and isinstance(v, list)
                 ):
                     merged[k] = _merge_by_id(merged[k], v)
+                elif (
+                    key == 'organizer' and k == 'medMeta'
+                    and isinstance(merged.get(k), dict) and isinstance(v, dict)
+                ):
+                    sub = dict(merged[k])
+                    for mk, mv in v.items():
+                        sub.setdefault(mk, mv)
+                    merged[k] = sub
+                elif (
+                    key == 'organizer' and k == 'medCheckins'
+                    and isinstance(merged.get(k), dict) and isinstance(v, dict)
+                ):
+                    sub = dict(merged[k])
+                    for mk, mv in v.items():
+                        if isinstance(sub.get(mk), list) and isinstance(mv, list):
+                            seen_days = list(sub[mk])
+                            for d in mv:
+                                if d not in seen_days:
+                                    seen_days.append(d)
+                            sub[mk] = seen_days
+                        else:
+                            sub.setdefault(mk, mv)
+                    merged[k] = sub
                 else:
                     merged.setdefault(k, v)
             out[key] = merged
