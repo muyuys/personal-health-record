@@ -14,6 +14,8 @@ import { ARCHIVE } from '../../lib/archive';
 import type { Weight, SleepLog, Report } from '../../api/types';
 import { isPdfFile } from '../reports/reportFiles';
 import { PreferencesPanel } from './PreferencesPanel';
+import { medEventsFromOrganizer } from '../meds/medEvents';
+import { getActiveMedications } from '../meds/medLifecycle';
 
 function summarizeReportAttachments(reports: Report[]) {
   const attached = reports.filter((r) => typeof r.file === 'string' && r.file.trim());
@@ -233,7 +235,8 @@ export function MeView({ go }: { go: (to: string) => void }) {
       : '';
     const sur = surgeries.length ? `已记录 ${surgeries.length} 次：${surgeries.map((s: any) => s.name).join('、')}` : '';
     const fam = family.length ? `已记录 ${family.length} 项：${family.map((f: any) => `${f.relation} ${f.condition}`).join('、')}` : '';
-    const actMeds = medications.filter((m: any) => m.status === 'active');
+    const medEvents = medEventsFromOrganizer(data?.organizer);
+    const actMeds = getActiveMedications(medications, medEvents);
     const med = actMeds.length ? `在服 ${actMeds.length} 项：${actMeds.map((m: any) => m.name).join('、')}` : '';
     const structured: Record<string, string> = {
       '药物／食物过敏及反应': alg,

@@ -1164,6 +1164,43 @@ def replace_sleep_logs(rows):
         c.execute("INSERT OR REPLACE INTO meta (k,v) VALUES ('savedAt',?)", (str(int(time.time() * 1000)),))
 
 
+def iter_snapshot_attachment_refs(snapshot) -> list[str]:
+    """统一提取快照中的全部附件引用（报告原件、饮食照片、待整理资料箱原件），避免校验/备份口径漂移。"""
+    refs: list[str] = []
+    if not isinstance(snapshot, dict):
+        return refs
+    for report in snapshot.get("reports") or []:
+        if isinstance(report, dict):
+            value = report.get("file")
+            if isinstance(value, str) and value.strip():
+                refs.append(value.strip())
+    for day in snapshot.get("dietDays") or []:
+        if not isinstance(day, dict):
+            continue
+        photo = day.get("photo") or ""
+        if isinstance(photo, str) and photo.lstrip().startswith("{"):
+            try:
+                parsed = json.loads(photo)
+            except ValueError:
+                parsed = None
+            values = parsed.values() if isinstance(parsed, dict) else [photo]
+        elif isinstance(photo, dict):
+            values = photo.values()
+        else:
+            values = [photo] if photo else []
+        for value in values:
+            if isinstance(value, str) and value.strip():
+                refs.append(value.strip())
+    org = snapshot.get("organizer")
+    if isinstance(org, dict) and isinstance(org.get("inbox"), list):
+        for item in org["inbox"]:
+            if isinstance(item, dict):
+                value = item.get("fileData")
+                if isinstance(value, str) and value.strip():
+                    refs.append(value.strip())
+    return refs
+
+
 def export_payload():
     d = get_all(profile_links=False)
     def portable_file(value):
@@ -1190,6 +1227,17 @@ def export_payload():
                 pass
         day["photo"] = (_json_text({key: portable_file(value) for key, value in meals.items()})
                         if isinstance(meals, dict) else portable_file(photo))
+    org = d.get("organizer")
+    if isinstance(org, dict) and isinstance(org.get("inbox"), list):
+        org = dict(org)
+        next_inbox = []
+        for item in org["inbox"]:
+            if isinstance(item, dict) and isinstance(item.get("fileData"), str) and item["fileData"].strip():
+                next_inbox.append({**item, "fileData": portable_file(item["fileData"])})
+            else:
+                next_inbox.append(item)
+        org["inbox"] = next_inbox
+        d["organizer"] = org
     return {
         "format": "health-archive", "version": 2,
         "exportedAt": time.strftime("%Y-%m-%dT%H:%M:%S"),

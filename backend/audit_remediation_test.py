@@ -225,6 +225,63 @@ class AuditRemediationTests(unittest.TestCase):
         paths = [r.path for r in app.routes]
         self.assertIn("/manifest.webmanifest", paths)
 
+    def test_p0_json_export_includes_inbox_pdf_and_restores_in_fresh_db(self):
+        """P0: JSON 备份包含资料箱原件，在全新数据库恢复后附件可正常打开。"""
+        pdf_bytes = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n" + (b"B" * 2048) + b"\n%%EOF\n"
+        pdf_data_url = "data:application/pdf;base64," + base64.b64encode(pdf_bytes).decode("ascii")
+        with profile_context("default"):
+            hs.replace_organizer({
+                "inbox": [
+                    {"id": "ib-json-1", "filename": "checkup.pdf", "status": "unarchived", "fileData": pdf_data_url}
+                ]
+            })
+            exported = hs.export_payload()
+        inbox_items = (exported.get("organizer") or {}).get("inbox") or []
+        self.assertEqual(len(inbox_items), 1)
+        self.assertTrue(
+            str(inbox_items[0].get("fileData") or "").startswith("data:application/pdf;base64,"),
+            "JSON 导出应将资料箱 /files/ PDF 编码为可移植 dataURL",
+        )
+        # 在全新工作区恢复 JSON 备份
+        fresh_dir = tempfile.TemporaryDirectory(prefix="health-fresh-json-")
+        try:
+            with patch.dict(os.environ, {"HEALTH_DB_PATH": str(Path(fresh_dir.name) / "health.db")}):
+                fresh_ws = _load_storage(False)
+                hs.check_workspace(fresh_ws)
+                hs.configure_workspace(fresh_ws)
+                hs.init_db()
+                hf.install(local=True)
+                with profile_context("default"):
+                    sio.replace_snapshot(exported)
+                    restored_snap = hs.get_all()
+                    restored_inbox = (restored_snap.get("organizer") or {}).get("inbox") or []
+                    self.assertEqual(len(restored_inbox), 1)
+                    file_ref = restored_inbox[0].get("fileData") or ""
+                    self.assertTrue(file_ref.startswith("/files/"))
+                    fname = hs.FILE_URL.fullmatch(file_ref).group(1)
+                    fpath = hs.attachment_path(fname)
+                    self.assertIsNotNone(fpath, "新库恢复后应能解析资料箱 PDF 原件")
+                    self.assertEqual(fpath.read_bytes(), pdf_bytes)
+        finally:
+            hs.configure_workspace(self.workspace)
+            fresh_dir.cleanup()
+
+    def test_p1_recovery_checks_inbox_attachments(self):
+        """P1: 写前回退点附件校验应覆盖资料箱附件。"""
+        from app.routers import recovery as rec_router
+        with profile_context("default"):
+            snap = {
+                "reports": [],
+                "dietDays": [],
+                "organizer": {
+                    "inbox": [
+                        {"id": "ib-miss", "filename": "gone.pdf", "fileData": "/files/does-not-exist-999.pdf"}
+                    ]
+                },
+            }
+            missing = rec_router._missing_attachments("default", snap)
+            self.assertEqual(missing, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

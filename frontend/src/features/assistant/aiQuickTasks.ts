@@ -1,6 +1,8 @@
 // 助手快捷任务：按任务类型从当前快照挑选真实记录引用，并构造明确约束的中文提问。
-import type { Lab, Snapshot, Vital } from '../../api/types';
+import type { Lab, Medication, Snapshot, Vital } from '../../api/types';
 import { readCustomThemes } from '../themes/themesModel';
+import { medEventsFromOrganizer } from '../meds/medEvents';
+import { effectiveMedStatusLabel, getActiveMedications } from '../meds/medLifecycle';
 import { availableReportYears, buildAnnualHealthReport } from './annualReportModel';
 
 export type AiQuickTaskId =
@@ -108,12 +110,14 @@ function vitalText(v: Vital): string {
   return parts.join('，') || '未记录数值';
 }
 
-function medStatusText(status: unknown): string {
-  const raw = clean(status);
-  if (raw === 'active') return '在服';
-  if (raw === 'stopped') return '已停';
-  if (raw === 'unknown') return '待确认';
-  return raw || '状态未记录';
+function medStatusText(
+  med: Pick<Medication, 'id' | 'status'> | { id?: string; status?: unknown },
+  medEvents: ReturnType<typeof medEventsFromOrganizer>,
+): string {
+  return effectiveMedStatusLabel(
+    { id: clean(med?.id), status: clean(med?.status) as Medication['status'] },
+    medEvents,
+  );
 }
 
 function shiftDate(date: string, days: number): string {
@@ -228,12 +232,13 @@ function buildRecordInfo(data: Snapshot): Map<string, { date: string; desc: stri
   for (const v of rows(data.vitals)) {
     add('vitals', clean(v.id), clean(v.date), `体征 ${clean(v.measuredTime)} ${vitalText(v)}`.replace(/\s+/g, ' ').trim());
   }
+  const medEvents = medEventsFromOrganizer(data.organizer);
   for (const m of rows(data.medications)) {
     add(
       'medications',
       clean(m.id),
       clean(m.startDate),
-      `用药 ${clean(m.name) || '未命名'} ${medStatusText(m.status)}${clean(m.startDate) ? ` 开始 ${clean(m.startDate)}` : ''}`,
+      `用药 ${clean(m.name) || '未命名'} ${medStatusText(m, medEvents)}${clean(m.startDate) ? ` 开始 ${clean(m.startDate)}` : ''}`,
     );
   }
   const done = data.done || {};
@@ -267,6 +272,7 @@ function buildRecentChanges(data: Snapshot): QuickTaskPayload {
   const anchor = datePool.length ? datePool[datePool.length - 1] : '';
   const cutoff = anchor ? shiftDate(anchor, -90) : '';
 
+  const medEvents = medEventsFromOrganizer(data.organizer);
   const candidates: Candidate[] = [
     ...pickRecent(
       visits,
@@ -302,7 +308,7 @@ function buildRecentChanges(data: Snapshot): QuickTaskPayload {
       medications,
       (m) => clean(m.startDate),
       (m) => clean(m.id),
-      (m) => `用药 ${clean(m.name) || '未命名'} ${clean(m.dose)} ${medStatusText(m.status)}`,
+      (m) => `用药 ${clean(m.name) || '未命名'} ${clean(m.dose)} ${medStatusText(m, medEvents)}`,
       5,
       cutoff,
     ).map((p) => ({ kind: 'medications', ...p })),
@@ -361,7 +367,8 @@ function buildPrepVisit(data: Snapshot): QuickTaskPayload {
   const familyHistory = rows(data.familyHistory);
   const symptoms = rows(data.symptoms);
   const done = data.done || {};
-  const activeMeds = medications.filter((m) => clean(m.status) === 'active');
+  const medEvents = medEventsFromOrganizer(data.organizer);
+  const activeMeds = getActiveMedications(medications, medEvents);
   const medSource = activeMeds.length ? activeMeds : medications;
   const abnormalLabs = labs.filter((l) => isAbnormalFlag(l.flag));
 
@@ -381,7 +388,7 @@ function buildPrepVisit(data: Snapshot): QuickTaskPayload {
       medSource,
       (m) => clean(m.startDate),
       (m) => clean(m.id),
-      (m) => `用药 ${clean(m.name) || '未命名'} ${clean(m.dose)} ${clean(m.frequency)} ${medStatusText(m.status)}`.replace(/\s+/g, ' ').trim(),
+      (m) => `用药 ${clean(m.name) || '未命名'} ${clean(m.dose)} ${clean(m.frequency)} ${medStatusText(m, medEvents)}`.replace(/\s+/g, ' ').trim(),
       6,
       '',
     ).map((p) => ({ kind: 'medications', ...p })),
@@ -491,6 +498,7 @@ function buildExtractVisit(data: Snapshot): QuickTaskPayload {
     .filter((m) => clean(m.id) && clean(m.visitId) === clean(visit.id))
     .slice(0, 15);
 
+  const medEvents = medEventsFromOrganizer(data.organizer);
   const candidates: Candidate[] = [
     {
       kind: 'visits',
@@ -516,7 +524,7 @@ function buildExtractVisit(data: Snapshot): QuickTaskPayload {
       kind: 'medications',
       id: clean(m.id),
       date: clean(m.startDate),
-      desc: `用药 ${clean(m.name) || '未命名'} ${clean(m.dose)} ${medStatusText(m.status)}`,
+      desc: `用药 ${clean(m.name) || '未命名'} ${clean(m.dose)} ${medStatusText(m, medEvents)}`,
     })),
   ];
 
@@ -597,6 +605,7 @@ function buildAnnualReport(data: Snapshot, yearOpt?: string): QuickTaskPayload {
   const year = clean(yearOpt) || years[0] || String(new Date().getFullYear());
   const report = buildAnnualHealthReport(data, year);
 
+  const medEvents = medEventsFromOrganizer(data.organizer);
   const candidates: Candidate[] = [];
   for (const v of report.visits) {
     candidates.push({
@@ -633,7 +642,7 @@ function buildAnnualReport(data: Snapshot, yearOpt?: string): QuickTaskPayload {
       kind: 'medications',
       id: m.id,
       date: '',
-      desc: `用药 ${m.name || '未命名'} ${medStatusText(m.status)} 用药期间：${m.period}`,
+      desc: `用药 ${m.name || '未命名'} ${medStatusText(m, medEvents)} 用药期间：${m.period}`,
     });
   }
 

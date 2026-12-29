@@ -254,29 +254,10 @@ def _load_target(workspace, ident: str) -> Path:
 
 
 def _missing_attachments(pid: str, snapshot: dict) -> int:
-    refs: list[str] = []
-    for report in snapshot.get("reports") or []:
-        value = report.get("file")
-        if isinstance(value, str) and value.strip():
-            refs.append(value.strip())
-    for day in snapshot.get("dietDays") or []:
-        photo = day.get("photo") or ""
-        if isinstance(photo, str) and photo.lstrip().startswith("{"):
-            try:
-                parsed = json.loads(photo)
-            except ValueError:
-                parsed = None
-            values = parsed.values() if isinstance(parsed, dict) else [photo]
-        elif isinstance(photo, dict):
-            values = photo.values()
-        else:
-            values = [photo] if photo else []
-        for value in values:
-            if isinstance(value, str) and value.strip():
-                refs.append(value.strip())
+    refs = hs.iter_snapshot_attachment_refs(snapshot)
     missing: set[str] = set()
     for ref in refs:
-        if ref.startswith("data:image/"):
+        if ref.startswith("data:image/") or ref.startswith("data:application/pdf;base64,"):
             continue
         match = hs.FILE_URL.fullmatch(ref)
         if not match:

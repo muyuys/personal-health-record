@@ -9,6 +9,8 @@ import { useReportModal } from '../reports/ReportModal';
 import { ReportAttachment } from '../reports/ReportAttachment';
 import { ReportPicker, visitReportIds } from '../reports/ReportPicker';
 import { useMedModal } from '../meds/MedModal';
+import { medEventsFromOrganizer } from '../meds/medEvents';
+import { getActiveMedications } from '../meds/medLifecycle';
 import { useTodoModal } from '../todos/TodoModal';
 import { TodoRow } from '../common/TodoRow';
 import type { FlatTodo } from '../../lib/todos';
@@ -105,7 +107,7 @@ export function VisitDetail({ id, onBack, onEdit, go, back }: Props) {
   const labs = data?.labs || [];
   const done = data?.done || {};
   const medsThis = v ? medications.filter((m) => m.visitId === v.id) : [];
-  const medsActive = medications.filter((m) => m.status === 'active');
+  const medsActive = getActiveMedications(medications, medEventsFromOrganizer(data?.organizer));
   // 同日可能有多次就诊，分组名不代表关联。
   const todosThis = v
     ? todoItems.filter((t) => t.visitId === v.id)
